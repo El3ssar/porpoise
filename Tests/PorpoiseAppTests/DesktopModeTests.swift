@@ -12,6 +12,41 @@ import Testing
 @MainActor @Suite(.serialized, .isolatedSettings) struct DesktopModeTests {
     init() { _ = NSApplication.shared }
 
+    @Test func appearanceChangesKeepDesktopSurfacesTransparent() throws {
+        let scratch = try Scratch()
+        let desktop = makeDesktop(location: scratch.url) {
+            [
+                DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+            ]
+        }
+        let browser = MainWindowController(urls: [scratch.url])
+        let browserWindow = try #require(browser.window)
+        let appearance = NSApp.appearance
+        defer { desktop.close(); browser.close(); NSApp.appearance = appearance; Theme.lookChanged() }
+        for menus in [false, true] {
+            Settings.shared.desktopActivateOnClick = menus
+            for theme in [AppearanceTheme.systemName, "Breeze Light"] {
+                Settings.shared.updateAppearance { $0.themeName = theme }
+                for look in [AppearanceChoice.dark, .light] {
+                    Settings.shared.appearance = look
+                    NSApp.appearance = Theme.appearance
+                    Theme.lookChanged()
+                    #expect(desktop.desktopWindows.count == 2)
+                    for surface in desktop.desktopWindows.values {
+                        let window = try #require(surface.window)
+                        let scroll = try #require(window.contentView as? NSScrollView)
+                        #expect(!window.isOpaque && window.backgroundColor.alphaComponent == 1.0 / 255)
+                        #expect(!scroll.drawsBackground && !scroll.contentView.drawsBackground && !surface.collectionView.drawsBackground)
+                    }
+                    NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        #expect(browserWindow.backgroundColor == Theme.windowBackground.usingColorSpace(.sRGB))
+                    }
+                }
+            }
+        }
+    }
+
     @Test func desktopSurfacesAreIgnoredAsWindowsButTheirFileListsRemainAccessible() async throws {
         let scratch = try Scratch()
         _ = try scratch.file("accessible.txt")
