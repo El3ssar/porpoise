@@ -12,6 +12,43 @@ import Testing
 @MainActor @Suite(.serialized, .isolatedSettings) struct DesktopModeTests {
     init() { _ = NSApplication.shared }
 
+    @Test func desktopSurfacesAreIgnoredAsWindowsButTheirFileListsRemainAccessible() async throws {
+        let scratch = try Scratch()
+        _ = try scratch.file("accessible.txt")
+        let desktop = makeDesktop(location: scratch.url) {
+            [
+                DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+            ]
+        }
+        defer { desktop.close() }
+        try #require(await eventually { desktop.model?.rows.count == 1 })
+        let browser = MainWindowController(urls: [scratch.url])
+        let browserWindow = try #require(browser.window)
+        browserWindow.orderFront(nil)
+        defer { browser.close() }
+        for menus in [false, true] {
+            Settings.shared.desktopActivateOnClick = menus
+            let windows = NSApp.accessibilityWindows() ?? []
+            let children = NSApp.accessibilityChildren() ?? []
+            #expect(windows.contains { ($0 as? NSWindow) === browserWindow })
+            #expect(browserWindow.isAccessibilityElement() && browserWindow.accessibilityRole() == .window)
+            #expect(desktop.desktopWindows.count == 2)
+            for surface in desktop.desktopWindows.values {
+                let window = try #require(surface.window), content = try #require(window.contentView)
+                #expect(!window.isAccessibilityElement())
+                #expect(!windows.contains { ($0 as? NSWindow) === window })
+                #expect(children.contains { ($0 as? NSView) === content })
+                #expect(NSAccessibility.unignoredChildren(from: [window]).contains { ($0 as? NSView) === content })
+                #expect(surface.collectionView.isAccessibilityElement() && surface.collectionView.accessibilityRole() == .list)
+                let rows = try #require(surface.collectionView.accessibilityChildren())
+                let row = try #require(rows.first as? NSAccessibilityElement)
+                #expect(rows.count == 1 && row.accessibilityLabel()?.contains("accessible.txt") == true)
+                #expect(window.canBecomeKey && window.canBecomeMain == menus)
+            }
+        }
+    }
+
     private final class MenuProbe: ItemListViewDelegate {
         var targets: [URL?] = []
         var opened: [URL] = []
@@ -42,6 +79,11 @@ import Testing
         var policy = NSApplication.ActivationPolicy.regular
         var changes: [NSApplication.ActivationPolicy] = []
         var acceptsChanges = true
+        var activations = 0
+        var applicationIsActive = false
+        var activationWindows: [Int] = []
+        var activationWindowsOnNextTurn: [Int] = []
+        var frontmostHasNoWindow = false
         func delegate(_ mode: DesktopModeController) -> AppDelegate {
             AppDelegate(
                 desktopMode: mode, activationPolicy: { self.policy },
@@ -49,8 +91,355 @@ import Testing
                     self.changes.append($0)
                     if self.acceptsChanges { self.policy = $0 }
                     return self.acceptsChanges
-                })
+                },
+                activateDesktopApplication: { window in
+                    self.activations += 1
+                    self.activationWindows.append(window.windowNumber)
+                    if self.applicationIsActive { self.frontmostHasNoWindow = false }
+                    DispatchQueue.main.async {
+                        self.activationWindowsOnNextTurn.append(self.activationWindows.last ?? 0)
+                    }
+                }, applicationIsActive: { self.applicationIsActive }, frontmostHasNoWindow: { self.frontmostHasNoWindow })
         }
+    }
+
+    private final class VisibilityWindow: NSWindow {
+        var exposed = true
+        override var occlusionState: NSWindow.OcclusionState { exposed ? .visible : [] }
+    }
+
+    @Test func onlySidebarQuitEventsAreFilteredAndSystemSessionTerminationIsAllowed() {
+        func event(
+            _ eventClass: AEEventClass = AEEventClass(kCoreEventClass), _ eventID: AEEventID = AEEventID(kAEQuitApplication),
+            reason: OSType? = nil
+        ) -> NSAppleEventDescriptor {
+            let event = NSAppleEventDescriptor(
+                eventClass: eventClass, eventID: eventID, targetDescriptor: nil,
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            if let reason { event.setParam(NSAppleEventDescriptor(enumCode: reason), forKeyword: AEKeyword(kAEQuitReason)) }
+            return event
+        }
+        func isSidebar(_ event: NSAppleEventDescriptor?) -> Bool {
+            AppDelegate.isSidebarQuit(event) { _ in "at.sidebar.Sidebar" }
+        }
+        #expect(isSidebar(event()))
+        for id in ["com.apple.dock", "com.apple.loginwindow", "app.porpoise.Porpoise", "com.example.Other"] {
+            #expect(!AppDelegate.isSidebarQuit(event(), senderIdentifier: { _ in id }))
+        }
+        #expect(!AppDelegate.isSidebarQuit(event(), senderIdentifier: { _ in nil }))
+        #expect(!isSidebar(nil))
+        #expect(!AppDelegate.isSidebarQuit(event()))  // A synthetic event has no OS-supplied sender PID.
+        #expect(!isSidebar(event(AEEventClass(kCoreEventClass), AEEventID(kAEReopenApplication))))
+        #expect(!isSidebar(event(SystemIntegration.fourCC("test"))))
+        for reason in [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)] {
+            #expect(!isSidebar(event(reason: reason)))
+        }
+    }
+
+    @Test func selectedDesktopRefusesSidebarQuitButOwnQuitAndDisabledOrStoppedDesktopStillTerminate() throws {
+        let scratch = try Scratch()
+        var ready = true, sidebarQuit = true
+        let mode = DesktopModeController(
+            environment: { ready ? .ready : DesktopEnvironment(conflicts: [.unreadable]) },
+            makeWindow: { makeDesktop(location: scratch.url) })
+        let delegate = AppDelegate(desktopMode: mode, sidebarQuitRequested: { sidebarQuit })
+        defer { mode.stop() }
+        mode.setEnabled(true)
+        #expect(mode.isEnabled && delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
+        sidebarQuit = false
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
+        sidebarQuit = true
+        ready = false; mode.checkEnvironment()
+        #expect(!mode.isEnabled && mode.keepsAppRunning && delegate.applicationShouldTerminate(NSApp) == .terminateCancel)
+        mode.setEnabled(false)
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
+        mode.setEnabled(true); mode.stop()
+        #expect(Settings.shared.desktopModeEnabled && delegate.applicationShouldTerminate(NSApp) == .terminateNow)
+    }
+
+    @Test func desktopMenusRetainTheirRegularRoleAcrossActivationAndLastBrowserClosing() throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        let mode = DesktopModeController(environment: { .ready }, makeWindow: { makeDesktop(location: scratch.url) })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        #expect(probe.policy == .accessory && probe.activations == 0)
+        Settings.shared.desktopActivateOnClick = true
+        #expect(probe.policy == .regular && probe.activations == 0)
+        let surface = try #require(mode.windowController?.desktopWindows.values.first?.window)
+        delegate.activateDesktop(surface)
+        #expect(probe.policy == .regular && probe.activations == 1 && surface.canBecomeMain)
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        #expect(probe.policy == .regular && mode.isEnabled)
+        let browser = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        delegate.prepareToShowOrdinaryWindow(browser)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: browser)
+        #expect(probe.policy == .regular && !delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp))
+        #expect(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
+        Settings.shared.desktopActivateOnClick = false
+        #expect(probe.policy == .accessory)
+        Settings.shared.resetAll()
+        #expect(!mode.isEnabled && probe.policy == .regular)
+    }
+
+    @Test func desktopActivationRequiresNoVisibleFrontmostOrOrdinaryWindow() throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(environment: { .ready }, makeWindow: { makeDesktop(location: scratch.url) })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 0)
+        probe.frontmostHasNoWindow = true
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 1 && delegate.windows.isEmpty)
+        let window = VisibilityWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        delegate.prepareToShowOrdinaryWindow(window)
+        window.orderFront(nil)
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 1)
+        window.exposed = false
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 2)
+        window.orderOut(nil)
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 3)
+        window.close()
+        Settings.shared.desktopActivateOnClick = false
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 3)
+        Settings.shared.desktopActivateOnClick = true
+        probe.policy = .accessory; probe.acceptsChanges = false
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 3 && probe.policy == .accessory)
+        probe.policy = .prohibited
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 3)
+        mode.setEnabled(false)
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == 3)
+    }
+
+    @Test func aVisibleWindowOrPanelKeepsFocusAndUnknownWindowInformationIsConservative() {
+        let finder: pid_t = 123
+        let desktop: [String: Any] = [kCGWindowOwnerPID as String: finder, kCGWindowLayer as String: -2147483623]
+        let folder: [String: Any] = [kCGWindowOwnerPID as String: finder, kCGWindowLayer as String: 0]
+        #expect(AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.finder", frontmostPID: finder, windows: [desktop]))
+        #expect(!AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.finder", frontmostPID: finder, windows: [desktop, folder]))
+        #expect(AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.TextEdit", frontmostPID: finder, windows: []))
+        #expect(!AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.TextEdit", frontmostPID: finder, windows: [folder]))
+        for key in [CGWindowLevelKey.floatingWindow, .modalPanelWindow, .popUpMenuWindow, .statusWindow] {
+            let panel: [String: Any] = [kCGWindowOwnerPID as String: finder, kCGWindowLayer as String: CGWindowLevelForKey(key)]
+            #expect(!AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.TextEdit", frontmostPID: finder, windows: [panel]))
+        }
+        #expect(!AppDelegate.canActivateDesktop(frontmostBundle: "app.porpoise.Porpoise", frontmostPID: finder, windows: []))
+        #expect(!AppDelegate.canActivateDesktop(frontmostBundle: "com.apple.finder", frontmostPID: finder, windows: nil))
+        #expect(!AppDelegate.canActivateDesktop(frontmostBundle: nil, frontmostPID: 0, windows: []))
+    }
+
+    @Test func workspaceActivationSelectsTheDesktopWithoutAClickAndStopsObservingOnShutdown() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(environment: { .ready }, makeWindow: { makeDesktop(location: scratch.url) })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        probe.frontmostHasNoWindow = true
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared)
+        #expect(await eventually { probe.activations > 0 })
+        let surface = try #require(mode.windowController?.desktopWindows.values.first)
+        #expect(surface.window?.firstResponder === surface.collectionView)
+        let browser = MainWindowController(urls: [scratch.url])
+        defer { browser.close() }
+        #expect(AppDelegate.menuBrowser(main: surface.window, windows: [browser]) == nil)
+        delegate.stopDesktopWindowLifecycle()
+        let count = probe.activations
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: NSWorkspace.shared)
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == count)
+    }
+
+    @Test func automaticDesktopActivationRequestsNativeMenusForBothDisplaysWithoutAClick() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(
+            environment: { .ready },
+            makeWindow: {
+                makeDesktop(location: scratch.url) {
+                    [
+                        DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                        DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+                    ]
+                }
+            })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        probe.frontmostHasNoWindow = true
+        delegate.activateDesktopIfNeeded()
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        let surfaces = try #require(mode.windowController).desktopWindows.values
+        #expect(surfaces.count == 2 && delegate.windows.isEmpty)
+        #expect(await eventually { probe.activations == 3 })
+        #expect(Set(probe.activationWindows) == Set(surfaces.compactMap { $0.window?.windowNumber }))
+        #expect(await eventually { Set(probe.activationWindowsOnNextTurn) == Set(surfaces.compactMap { $0.window?.windowNumber }) })
+        #expect(probe.activationWindows.first == probe.activationWindows.last)
+        for surface in surfaces { #expect(surface.window?.firstResponder === surface.collectionView) }
+        var activations = probe.activations
+        probe.frontmostHasNoWindow = false
+        delegate.activateDesktopIfNeeded()
+        #expect(probe.activations == activations)
+        probe.applicationIsActive = false
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(await eventually { probe.activations == activations + 2 })
+        #expect(Set(probe.activationWindows.suffix(2)) == Set(surfaces.compactMap { $0.window?.windowNumber }))
+        activations = probe.activations
+        let settings = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        settings.isReleasedWhenClosed = false
+        defer { settings.close() }
+        delegate.prepareToShowOrdinaryWindow(settings)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(probe.activations == activations)
+        delegate.stopDesktopWindowLifecycle()
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(probe.activations == activations)
+    }
+
+    @Test func minimizingAnotherAppsLastWindowDoesNotRequireAnApplicationActivationNotification() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(environment: { .ready }, makeWindow: { makeDesktop(location: scratch.url) })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        // The app stays frontmost when its last window is minimized: Workspace sends no activation change.
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(probe.activations == 0)
+        probe.frontmostHasNoWindow = true
+        #expect(await eventually(3) { probe.activations > 0 })
+        Settings.shared.desktopActivateOnClick = false
+        let count = probe.activations
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(probe.activations == count)
+    }
+
+    @Test func anEmptyFrontmostAppIsRecheckedEvenWhenAppKitAlreadyReportsPorpoiseActive() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(
+            environment: { .ready },
+            makeWindow: {
+                makeDesktop(location: scratch.url) {
+                    [
+                        DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                        DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+                    ]
+                }
+            })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(await eventually { probe.activations == 2 })
+        try await Task.sleep(for: .milliseconds(250))
+        let count = probe.activations
+        probe.frontmostHasNoWindow = true
+        #expect(await eventually(3) { Set(probe.activationWindows.dropFirst(count)).count == 2 })
+    }
+
+    @Test func preparingDesktopMenusStopsWhenAnotherAppOrSettingsTakesFocus() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(
+            environment: { .ready },
+            makeWindow: {
+                makeDesktop(location: scratch.url) {
+                    [
+                        DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                        DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+                    ]
+                }
+            })
+        mode.setEnabled(true)
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [])
+        defer { delegate.stopDesktopWindowLifecycle(); mode.stop() }
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(await eventually { probe.activations == 1 })
+        probe.applicationIsActive = false
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(probe.activations == 1)
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(await eventually { probe.activations == 2 })
+        let settings = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        settings.isReleasedWhenClosed = false
+        defer { settings.close() }
+        delegate.prepareToShowOrdinaryWindow(settings)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(probe.activations == 2)
+    }
+
+    @Test func anActiveAppWithOnlyAMinimizedBrowserCanPrepareDesktopMenusWithoutRestoringTheBrowser() async throws {
+        let scratch = try Scratch(), probe = ActivationProbe()
+        Settings.shared.desktopActivateOnClick = true
+        let mode = DesktopModeController(environment: { .ready }, makeWindow: { makeDesktop(location: scratch.url) })
+        mode.setEnabled(true)
+        let browser = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 160, height: 100), styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+        browser.isReleasedWhenClosed = false
+        browser.orderFront(nil)
+        browser.miniaturize(nil)
+        try #require(await eventually { browser.isMiniaturized })
+        let delegate = probe.delegate(mode)
+        delegate.startDesktopWindowLifecycle(windows: [browser])
+        defer { delegate.stopDesktopWindowLifecycle(); browser.close(); mode.stop() }
+        probe.applicationIsActive = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        #expect(await eventually { probe.activations > 0 })
+        #expect(browser.isMiniaturized)
+    }
+
+    @Test func desktopMenuOptionRecreatesBothDisplaysWithNativeActivationAndPreservesTheirListingAndSelection() async throws {
+        let scratch = try Scratch(), file = try scratch.file("selected.txt", "unchanged")
+        let controller = makeDesktop(location: scratch.url) {
+            [
+                DesktopDisplay(id: 11, frame: NSRect(x: 0, y: 0, width: 640, height: 480)),
+                DesktopDisplay(id: 22, frame: NSRect(x: 640, y: 0, width: 800, height: 600)),
+            ]
+        }
+        defer { controller.close() }
+        try #require(await eventually { controller.model?.rows.count == 1 })
+        let model = try #require(controller.model)
+        model.selection = [file]
+        let oldWindows = controller.desktopWindows.mapValues { $0.window! }
+        let keyWindow = NSApp.keyWindow
+        Settings.shared.desktopActivateOnClick = true
+        for (id, surface) in controller.desktopWindows {
+            let window = try #require(surface.window)
+            #expect(window !== oldWindows[id] && oldWindows[id]?.isVisible == false)
+            #expect(!window.styleMask.contains(.nonactivatingPanel) && window.canBecomeMain && window.isVisible)
+            #expect(surface.collectionView.model === model)
+        }
+        #expect(controller.desktopWindows.count == 2 && model.selection == [file] && NSApp.keyWindow === keyWindow)
+        Settings.shared.desktopActivateOnClick = false
+        #expect(controller.desktopWindows.values.allSatisfy { $0.window?.styleMask.contains(.nonactivatingPanel) == true })
+        #expect(model.selection == [file] && NSApp.keyWindow === keyWindow)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "unchanged")
     }
 
     @Test func desktopWithoutOrdinaryWindowsUsesAccessoryRoleAndRestoresItBeforePresentation() throws {
@@ -1201,6 +1590,7 @@ import Testing
         func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
         let controls = views(form.view)
         let show = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "Show icon in menu bar" })
+        let menus = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "Use Porpoise as the desktop app" })
         let enabled = try #require(controls.compactMap { $0 as? NSButton }.first { $0.title == "Enable Desktop Mode" })
         let style = try #require(controls.compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles == ["Color", "Monochrome"] })
         let folders = try #require(controls.compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles == ["New Window", "New Tab"] })
@@ -1211,13 +1601,15 @@ import Testing
         try choose(style, 1); try choose(folders, 1); try choose(size, 1)
         #expect(Settings.store.bool(forKey: "desktopMonochromeMenuBarIcon"))
         #expect(Settings.store.bool(forKey: "desktopFoldersInTabs") && Settings.store.bool(forKey: "desktopOpenMaximized"))
+        menus.performClick(nil)
+        #expect(Settings.shared.desktopActivateOnClick && Settings.store.bool(forKey: "desktopActivateOnClick"))
         show.performClick(nil)
         #expect(!style.isEnabled && mode.windowController?.statusItem == nil)
         #expect(!Settings.store.bool(forKey: "desktopShowMenuBarIcon"))
         enabled.performClick(nil)
-        #expect(!show.isEnabled && !folders.isEnabled && !size.isEnabled)
+        #expect(!show.isEnabled && !menus.isEnabled && !folders.isEnabled && !size.isEnabled)
         enabled.performClick(nil)
-        #expect(show.isEnabled && folders.isEnabled && size.isEnabled && !style.isEnabled)
+        #expect(show.isEnabled && menus.isEnabled && folders.isEnabled && size.isEnabled && !style.isEnabled)
         show.performClick(nil)
         #expect(style.isEnabled && mode.windowController?.statusItem?.button?.image?.isTemplate == true)
     }

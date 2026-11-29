@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import PorpoiseCore
 import PorpoiseServices
 import QuartzCore
@@ -21,8 +22,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Ordinary windows seen on screen since they were last asked for: only these can have been put away.
     private let shownOrdinaryWindows = NSHashTable<NSWindow>.weakObjects()
     private var desktopWindowObservations: [NSObjectProtocol] = []
+    private var desktopWorkspaceObservation: NSObjectProtocol?
+    private var desktopActivationScheduled = false
+    private var desktopActivationTimer: Timer?
+    private var desktopMenuSetupTask: Task<Void, Never>?
+    private var preparedDesktopMenus = Set<Int>()
     private let activationPolicy: () -> NSApplication.ActivationPolicy
     private let setActivationPolicy: (NSApplication.ActivationPolicy) -> Bool
+    private let activateDesktopApplication: (NSWindow) -> Void
+    private let applicationIsActive: () -> Bool
+    private let frontmostHasNoWindow: @MainActor () -> Bool
+    private let sidebarQuitRequested: () -> Bool
     private(set) var desktopOnlyLaunch = false
     private(set) var interactiveServicesStarted = false
     /// Set while a session is being reopened: still set at the next launch, reopening it crashed or hung, and that launch
@@ -34,15 +44,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     init(
         desktopMode: DesktopModeController? = nil,
         activationPolicy: @escaping () -> NSApplication.ActivationPolicy = { NSApp.activationPolicy() },
-        setActivationPolicy: @escaping (NSApplication.ActivationPolicy) -> Bool = { NSApp.setActivationPolicy($0) }
+        setActivationPolicy: @escaping (NSApplication.ActivationPolicy) -> Bool = { NSApp.setActivationPolicy($0) },
+        activateDesktopApplication: @escaping (NSWindow) -> Void = { _ in NSApp.activate() },
+        applicationIsActive: @escaping () -> Bool = { NSApp.isActive },
+        frontmostHasNoWindow: @escaping @MainActor () -> Bool = {
+            guard let frontmost = NSWorkspace.shared.frontmostApplication, frontmost.activationPolicy == .regular else { return false }
+            return AppDelegate.canActivateDesktop(
+                frontmostBundle: frontmost.bundleIdentifier, frontmostPID: frontmost.processIdentifier,
+                windows: CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])
+        },
+        sidebarQuitRequested: @escaping () -> Bool = { AppDelegate.isSidebarQuit(NSAppleEventManager.shared().currentAppleEvent) }
     ) {
         desktopModeOverride = desktopMode
         self.activationPolicy = activationPolicy
         self.setActivationPolicy = setActivationPolicy
+        self.activateDesktopApplication = activateDesktopApplication
+        self.applicationIsActive = applicationIsActive
+        self.frontmostHasNoWindow = frontmostHasNoWindow
+        self.sidebarQuitRequested = sidebarQuitRequested
         super.init()
     }
 
-    deinit { desktopWindowObservations.forEach(NotificationCenter.default.removeObserver) }
+    deinit {
+        desktopActivationTimer?.invalidate()
+        desktopMenuSetupTask?.cancel()
+        desktopWindowObservations.forEach(NotificationCenter.default.removeObserver)
+        if let desktopWorkspaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(desktopWorkspaceObservation) }
+    }
 
     // MARK: - Launch and quit
 
@@ -198,6 +226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Sidebar's "quit apps without windows" also targets the desktop's panels.
+        // Keep the selected desktop alive; Porpoise's own Quit and system logout still use the normal path.
+        if desktopMode.keepsAppRunning && sidebarQuitRequested() { return .terminateCancel }
         // Dolphin asks before quitting with several tabs open.
         if Settings.shared.confirmCloseTabs, windows.contains(where: { $0.tabs.count > 1 }) {
             let a = NSAlert()
@@ -247,6 +278,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         saveSession()
         if finishSharingBeforeQuit({ NSApp.reply(toApplicationShouldTerminate: true) }) { return .terminateLater }
         return .terminateNow
+    }
+
+    static func isSidebarQuit(
+        _ event: NSAppleEventDescriptor?,
+        senderIdentifier: (NSAppleEventDescriptor) -> String? = {
+            guard let pid = $0.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value, pid > 0, pid != getpid() else { return nil }
+            return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        }
+    ) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication)
+        else { return false }
+        let reason = event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
+        if [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)].contains(where: { $0 == reason }) { return false }
+        return senderIdentifier(event) == "at.sidebar.Sidebar"
     }
 
     @MainActor private func finishSharingBeforeQuit(_ completion: @escaping () -> Void) -> Bool {
@@ -332,8 +377,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Windows
 
-    /// With only a desktop, behave like a menu-bar app. Some window managers auto-quit ordinary Dock apps with no
-    /// windows; changing our own role avoids advertising that state without refusing anyone's Quit request.
+    /// Without desktop menus, keep the existing background role. Desktop menus need a stable regular role and a main
+    /// desktop window; changing roles on every click leaves AppKit's menu ownership out of sync across displays.
     func startDesktopWindowLifecycle(windows: [NSWindow]) {
         guard desktopWindowObservations.isEmpty else { return }
         for window in windows where isOrdinaryWindow(window) && (window.isVisible || window.isMiniaturized) { ordinaryWindows.add(window) }
@@ -345,28 +390,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 })
         }
         desktopWindowObservations.append(
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                self?.finishDesktopActivation()
+            })
+        desktopWindowObservations.append(
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                self?.desktopMenuSetupTask?.cancel()
+                self?.desktopMenuSetupTask = nil
+                self?.preparedDesktopMenus.removeAll()
+            })
+        desktopWindowObservations.append(
             center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
                 MainActor.assumeIsolated {
                     guard let self, let window = n.object as? NSWindow else { return }
                     self.ordinaryWindows.remove(window)
                     self.updateDesktopActivationPolicy()
+                    self.scheduleDesktopActivation()
+                }
+            })
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            desktopWindowObservations.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.updateDesktopActivationPolicy()
+                        self?.scheduleDesktopActivation()
+                    }
+                })
+        }
+        desktopWindowObservations.append(
+            center.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
+                guard n.object == nil || ["desktopModeEnabled", "desktopActivateOnClick"].contains(n.object as? String ?? "") else { return }
+                MainActor.assumeIsolated {
+                    self?.updateDesktopActivationPolicy()
+                    self?.scheduleDesktopActivation()
                 }
             })
         desktopWindowObservations.append(
-            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateDesktopActivationPolicy() }
+            center.addObserver(forName: MainActor.assumeIsolated { DesktopModeController.changed }, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.updateDesktopActivationPolicy()
+                    self?.scheduleDesktopActivation()
+                }
             })
-        desktopWindowObservations.append(
-            center.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
-                guard n.object == nil || n.object as? String == "desktopModeEnabled" else { return }
-                MainActor.assumeIsolated { self?.updateDesktopActivationPolicy() }
-            })
+        desktopWorkspaceObservation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleDesktopActivation() }
         updateDesktopActivationPolicy()
+        if applicationIsActive() { finishDesktopActivation() }
+        scheduleDesktopActivation()
     }
 
     func stopDesktopWindowLifecycle() {
         desktopWindowObservations.forEach(NotificationCenter.default.removeObserver)
         desktopWindowObservations = []
+        if let desktopWorkspaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(desktopWorkspaceObservation) }
+        desktopWorkspaceObservation = nil
+        desktopActivationScheduled = false
+        desktopActivationTimer?.invalidate()
+        desktopActivationTimer = nil
+        desktopMenuSetupTask?.cancel()
+        desktopMenuSetupTask = nil
+        preparedDesktopMenus.removeAll()
         ordinaryWindows.removeAllObjects()
         shownOrdinaryWindows.removeAllObjects()
     }
@@ -375,6 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     func prepareToShowOrdinaryWindow(_ window: NSWindow?) -> Bool {
         guard !desktopWindowObservations.isEmpty, let window, isOrdinaryWindow(window) else { return false }
+        desktopMenuSetupTask?.cancel()
+        desktopMenuSetupTask = nil
         let wasAccessory = activationPolicy() == .accessory
         ordinaryWindows.add(window)
         if !window.isVisible { shownOrdinaryWindows.remove(window) }
@@ -402,17 +488,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func isOrdinaryWindow(_ window: NSWindow) -> Bool {
+        if window.windowController is DesktopSurfaceWindowController { return false }
         // AppKit's canBecomeMain is false before a normal window is shown, and while it is minimized.
-        window.canBecomeMain || (!(window is NSPanel) && !window.styleMask.intersection([.titled, .resizable]).isEmpty)
+        return window.canBecomeMain || (!(window is NSPanel) && !window.styleMask.intersection([.titled, .resizable]).isEmpty)
+    }
+
+    /// Give AppKit a real main/key desktop window and its file-list responder before selecting our menus.
+    func activateDesktop(_ window: NSWindow, preparingMenus: Bool = false) {
+        MainActor.assumeIsolated {
+            guard !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled,
+                let surface = desktopMode.windowController?.desktopWindows.values.first(where: { $0.window === window })
+            else { return }
+            updateDesktopActivationPolicy()
+            guard activationPolicy() == .regular else { return }
+            if !preparingMenus {
+                desktopMenuSetupTask?.cancel()
+                desktopMenuSetupTask = nil
+            }
+            window.makeMain()
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(surface.collectionView)
+            activateDesktopApplication(window)
+        }
+    }
+
+    private func finishDesktopActivation() {
+        MainActor.assumeIsolated {
+            guard desktopMenuSetupTask == nil, applicationIsActive(),
+                !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled,
+                let surfaces = desktopMode.windowController?.desktopWindows.values
+            else { return }
+            let current = NSApp.keyWindow ?? NSApp.mainWindow
+            if let current, !surfaces.contains(where: { $0.window === current }) { return }
+            guard
+                let selected = surfaces.first(where: { $0.window === current })?.window
+                    ?? (ordinaryWindows.allObjects.allSatisfy(\.isMiniaturized)
+                        ? (surfaces.first(where: { $0.window?.screen === NSScreen.main }) ?? surfaces.first)?.window : nil)
+            else { return }
+            let windows = surfaces.compactMap(\.window)
+            preparedDesktopMenus.formIntersection(windows.map(\.windowNumber))
+            let pending = windows.filter { $0 !== selected && !preparedDesktopMenus.contains($0.windowNumber) }
+            guard !pending.isEmpty || !preparedDesktopMenus.contains(selected.windowNumber) else { return }
+            // Keep each display's request on separate event-loop turns before restoring the selected desktop.
+            // Prepare each surface once per foreground activation, rather than switching on every metadata check.
+            desktopMenuSetupTask = Task { @MainActor [weak self] in
+                defer { if !Task.isCancelled { self?.desktopMenuSetupTask = nil } }
+                var expected = current
+                for window in pending + [selected] {
+                    guard let self, !Task.isCancelled, self.applicationIsActive(),
+                        Settings.shared.desktopActivateOnClick, self.desktopMode.isEnabled,
+                        self.desktopMode.windowController?.desktopWindows.values.contains(where: { $0.window === window }) == true
+                    else { return }
+                    if let current = NSApp.keyWindow ?? NSApp.mainWindow, current !== expected { return }
+                    self.activateDesktop(window, preparingMenus: true)
+                    expected = window
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    guard self.applicationIsActive() else { return }
+                    self.preparedDesktopMenus.insert(window.windowNumber)
+                }
+            }
+        }
+    }
+
+    /// A minimized app can stay frontmost without passing focus to Finder. Only take over when it has no visible
+    /// window or panel. Window titles and contents are not read, and no Accessibility permission is needed.
+    static func canActivateDesktop(frontmostBundle: String?, frontmostPID: pid_t, windows: [[String: Any]]?) -> Bool {
+        guard let frontmostBundle, !frontmostBundle.isEmpty, frontmostBundle != "app.porpoise.Porpoise",
+            frontmostPID > 0, let windows
+        else { return false }
+        return !windows.contains {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == frontmostPID
+                && (($0[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 0
+                && (($0[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0
+        }
+    }
+
+    private func scheduleDesktopActivation() {
+        guard !desktopWindowObservations.isEmpty, !desktopActivationScheduled else { return }
+        desktopActivationScheduled = true
+        // Workspace notifications can arrive before its frontmost-app cache and the window animation have settled.
+        // Coalesce the transition once; this is not a polling timer and focus is checked again when it runs.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+            guard let self else { return }
+            self.desktopActivationScheduled = false
+            MainActor.assumeIsolated { self.activateDesktopIfNeeded() }
+            if self.applicationIsActive() { self.finishDesktopActivation() }
+        }
+    }
+
+    @MainActor func activateDesktopIfNeeded() {
+        guard !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled else { return }
+        guard frontmostHasNoWindow(), !hasVisibleOrdinaryWindow,
+            let surfaces = desktopMode.windowController?.desktopWindows.values,
+            let window = (surfaces.first(where: { $0.window?.screen === NSScreen.main }) ?? surfaces.first)?.window
+        else { return }
+        preparedDesktopMenus.removeAll()
+        activateDesktop(window)
+    }
+
+    @MainActor private var hasVisibleOrdinaryWindow: Bool {
+        ordinaryWindows.allObjects.contains {
+            $0.isVisible && !$0.isMiniaturized && !NSApp.isHidden && $0.occlusionState.contains(.visible)
+        }
     }
 
     private func updateDesktopActivationPolicy() {
         MainActor.assumeIsolated {
             let current = activationPolicy()
             guard current != .prohibited else { return }
-            // Keep windows until they close or are put away. Desktop panels cannot become main.
+            // Keep ordinary windows until they close or are put away. Desktop menus retain the regular role even
+            // while another app is active, so the native menu bar remains usable on every display.
             forgetWindowsPutAway()
-            let desired: NSApplication.ActivationPolicy = desktopMode.keepsAppRunning && ordinaryWindows.allObjects.isEmpty ? .accessory : .regular
+            let desktopMenus = Settings.shared.desktopActivateOnClick && desktopMode.isEnabled
+            if desktopMenus, desktopActivationTimer == nil, !desktopWindowObservations.isEmpty {
+                // Workspace has no public notification for another app minimizing its last window. Check only
+                // window metadata while this option is on; stop as soon as the desktop or the option is disabled.
+                let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.scheduleDesktopActivation() }
+                timer.tolerance = 0.2
+                RunLoop.main.add(timer, forMode: .common)
+                desktopActivationTimer = timer
+            } else if !desktopMenus {
+                desktopActivationTimer?.invalidate()
+                desktopActivationTimer = nil
+                desktopMenuSetupTask?.cancel()
+                desktopMenuSetupTask = nil
+                preparedDesktopMenus.removeAll()
+            }
+            let desired: NSApplication.ActivationPolicy =
+                desktopMode.keepsAppRunning && ordinaryWindows.allObjects.isEmpty && !desktopMenus ? .accessory : .regular
             if current != desired { _ = setActivationPolicy(desired) }
         }
     }

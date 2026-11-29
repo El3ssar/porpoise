@@ -55,7 +55,7 @@ overrides use the system defaults, with items and widgets visible.
 
 While Porpoise is selected, the existing FSEvents `FolderWatcher` watches the relevant preferences (including ByHost);
 unrelated app preference changes are ignored. App activation, wake, and Space changes also trigger a recheck, which
-applies the settings again and refreshes the desktop's disks. There is no polling timer. A paused desktop closes every
+applies the settings again and refreshes the desktop's disks. These preferences are not polled. A paused desktop closes every
 surface and releases the listing/watcher while keeping the requested preference. While paused, a menu-bar icon provides
 setup, retry, disable and Quit controls even during a desktop-only login launch, whether or not Show icon in menu bar is
 on: it is the only way back when no window is open. Disabling or quitting removes these observers and controls.
@@ -131,6 +131,17 @@ Settings → Advanced, directly below Enable Desktop Mode (available while it is
   Visibility updates immediately, including after reset.
 - **Menu bar icon: Color / Monochrome** (default Color). The monochrome option reuses the existing fin/waves mark as
   a black/clear AppKit template, with no app-icon background. macOS supplies light/dark contrast. Style updates immediately.
+- **Use Porpoise as the desktop app** (default off): when the frontmost ordinary app has no visible window or panel
+  and no Porpoise browser/settings window is visible, select Porpoise's menus automatically without opening a browser.
+  Visible windows and panels retain focus. A minimized app can stay frontmost without activating Finder, so this option
+  checks window metadata once per second as well as observing activation changes. It reads no titles or contents and
+  needs no Accessibility permission. The check stops when the option or Desktop Mode is off. On returning to the desktop,
+  its surfaces are prepared on separate event-loop turns, then the selected desktop regains focus; opening an ordinary
+  window, clicking a desktop or switching apps cancels pending preparation. Leaving the app clears the prepared state
+  so another app's menus are replaced again on the next return. Porpoise keeps a stable Dock role while this option is on,
+  and desktop surfaces can become main/key windows for native menu command routing. macOS controls which displays show
+  the menu bar. The option takes effect immediately; turning it off restores the background behavior.
+  The stored key remains `desktopActivateOnClick`.
 - **Open desktop folders in: New Window / New Tab** (default New Window). Tab mode uses the active/last Porpoise
   browser window, restores it if minimized, or creates one with tabs if no browser exists. Multiple folders share that
   window. Explicit Open in New Window still creates a window; a native “open in new tab” gesture still requests a tab.
@@ -179,19 +190,25 @@ per-display `DesktopSurfaceWindowController` instances. There is no normal Deskt
 Services `DirectoryModel`/`LocalSource`, asynchronous FileSystem listing and FSEvents watcher. Disabling closes every
 surface, removes observers/menu-bar item, cancels presentation/editing and releases the model and watcher.
 
+Desktop window containers are ignored accessibility elements: AppKit omits them from `AXWindows` and promotes their
+scroll views to the application's accessible children. File lists and icons remain accessible. Ordinary browser and
+Settings windows retain their normal accessibility roles, so dock/window switchers list those instead of the desktops.
+
 A native menu-bar item, when shown, provides the existing Show in Porpoise, Refresh, Disable Desktop Mode and Quit commands. It also
 shows listing/error status, including denied Desktop access, now that there is no preview window. Refresh retries.
 Closing or minimizing browser windows and hiding the app do not remove active desktop surfaces.
-While Desktop Mode is selected, closing the last ordinary window changes only Porpoise's own AppKit activation
+With **Use Porpoise as the desktop app** off, closing the last ordinary window changes only Porpoise's own AppKit activation
 policy to `accessory`: its running Dock icon disappears, while desktop surfaces and the optional menu-bar icon stay.
 Opening a folder or Settings restores `regular` before showing the window, then explicitly activates it to restore
 keyboard focus. Minimized windows, ordered-out browser windows and a hidden app keep the regular role; an auxiliary
 window that orders itself out instead of closing (Activity, a stand-alone conflict dialog) gives it back. The same
 background role applies while desktop setup is paused. Turning Desktop Mode off restores the regular role. No Sidebar settings are changed and no helper or relaunch process is installed.
 
-Quit is never refused on the desktop's account: Porpoise's own Quit, the Dock, scripts, Activity Monitor and
-logout/shutdown all end the app as they do without Desktop Mode. The accessory role avoids presenting a windowless
-ordinary Dock app to window managers; it cannot protect against a tool that sends Quit to accessory apps too.
+While Desktop Mode is selected (active or paused), Quit AppleEvents from Sidebar (identified by the sender PID's
+`at.sidebar.Sidebar` bundle identifier) are refused: its automatic "quit apps without windows" rule otherwise ends the
+desktop too. This also refuses manual Quit from Sidebar; use Porpoise's own Quit or Cmd+Q instead. With Desktop Mode off,
+Sidebar's Quit works normally. Porpoise's own Quit, the Dock, other scripts, Activity Monitor and logout/shutdown keep
+their existing behavior. Force Quit is unaffected. No Sidebar settings are changed.
 
 ## Public macOS API research
 
@@ -203,10 +220,10 @@ Reviewed against Apple's documentation and the local SDK on 2026-11-15:
 | [`CGWindowLevelKey.desktopWindow`](https://developer.apple.com/documentation/coregraphics/cgwindowlevelkey/desktopwindow), [`.desktopIconWindow`](https://developer.apple.com/documentation/coregraphics/cgwindowlevelkey/desktopiconwindow) | Levels for desktop content and icons; they do not transfer control of Finder's desktop. |
 | [`NSWindow.CollectionBehavior`](https://developer.apple.com/documentation/appkit/nswindow/collectionbehavior-swift.struct) | `.canJoinAllSpaces` allows appearance across Spaces; `.moveToActiveSpace` moves an activated window. `.stationary` keeps it stationary during Mission Control; `.ignoresCycle` removes it from window cycling. `.managed` participates normally. Full-screen flags are separate. These are preferences to the window manager, not ownership of a Space. |
 | [`NSWindow.ignoresMouseEvents`](https://developer.apple.com/documentation/appkit/nswindow/ignoresmouseevents) | Surfaces accept local mouse events for selection, grid rearrangement and their own menus; no global event monitor is installed. |
-| [`NSWindow.StyleMask.nonactivatingPanel`](https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel), [`NSView.needsPanelToBecomeKey`](https://developer.apple.com/documentation/appkit/nsview/needspaneltobecomekey) | Desktop surfaces use NSPanel with this style from construction. A click gives the grid keyboard focus without activating the browser app or bringing its ordinary windows forward. Explicit folder opens activate the app. |
+| [`NSWindow.StyleMask.nonactivatingPanel`](https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel), [`NSView.needsPanelToBecomeKey`](https://developer.apple.com/documentation/appkit/nsview/needspaneltobecomekey) | With desktop-app menus off, surfaces use NSPanel with this style from construction. With menus on, activating panels can become main/key windows; the regular role stays stable across displays. Changing the option recreates surfaces without replacing their listing. |
 | [`NSView`](https://developer.apple.com/documentation/appkit/nsview) | Desktop grids reuse Porpoise’s `ItemListView` renderer, selection, hover, accessibility and transitions. Only cell placement is customized. |
 | [`NSStatusBar`](https://developer.apple.com/documentation/appkit/nsstatusbar) | An optional native menu-bar control exists while desktop placement is enabled. Hiding it leaves the desktop active; its context menu and app settings remain available. |
-| [`NSApplication.setActivationPolicy`](https://developer.apple.com/documentation/appkit/nsapplication/setactivationpolicy(_:)) | Uses `accessory` while the selected desktop has no ordinary windows, and `regular` before presenting them again. Changes only Porpoise's runtime role, without an Info.plist change or Quit interception. |
+| [`NSApplication.setActivationPolicy`](https://developer.apple.com/documentation/appkit/nsapplication/setactivationpolicy(_:)) | With desktop-app menus off, uses `accessory` while the selected desktop has no ordinary windows and `regular` before presenting them again. With menus on, keeps `regular`. Changes only Porpoise's runtime role, without an Info.plist change. |
 | [`NSWindow.canHide`](https://developer.apple.com/documentation/appkit/nswindow/canhide) | Defaults to true. Desktop surfaces set it to false so hiding the application from the Dock or Cmd+H does not remove its desktop preview. Ordinary windows retain their normal hiding behavior. |
 | [`NSScreen`](https://developer.apple.com/documentation/appkit/nsscreen), [`screensHaveSeparateSpaces`](https://developer.apple.com/documentation/appkit/nsscreen/screenshaveseparatespaces) | Enumerate screens, use their frames/visible frames and backing scale; account for separate Spaces. Do not assume `NSScreen.main` is the primary display or cache screen objects indefinitely. |
 | [`NSApplication.didChangeScreenParametersNotification`](https://developer.apple.com/documentation/appkit/nsapplication/didchangescreenparametersnotification) | Reconcile future per-display windows after connection, removal or geometry changes. |
@@ -219,9 +236,13 @@ Screen-change notifications reconcile additions/removals/geometry without retain
 model and optional menu-bar item wait for a screen to return. The surface level is `CGWindowLevelForKey(.desktopIconWindow) + 1`,
 checked to remain below normal windows. Unsupported ordering is reported through Porpoise's existing status mechanism;
 no test window is substituted. Surfaces request `.canJoinAllSpaces`, `.stationary`, `.ignoresCycle`, `.fullScreenNone`.
-They are non-activating NSPanel instances. They may become key on a user click, cannot become main and have no restoration
-or Window-menu entries. Selection does not activate the browser app or restore minimized browser windows; opening a
-folder does. `hidesOnDeactivate = false` and `canHide = false`
+With desktop-app menus off, they are non-activating NSPanel instances: they may become key on a user click but cannot
+become main. With menus on, the panels are activating and can become main/key windows. Neither mode adds restoration
+or Window-menu entries. Desktop selection does not restore minimized browser windows; opening a folder does.
+After the app becomes active, desktop-menu activation is requested for every display, then focus returns to the selected
+surface. This also runs if the app is already active when the desktop lifecycle starts. Ordinary browser/settings windows
+keep focus.
+`hidesOnDeactivate = false` and `canHide = false`
 keep them visible during Dock Hide / Cmd+H. The window background uses 1/255 alpha so Window Server delivers item and
 empty-space clicks to Porpoise without covering the wallpaper opaquely. Preflight runs before these windows are created.
 No global monitor or synthetic system event interception is installed. File drags and URL drops use the browser's
@@ -299,11 +320,18 @@ Manual acceptance:
    Stage Manager and Stage Manager off, nothing happens. Mount a disposable disk image: it appears in the top right
    column after the startup disk (if Finder shows hard disks). Drag it towards the Dock's Trash: the Trash shows Eject,
    and dropping ejects it. ⌘E and Move to Trash on a selected disk eject it too.
-5. With Sidebar running, close the last ordinary window via red close / Cmd+W: the running Dock icon disappears and
+5. With Sidebar running and **Use Porpoise as the desktop app** off, close the last ordinary window via red close / Cmd+W:
+   the running Dock icon disappears and
    grids remain active. Open a desktop folder or Settings: the Dock role, menus and keyboard focus return. Repeat;
-   minimized/hidden windows must retain the regular role. Quit must still end the process, including an external Quit.
+   minimized/hidden windows must retain the regular role. Porpoise's own Quit and external Quit from the Dock or scripts
+   must still end the process. Sidebar's Quit must be refused while Desktop Mode is selected and accepted while it is off.
    Disable Desktop Mode from its context/menu-bar item: every surface disappears. Relaunch: it stays off. Tick Enable Desktop Mode in
    Settings → Advanced: grids return immediately, with no extra window. Quit while enabled and relaunch: grids return.
+   With **Use Porpoise as the desktop app** on, the Dock role stays regular. On each physical display, return to the
+   desktop with no visible browser/settings/Finder window and verify Porpoise's menus appear without an icon click.
+   Open Settings and New Window from each menu bar; verify the app remains running and the commands respond.
+   Switch to another app or open a Finder window: that app must retain focus. Turn the option off and confirm the
+   background behavior returns. Two synthetic desktop surfaces in a unit test do not verify physical menu bars.
 6. Add an application shortcut from the menu-bar icon's menu. Check its application icon, double-click launch and Show
    Original. Create the same shortcut twice: names must be distinct. Cancel the chooser: nothing should be created.
    Rename/remove only disposable aliases; the original application must remain untouched.
@@ -315,6 +343,8 @@ Login startup acceptance (use the installed normal app, not the isolated prototy
    through **Open Login Items**. Verify the setting also appears in System Settings → General → Login Items.
 2. At a convenient time, log out and back in or restart. Desktop grids should appear on both monitors without a
    Porpoise browser, welcome sheet or recovery/update prompt. Previously saved tabs must remain saved.
+   With desktop-app menus on, check both menu bars before clicking either desktop, then open Settings from each.
+   Repeat after a full restart: working menus after clicking both desktops do not verify cold-start behavior.
 3. Open a desktop folder, checking the chosen window/tab behavior. Close the browser: desktop grids stay active.
    Separately check that clicking Porpoise in the Dock after a fresh login restores the deferred browser session.
 4. Turn login startup off: the current desktop stays active. After the next login Porpoise must not start automatically
