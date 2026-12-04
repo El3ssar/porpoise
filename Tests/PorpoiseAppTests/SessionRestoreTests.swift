@@ -82,6 +82,33 @@ import Testing
         #expect(restored.screen?.visibleFrame.contains(restored.frame) == true)
     }
 
+    @Test func dockReservationSubtractsOnlyThinEdgeStripsOnTheSameDisplay() {
+        let visible = NSRect(x: 0, y: 0, width: 2560, height: 1050)
+        let bottom = NSRect(x: 0, y: 0, width: 2560, height: 84)
+        let area = AppDelegate.browserWorkArea(visible, reserving: [bottom])
+        #expect(area == NSRect(x: 0, y: 84, width: 2560, height: 966))
+        #expect(
+            AppDelegate.browserWorkArea(visible, reserving: [NSRect(x: 0, y: 1000, width: 2560, height: 50)])
+                == NSRect(x: 0, y: 0, width: 2560, height: 1000))
+        #expect(
+            AppDelegate.browserWorkArea(visible, reserving: [NSRect(x: 0, y: 0, width: 84, height: 1050)])
+                == NSRect(x: 84, y: 0, width: 2476, height: 1050))
+        #expect(
+            AppDelegate.browserWorkArea(visible, reserving: [NSRect(x: 2476, y: 0, width: 84, height: 1050)])
+                == NSRect(x: 0, y: 0, width: 2476, height: 1050))
+        // Another display, a tooltip, and a floating dock don't reserve an edge of this screen.
+        #expect(
+            AppDelegate.browserWorkArea(
+                visible,
+                reserving: [
+                    NSRect(x: 2560, y: 16, width: 1496, height: 84), NSRect(x: 20, y: 0, width: 100, height: 40),
+                    NSRect(x: 0, y: 100, width: 2560, height: 84),
+                ]) == visible)
+        // A tiled Settings window belonging to Docky isn't its dock strip.
+        #expect(AppDelegate.browserWorkArea(visible, reserving: [NSRect(x: 0, y: 0, width: 1280, height: 1050)]) == visible)
+        #expect(AppDelegate.browserWorkArea(visible, reserving: [NSRect(x: 0, y: 0, width: 2560, height: 525)]) == visible)
+    }
+
     @Test func anIconReopenRestoresTheExistingMinimizedWindowWithoutReplacingItsTabs() async throws {
         let scratch = try Scratch(), app = AppDelegate.shared
         app.newWindow(at: scratch.url)

@@ -684,6 +684,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
     }
 
+    static func browserIsMaximized(_ window: NSWindow) -> Bool {
+        if window.isZoomed { return true }
+        guard let screen = window.screen else { return false }
+        let visible = screen.visibleFrame
+        if window.frame == visible { return true }
+        guard window.frame.width == visible.width || window.frame.height == visible.height else { return false }
+        // Docky's opt-in reservation shrinks maximized windows through AX, which clears AppKit's zoomed state.
+        // Compare with its actual edge strip; ordinary sizes and half/quarter tiles must remain ordinary sizes.
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "gt.quintero.Docky").map(\.processIdentifier))
+        guard !pids.isEmpty, let top = NSScreen.screens.first?.frame.maxY,
+            let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        let docks = info.compactMap { entry -> NSRect? in
+            guard let pid = entry[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                (entry[kCGWindowAlpha as String] as? Double ?? 0) > 0,
+                let bounds = entry[kCGWindowBounds as String] as? [String: Any],
+                let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+            else { return nil }
+            return NSRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
+        }
+        return window.frame == browserWorkArea(visible, reserving: docks)
+    }
+
+    static func browserWorkArea(_ visible: NSRect, reserving docks: [NSRect]) -> NSRect {
+        var area = visible
+        for dock in docks {
+            let strip = dock.intersection(visible)
+            guard !strip.isEmpty else { continue }
+            if strip.width == visible.width && strip.height < visible.height / 4 {
+                if strip.minY == visible.minY {
+                    area = area.intersection(NSRect(x: visible.minX, y: strip.maxY, width: visible.width, height: visible.maxY - strip.maxY))
+                }
+                if strip.maxY == visible.maxY {
+                    area = area.intersection(NSRect(x: visible.minX, y: visible.minY, width: visible.width, height: strip.minY - visible.minY))
+                }
+            } else if strip.height == visible.height && strip.width < visible.width / 4 {
+                if strip.minX == visible.minX {
+                    area = area.intersection(NSRect(x: strip.maxX, y: visible.minY, width: visible.maxX - strip.maxX, height: visible.height))
+                }
+                if strip.maxX == visible.maxX {
+                    area = area.intersection(NSRect(x: visible.minX, y: visible.minY, width: strip.minX - visible.minX, height: visible.height))
+                }
+            }
+        }
+        return area
+    }
+
     /// Desktop-specific opening policy; ordinary browser opens and the global single-window setting are unchanged.
     @discardableResult
     func openDesktopFolders(_ urls: [URL], inTabs: Bool, maximized: Bool, screen: NSScreen? = nil) -> [MainWindowController] {

@@ -20,7 +20,7 @@ extension MainWindowController {
             sidebarWidth: PanelSize.sidebarWidth.stored.map(Double.init), informationWidth: PanelSize.informationWidth.stored.map(Double.init),
             terminalHeight: PanelSize.terminalHeight.stored.map(Double.init))
         let frame = window.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height].map(Double.init) }
-        let maximized = window.map { w in w.isZoomed || w.screen.map { w.frame == $0.visibleFrame } == true }
+        let maximized = window.map { AppDelegate.browserIsMaximized($0) }
         return WindowLayout(tabs: tabLayouts, activeTab: current, panels: panels, frame: frame, maximized: maximized)
     }
 
