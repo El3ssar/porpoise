@@ -15,6 +15,32 @@ import Testing
     private func url(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
     private func pane(_ p: String) -> PaneLayout { PaneLayout(url: p.contains(":") ? URL(string: p)! : url(p)) }
 
+    @Test func aChosenDisplaySetsTheWindowFrameBeforeSetupAndFirstShow() throws {
+        let scratch = try Scratch()
+        let source = try #require(NSScreen.screens.first)
+        let layout = WindowLayout(
+            tabs: [TabLayout(primary: PaneLayout(url: scratch.url))],
+            frame: [source.visibleFrame.minX, source.visibleFrame.minY, source.visibleFrame.width, source.visibleFrame.height].map(Double.init),
+            maximized: true)
+        for screen in NSScreen.screens {
+            let wc = try #require(MainWindowController(layout: layout, on: screen))
+            defer { wc.window?.close() }
+            let window = try #require(wc.window)
+            #expect(window.frameAutosaveName.isEmpty && !wc.shouldCascadeWindows)
+            #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            wc.showWindow(nil)
+            #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            #expect(AppDelegate.browserIsMaximized(window))
+        }
+    }
+
+    @Test func maximizedFrameComparisonAllowsRetinaRoundingButRejectsDifferentSizes() {
+        let visible = NSRect(x: 2560, y: 16, width: 1496, height: 939.5)
+        #expect(AppDelegate.browserFramesMatch(NSRect(x: 2560, y: 16, width: 1496, height: 939), visible))
+        #expect(!AppDelegate.browserFramesMatch(NSRect(x: 2560, y: 16, width: 2560, height: 939), visible))
+        #expect(!AppDelegate.browserFramesMatch(NSRect(x: 2560, y: 16, width: 1496, height: 937), visible))
+    }
+
     @Test(arguments: [StartupLocation.home, .lastSession], [false, true])
     func reopeningAfterClosingKeepsThePresentationButUsesTheStartupFolder(startup: StartupLocation, split: Bool) throws {
         let scratch = try Scratch(), app = AppDelegate.shared

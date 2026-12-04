@@ -200,9 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !session.windows.isEmpty else { return false }
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
-            if let wc = MainWindowController(layout: layout) {
-                let relocate = session.windows.count == 1 && screen != nil
-                if relocate { positionBrowser(wc, presentation: layout, on: screen) }
+            let relocate = session.windows.count == 1 && screen != nil
+            if let wc = MainWindowController(layout: layout, on: relocate ? screen : nil) {
                 show(add(wc, cascading: layout.frame == nil && !relocate))
             }
         }
@@ -659,20 +658,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         TabLayout(
                             primary: PaneLayout(url: url), secondary: tab.secondary == nil ? nil : PaneLayout(url: url),
                             activeIsSecondary: tab.activeIsSecondary, splitFraction: tab.splitFraction)
-                    ], panels: last.panels))
+                    ], panels: last.panels, frame: last.frame, maximized: last.maximized), on: screen)
         {
             wc = restored
         } else {
-            wc = MainWindowController(urls: [url])
+            wc = MainWindowController(urls: [url], on: screen)
         }
-        positionBrowser(wc, presentation: last, on: screen)
         show(add(wc, cascading: false))
     }
 
     private func positionBrowser(_ wc: MainWindowController, presentation: WindowLayout?, on screen: NSScreen?) {
         guard let window = wc.window, !window.styleMask.contains(.fullScreen), let screen else { return }
         let frame = presentation?.frame.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? window.frame
-        let maximized = presentation?.maximized ?? NSScreen.screens.contains { $0.visibleFrame == frame }
+        let maximized = presentation?.maximized ?? NSScreen.screens.contains { Self.browserFramesMatch(frame, $0.visibleFrame) }
         window.setFrame(Self.browserFrame(frame, maximized: maximized, on: screen.visibleFrame), display: false)
     }
 
@@ -688,8 +686,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if window.isZoomed { return true }
         guard let screen = window.screen else { return false }
         let visible = screen.visibleFrame
-        if window.frame == visible { return true }
-        guard window.frame.width == visible.width || window.frame.height == visible.height else { return false }
+        if browserFramesMatch(window.frame, visible) { return true }
+        guard abs(window.frame.width - visible.width) < 1 || abs(window.frame.height - visible.height) < 1 else { return false }
         // Docky's opt-in reservation shrinks maximized windows through AX, which clears AppKit's zoomed state.
         // Compare with its actual edge strip; ordinary sizes and half/quarter tiles must remain ordinary sizes.
         let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "gt.quintero.Docky").map(\.processIdentifier))
@@ -704,7 +702,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { return nil }
             return NSRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
         }
-        return window.frame == browserWorkArea(visible, reserving: docks)
+        return browserFramesMatch(window.frame, browserWorkArea(visible, reserving: docks))
+    }
+
+    static func browserFramesMatch(_ frame: NSRect, _ expected: NSRect) -> Bool {
+        abs(frame.minX - expected.minX) < 1 && abs(frame.minY - expected.minY) < 1
+            && abs(frame.width - expected.width) < 1 && abs(frame.height - expected.height) < 1
     }
 
     static func browserWorkArea(_ visible: NSRect, reserving docks: [NSRect]) -> NSRect {
