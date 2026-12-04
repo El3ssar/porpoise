@@ -70,9 +70,136 @@ import Testing
         #expect(reopened.showInformation && !reopened.showPlaces)
         #expect(reopened.window?.frame == reopened.window?.screen?.visibleFrame)
         #expect(Settings.shared.splitViewOnStartup == !split)
-        // Explicitly creating another window still follows the split-startup preference.
+        // The same presentation is used by every ordinary new window.
         app.newWindow(at: home)
-        #expect(app.windows.last?.tab.isSplit == !split)
+        #expect(app.windows.last?.tab.isSplit == split)
+    }
+
+    enum OpeningRoute: CaseIterable { case newWindow, openURLs, reveal, arguments, reopen, desktop }
+
+    @Test(arguments: OpeningRoute.allCases, [false, true])
+    func ordinaryOpeningRoutesShareTheLastPresentation(route: OpeningRoute, split: Bool) async throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let previous = try scratch.folder("Previous"), requested = try scratch.folder("Requested")
+        let file = try scratch.file("Requested/item.txt")
+        let point = NSEvent.mouseLocation
+        let target = try #require(NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main)
+        let oldFrame = (NSScreen.screens.first { $0 !== target } ?? target).visibleFrame
+        let saved = WindowLayout(
+            tabs: [
+                TabLayout(
+                    primary: PaneLayout(url: previous), secondary: split ? PaneLayout(url: previous) : nil,
+                    activeIsSecondary: split, splitFraction: 0.3)
+            ], panels: PanelLayout(places: false, information: true),
+            frame: [oldFrame.minX, oldFrame.minY, oldFrame.width, oldFrame.height].map(Double.init), maximized: true)
+        Settings.store.set(SessionState(windows: [saved]).stored, forKey: SessionState.key)
+        Settings.shared.splitViewOnStartup = !split
+        Settings.shared.homeURL = requested
+        Settings.shared.startup = .home
+        Settings.shared.singleWindow = false
+        switch route {
+        case .newWindow: app.newWindow(at: requested)
+        case .openURLs: app.application(NSApp, open: [requested])
+        case .reveal: app.reveal([file])
+        case .arguments: app.openInitialWindows([(folder: requested, select: file)])
+        case .reopen: _ = app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        case .desktop: _ = app.openDesktopFolders([requested], inTabs: false, maximized: false)
+        }
+        let opened = try #require(app.windows.last), window = try #require(opened.window)
+        #expect(app.windows.count == 1 && opened.tabs.count == 1 && opened.tab.isSplit == split)
+        #expect(opened.view.url.path == requested.path && opened.showInformation && !opened.showPlaces)
+        #expect(AppDelegate.browserFramesMatch(window.frame, target.visibleFrame))
+        #expect(AppDelegate.shared.firstShown.last?.frame == opened.captureLayout().frame)
+        #expect(Settings.shared.splitViewOnStartup == !split)
+        if route == .reveal {
+            try #require(await eventually { !opened.view.model.isLoading && opened.view.model.selection == [file] })
+        }
+    }
+
+    @Test func aLiveBrowsersPresentationTakesPriorityOverTheDelayedSessionSave() throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let saved = WindowLayout(
+            tabs: [TabLayout(primary: PaneLayout(url: scratch.url), secondary: PaneLayout(url: scratch.url))],
+            panels: PanelLayout(places: false, information: true))
+        Settings.store.set(SessionState(windows: [saved]).stored, forKey: SessionState.key)
+        Settings.shared.splitViewOnStartup = true
+        app.newWindow(at: scratch.url)
+        let original = try #require(app.windows.last), window = try #require(original.window)
+        original.tab.closeSplit(animated: false)
+        original.showInformation = false
+        original.showPlaces = true
+        original.rebuildPanels()
+        let screen = try #require(window.screen)
+        window.setFrame(NSRect(x: screen.visibleFrame.midX - 450, y: screen.visibleFrame.midY - 300, width: 900, height: 600), display: false)
+        // A new request can arrive before the debounced session save sees the user's changes.
+        Settings.store.set(SessionState(windows: [saved]).stored, forKey: SessionState.key)
+        app.newWindow(at: try scratch.folder("Requested"))
+        let opened = try #require(app.windows.last)
+        #expect(!opened.tab.isSplit && !opened.showInformation && opened.showPlaces)
+        #expect(opened.window?.frame.size == window.frame.size && Settings.shared.splitViewOnStartup)
+    }
+
+    @Test(arguments: [OpeningRoute.openURLs, .reveal])
+    func externalOpensMoveAReusedBrowserToTheInvokingScreen(route: OpeningRoute) async throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let requested = try scratch.folder("Requested"), file = try scratch.file("Requested/item.txt")
+        let target = try #require(NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)
+        let source = NSScreen.screens.first { $0 !== target } ?? target
+        Settings.shared.singleWindow = true
+        Settings.shared.splitViewOnStartup = false
+        let original = try #require(app.newWindow(urls: [scratch.url], on: source, maximized: true))
+        Settings.shared.splitViewOnStartup = true
+        if route == .reveal { app.reveal([file]) } else { app.application(NSApp, open: [requested]) }
+        #expect(app.windows.count == 1 && app.windows.first === original && original.tabs.count == 2)
+        #expect(!original.tab.isSplit && original.view.url.path == requested.path)
+        #expect(AppDelegate.browserFramesMatch(try #require(original.window).frame, target.visibleFrame))
+        if route == .reveal {
+            try #require(await eventually { !original.view.model.isLoading && original.view.model.selection == [file] })
+        }
+    }
+
+    @Test(arguments: [false, true]) func aFirstWindowUsesTheStartupSplitPreference(split: Bool) throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        Settings.shared.splitViewOnStartup = split
+        app.newWindow(at: scratch.url)
+        #expect(app.windows.last?.tab.isSplit == split)
+    }
+
+    @Test func explicitlyRequestedPanesOverrideTheCommonPresentation() throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let right = try scratch.folder("Right")
+        Settings.shared.splitViewOnStartup = true
+        app.newWindow(at: scratch.url, split: nil)
+        #expect(app.windows.last?.tab.isSplit == false)
+        app.newWindow(at: scratch.url, split: right)
+        #expect(app.windows.last?.tab.secondary?.url.path == right.path)
+        app.newWindow(at: scratch.url, split: nil)
+        #expect(app.windows.last?.tab.isSplit == false && Settings.shared.splitViewOnStartup)
+    }
+
+    @Test func theCommonFactoryPlacesWindowsOnEachDisplayBeforeShowingThem() throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        try #require(app.windows.isEmpty)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let saved = WindowLayout(tabs: [TabLayout(primary: PaneLayout(url: scratch.url))], maximized: true)
+        Settings.store.set(SessionState(windows: [saved]).stored, forKey: SessionState.key)
+        for screen in NSScreen.screens {
+            let opened = try #require(app.newWindow(urls: [scratch.url], on: screen)), window = try #require(opened.window)
+            #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            #expect(app.firstShown.last?.frame == opened.captureLayout().frame)
+            #expect(window.frameAutosaveName.isEmpty && !opened.shouldCascadeWindows)
+            window.close()
+        }
     }
 
     @Test func windowPlacementUsesTheInvokingDisplaysBoundsAndKeepsNormalSizes() {

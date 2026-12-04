@@ -100,7 +100,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
         for (i, u) in (urls.isEmpty ? [Settings.shared.homeURL] : urls).enumerated() {
             addTab(url: u, select: i == 0, split: split[safe: i] ?? nil, afterCurrent: false)
         }
-        if Settings.shared.splitViewOnStartup && !tab.isSplit { tab.openSplit() }
+        if split.isEmpty && Settings.shared.splitViewOnStartup && !tab.isSplit { tab.openSplit() }
         showTab(0)
         if screen == nil, window?.frame.origin == .zero { window?.center() }
     }

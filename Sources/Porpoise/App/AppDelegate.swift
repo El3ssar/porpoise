@@ -160,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if Settings.shared.startup == .lastSession, restoreSession(on: Self.invocationScreen) {
             // Restored.
         } else {
-            newStartupWindow(at: Settings.shared.homeURL, on: Self.invocationScreen)
+            newWindow(at: Settings.shared.homeURL)
             if skippedRestore {
                 windows.last?.view.messageBar.show(
                     "Porpoise quit while reopening your last windows, so it opened your home folder instead.", error: false)
@@ -201,9 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
             let relocate = session.windows.count == 1 && screen != nil
-            if let wc = MainWindowController(layout: layout, on: relocate ? screen : nil) {
-                show(add(wc, cascading: layout.frame == nil && !relocate))
-            }
+            _ = createBrowser(layout: layout, on: relocate ? screen : nil, cascading: layout.frame == nil && !relocate)
         }
         if let message = SessionState.missingMessage(missing) { windows.last?.view.messageBar.show(message, error: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restoreSettleTime) { store.removeObject(forKey: Self.restoringKey) }
@@ -224,12 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         let screen = Self.invocationScreen
-        if let wc = NSApp.orderedWindows.compactMap({ $0.windowController as? MainWindowController }).first(where: { wc in
-            windows.contains { $0 === wc }
-        }) ?? windows.last {
-            positionBrowser(wc, presentation: wc.captureLayout(), on: screen)
-            wc.window?.deminiaturize(nil)
-            show(wc)
+        if let wc = frontBrowser {
+            show(wc, on: screen)
             return false
         }
         if windows.isEmpty && (!flag || desktopMode.isEnabled) {
@@ -237,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let tab = last.flatMap { $0.tabs[safe: $0.activeTab] }
             let previous = tab.map { $0.activeIsSecondary ? $0.secondary?.url ?? $0.primary.url : $0.primary.url }
             let url = Settings.shared.startup == .lastSession ? previous ?? Settings.shared.homeURL : Settings.shared.homeURL
-            newStartupWindow(at: url, on: screen)
+            newWindow(urls: [url], on: screen)
             return false
         }
         return true
@@ -353,17 +347,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 controller.view.pendingAutomationSelection = (folder, Set(files))
                 controller.view.pendingSelect = files.first
             }
+            show(controller, on: Self.invocationScreen)
         } else {
             newWindow(urls: folders)
             guard let created = windows.last else { return }
             controller = created
             for (tab, folder) in zip(controller.tabs, folders) {
                 let files = groups[folder] ?? []
-                tab.primary.pendingAutomationSelection = (folder, Set(files))
-                tab.primary.pendingSelect = files.first
+                tab.active.pendingAutomationSelection = (folder, Set(files))
+                tab.active.pendingSelect = files.first
             }
         }
-        controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
 
@@ -387,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // "Keep a single Porpoise window, opening new folders in tabs".
         if let w = windows.first, Settings.shared.singleWindow {
             for f in folders { w.addTab(url: f) }
-            w.window?.makeKeyAndOrderFront(nil)
+            show(w, on: Self.invocationScreen)
         } else {
             newWindow(urls: folders)
         }
@@ -638,33 +632,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func newWindow(at url: URL, split: URL? = nil) { newWindow(urls: [url], split: [split]) }
+    func newWindow(at url: URL) { newWindow(urls: [url]) }
 
-    func newWindow(urls: [URL], split: [URL?] = []) { show(add(MainWindowController(urls: urls, split: split))) }
+    func newWindow(at url: URL, split: URL?) { newWindow(urls: [url], split: [split]) }
+
+    /// Every ordinary opening uses the current browser's presentation, or the last closed one's. Only an explicit
+    /// split or saved workspace overrides its panes; the startup preference is the fallback for a first window.
+    @discardableResult
+    func newWindow(urls: [URL], split: [URL?] = [], on screen: NSScreen? = nil, maximized: Bool? = nil) -> MainWindowController? {
+        let urls = urls.isEmpty ? [Settings.shared.homeURL] : urls
+        var layout = browserPresentation
+        if let previous = layout, let tab = previous.tabs[safe: previous.activeTab] {
+            layout?.tabs = urls.enumerated().map { index, url in
+                let explicit = split.indices.contains(index)
+                let secondary = explicit ? split[index] : (tab.secondary == nil ? nil : url)
+                return TabLayout(
+                    primary: PaneLayout(url: url), secondary: secondary.map { PaneLayout(url: $0) },
+                    activeIsSecondary: !explicit && tab.activeIsSecondary, splitFraction: tab.splitFraction)
+            }
+            layout?.activeTab = 0
+        }
+        return createBrowser(urls: urls, split: split, layout: layout, on: screen ?? Self.invocationScreen, maximized: maximized)
+    }
+
+    private var frontBrowser: MainWindowController? {
+        MainActor.assumeIsolated {
+            AppAutomation.browserWindow(key: NSApp.keyWindow, main: NSApp.mainWindow, ordered: NSApp.orderedWindows, known: windows)
+        }
+    }
+
+    private var browserPresentation: WindowLayout? {
+        (frontBrowser?.captureLayout() ?? SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last)?.normalized
+    }
 
     private static var invocationScreen: NSScreen? {
         let point = NSEvent.mouseLocation
         return NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
     }
 
-    /// A fresh startup location, with the last closed window's presentation rather than its folders and tabs.
-    private func newStartupWindow(at url: URL, on screen: NSScreen?) {
-        let last = SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last
+    /// The single construction point for browser windows. Explicit layouts retain their contents; ordinary opens
+    /// supply fresh locations with the common presentation above. Session restoration alone can retain saved screens.
+    @discardableResult
+    private func createBrowser(
+        urls: [URL] = [], split: [URL?] = [], layout: WindowLayout? = nil, on screen: NSScreen?, maximized: Bool? = nil,
+        cascading: Bool = false
+    ) -> MainWindowController? {
+        var layout = layout
+        if let maximized { layout?.maximized = maximized }
         let wc: MainWindowController
-        if let last, let tab = last.tabs[safe: last.activeTab],
-            let restored = MainWindowController(
-                layout: WindowLayout(
-                    tabs: [
-                        TabLayout(
-                            primary: PaneLayout(url: url), secondary: tab.secondary == nil ? nil : PaneLayout(url: url),
-                            activeIsSecondary: tab.activeIsSecondary, splitFraction: tab.splitFraction)
-                    ], panels: last.panels, frame: last.frame, maximized: last.maximized), on: screen)
-        {
+        if let layout {
+            guard let restored = MainWindowController(layout: layout, on: screen) else { return nil }
             wc = restored
         } else {
-            wc = MainWindowController(urls: [url], on: screen)
+            wc = MainWindowController(urls: urls, split: split, on: screen)
+            if maximized == true, let window = wc.window, let screen { window.setFrame(screen.visibleFrame, display: false) }
         }
-        show(add(wc, cascading: false))
+        show(add(wc, cascading: cascading))
+        return wc
     }
 
     private func positionBrowser(_ wc: MainWindowController, presentation: WindowLayout?, on screen: NSScreen?) {
@@ -739,34 +763,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func openDesktopFolders(_ urls: [URL], inTabs: Bool, maximized: Bool, screen: NSScreen? = nil) -> [MainWindowController] {
         guard !urls.isEmpty else { return [] }
         defer { NSApp.activate() }
-        if inTabs, let existing = windows.first(where: { $0.window === NSApp.mainWindow }) ?? windows.last {
+        if inTabs, let existing = frontBrowser {
             for url in urls { existing.addTab(url: url) }
-            if let window = existing.window {
-                window.deminiaturize(nil)
-                if maximized, !window.styleMask.contains(.fullScreen), let target = window.screen ?? screen ?? NSScreen.main {
-                    window.setFrame(target.visibleFrame, display: true)
-                }
-                window.makeKeyAndOrderFront(nil)
-            }
+            show(existing, on: screen ?? Self.invocationScreen, maximized: maximized ? true : nil)
             return [existing]
         }
-        return (inTabs ? [urls] : urls.map { [$0] }).map { folders in
-            let controller = add(MainWindowController(urls: folders))
-            if maximized, let window = controller.window, let target = screen ?? window.screen ?? NSScreen.main {
-                window.setFrame(target.visibleFrame, display: false)
-            }
-            show(controller)
-            return controller
+        return (inTabs ? [urls] : urls.map { [$0] }).compactMap { folders in
+            newWindow(urls: folders, on: screen, maximized: maximized ? true : nil)
         }
     }
 
     /// A window showing `layout` where a new window goes (its saved frame aside); false when it can't be applied.
     func newWindow(layout: WindowLayout) -> Bool {
         var layout = layout
-        layout.frame = nil
-        guard let wc = MainWindowController(layout: layout) else { return false }
-        show(add(wc))
-        return true
+        let presentation = browserPresentation
+        layout.frame = presentation?.frame
+        layout.maximized = presentation?.maximized
+        return createBrowser(layout: layout, on: Self.invocationScreen) != nil
     }
 
     /// Keeps `wc` among the browser windows, not shown yet.
@@ -779,7 +792,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return wc
     }
 
-    private func show(_ wc: MainWindowController) {
+    private func show(_ wc: MainWindowController, on screen: NSScreen? = nil, maximized: Bool? = nil) {
+        if let screen {
+            var presentation = wc.captureLayout()
+            if let maximized { presentation.maximized = maximized }
+            positionBrowser(wc, presentation: presentation, on: screen)
+        }
+        if wc.window?.isMiniaturized == true { wc.window?.deminiaturize(nil) }
         #if PORPOISE_TEST_HOOKS
         // What each window showed when it first appeared (the bridge's `session` reports it).
         firstShown.append(wc.captureLayout())
