@@ -15,6 +15,87 @@ import Testing
     private func url(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
     private func pane(_ p: String) -> PaneLayout { PaneLayout(url: p.contains(":") ? URL(string: p)! : url(p)) }
 
+    @Test(arguments: [StartupLocation.home, .lastSession], [false, true])
+    func reopeningAfterClosingKeepsThePresentationButUsesTheStartupFolder(startup: StartupLocation, split: Bool) throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        let home = try scratch.folder("Home"), previous = try scratch.folder("Previous"), active = try scratch.folder("Active")
+        let screen = try #require(NSScreen.main)
+        Settings.shared.homeURL = home
+        Settings.shared.startup = startup
+        Settings.shared.splitViewOnStartup = !split
+        Settings.shared.confirmCloseTabs = false
+        app.newWindow(at: previous)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let original = try #require(app.windows.last)
+        original.addTab(url: active)
+        if split { original.tab.openSplit(url: previous, animated: false) }
+        original.showInformation = true
+        original.showPlaces = false
+        original.rebuildPanels()
+        original.window?.setFrame(screen.visibleFrame, display: false)
+        let expectedFolder = startup == .home ? home : original.view.url
+        original.window?.close()
+        #expect(app.windows.isEmpty)
+        #expect(SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last?.maximized == true)
+        _ = app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        let reopened = try #require(app.windows.last)
+        #expect(reopened.tabs.count == 1 && reopened.tab.isSplit == split)
+        #expect(reopened.view.url.path == expectedFolder.path)
+        #expect(reopened.showInformation && !reopened.showPlaces)
+        #expect(reopened.window?.frame == reopened.window?.screen?.visibleFrame)
+        #expect(Settings.shared.splitViewOnStartup == !split)
+        // Explicitly creating another window still follows the split-startup preference.
+        app.newWindow(at: home)
+        #expect(app.windows.last?.tab.isSplit == !split)
+    }
+
+    @Test func windowPlacementUsesTheInvokingDisplaysBoundsAndKeepsNormalSizes() {
+        let external = NSRect(x: 0, y: 30, width: 2560, height: 1050)
+        let laptop = NSRect(x: -1496, y: 28, width: 1496, height: 939)
+        let regular = NSRect(x: 300, y: 200, width: 900, height: 600)
+        #expect(AppDelegate.browserFrame(external, maximized: true, on: laptop) == laptop)
+        #expect(AppDelegate.browserFrame(laptop, maximized: true, on: external) == external)
+        #expect(AppDelegate.browserFrame(regular, maximized: false, on: external) == regular)
+        let moved = AppDelegate.browserFrame(regular, maximized: false, on: laptop)
+        #expect(laptop.contains(moved) && moved.size == regular.size)
+        let fitted = AppDelegate.browserFrame(external, maximized: false, on: laptop)
+        #expect(laptop.contains(fitted) && fitted.size == laptop.size)
+    }
+
+    @Test func homeStartupKeepsANormalWindowSizeWithoutReopeningOldTabs() throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        let home = try scratch.folder("Home")
+        Settings.shared.startup = .home
+        Settings.shared.homeURL = home
+        app.newWindow(at: scratch.url)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let original = try #require(app.windows.last), window = try #require(original.window)
+        let screen = try #require(window.screen)
+        window.setFrame(NSRect(x: screen.visibleFrame.midX - 450, y: screen.visibleFrame.midY - 300, width: 900, height: 600), display: false)
+        original.tab.openSplit(animated: false)
+        window.close()
+        #expect(SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last?.maximized == false)
+        app.openInitialWindows([])
+        let reopened = try #require(app.windows.last), restored = try #require(reopened.window)
+        #expect(reopened.tabs.count == 1 && reopened.tab.isSplit && reopened.view.url.path == home.path)
+        #expect(restored.frame.size == NSSize(width: 900, height: 600))
+        #expect(restored.screen?.visibleFrame.contains(restored.frame) == true)
+    }
+
+    @Test func anIconReopenRestoresTheExistingMinimizedWindowWithoutReplacingItsTabs() async throws {
+        let scratch = try Scratch(), app = AppDelegate.shared
+        app.newWindow(at: scratch.url)
+        defer { app.windows.forEach { $0.window?.close() } }
+        let wc = try #require(app.windows.last), window = try #require(wc.window)
+        let tab = wc.tab
+        window.animationBehavior = .none
+        window.miniaturize(nil)
+        await expectEventually { window.isMiniaturized }
+        #expect(!app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
+        await expectEventually { !window.isMiniaturized && window.isVisible }
+        #expect(app.windows.count == 1 && app.windows.first === wc && wc.tab === tab)
+    }
+
     @Test func storedOneLayoutPerWindowAndReadsOlderSessions() throws {
         let session = SessionState(windows: [
             WindowLayout(

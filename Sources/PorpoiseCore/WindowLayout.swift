@@ -13,12 +13,15 @@ public struct WindowLayout: Codable, Equatable, Sendable {
     public var panels: PanelLayout
     /// The window's frame (x, y, width, height); nil leaves the window where it is.
     public var frame: [Double]?
+    /// Whether the window was maximized; nil in layouts saved before this was recorded.
+    public var maximized: Bool?
 
-    public init(tabs: [TabLayout], activeTab: Int = 0, panels: PanelLayout = PanelLayout(), frame: [Double]? = nil) {
+    public init(tabs: [TabLayout], activeTab: Int = 0, panels: PanelLayout = PanelLayout(), frame: [Double]? = nil, maximized: Bool? = nil) {
         self.tabs = tabs
         self.activeTab = activeTab
         self.panels = panels
         self.frame = frame
+        self.maximized = maximized
     }
 
     /// The layout as it can be applied: at least one tab, a tab index that exists, a frame with four finite numbers.

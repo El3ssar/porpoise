@@ -157,10 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let file = args.first?.select { windows.last?.view.pendingSelect = file }
         } else if !windows.isEmpty {
             // Launched to open folders or reveal files ("Show in Finder" from another app): those windows only.
-        } else if Settings.shared.startup == .lastSession, restoreSession() {
+        } else if Settings.shared.startup == .lastSession, restoreSession(on: Self.invocationScreen) {
             // Restored.
         } else {
-            newWindow(at: Settings.shared.homeURL)
+            newStartupWindow(at: Settings.shared.homeURL, on: Self.invocationScreen)
             if skippedRestore {
                 windows.last?.view.messageBar.show(
                     "Porpoise quit while reopening your last windows, so it opened your home folder instead.", error: false)
@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Reopens the windows and tabs of the last session, each one as it was before it is shown (no window first shows
     /// the home folder, or appears elsewhere, before changing); false if there was nothing to restore.
-    func restoreSession() -> Bool {
+    func restoreSession(on screen: NSScreen? = nil) -> Bool {
         let store = Settings.store
         if store.bool(forKey: Self.restoringKey) {
             // The last launch didn't get through reopening its session: don't try the same again.
@@ -200,7 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !session.windows.isEmpty else { return false }
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
-            if let wc = MainWindowController(layout: layout) { show(add(wc, cascading: layout.frame == nil)) }
+            if let wc = MainWindowController(layout: layout) {
+                let relocate = session.windows.count == 1 && screen != nil
+                if relocate { positionBrowser(wc, presentation: layout, on: screen) }
+                show(add(wc, cascading: layout.frame == nil && !relocate))
+            }
         }
         if let message = SessionState.missingMessage(missing) { windows.last?.view.messageBar.show(message, error: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restoreSettleTime) { store.removeObject(forKey: Self.restoringKey) }
@@ -220,8 +224,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startInteractiveServices()
             return false
         }
-        // Minimized windows are brought back by AppKit; a new one only when there is none.
-        if windows.isEmpty && (!flag || desktopMode.isEnabled) { newWindow(at: Settings.shared.homeURL) }
+        let screen = Self.invocationScreen
+        if let wc = NSApp.orderedWindows.compactMap({ $0.windowController as? MainWindowController }).first(where: { wc in
+            windows.contains { $0 === wc }
+        }) ?? windows.last {
+            positionBrowser(wc, presentation: wc.captureLayout(), on: screen)
+            wc.window?.deminiaturize(nil)
+            show(wc)
+            return false
+        }
+        if windows.isEmpty && (!flag || desktopMode.isEnabled) {
+            let last = SessionState(stored: Settings.store.object(forKey: SessionState.key)).available().session.windows.last
+            let tab = last.flatMap { $0.tabs[safe: $0.activeTab] }
+            let previous = tab.map { $0.activeIsSecondary ? $0.secondary?.url ?? $0.primary.url : $0.primary.url }
+            let url = Settings.shared.startup == .lastSession ? previous ?? Settings.shared.homeURL : Settings.shared.homeURL
+            newStartupWindow(at: url, on: screen)
+            return false
+        }
         return true
     }
 
@@ -623,6 +642,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func newWindow(at url: URL, split: URL? = nil) { newWindow(urls: [url], split: [split]) }
 
     func newWindow(urls: [URL], split: [URL?] = []) { show(add(MainWindowController(urls: urls, split: split))) }
+
+    private static var invocationScreen: NSScreen? {
+        let point = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+    }
+
+    /// A fresh startup location, with the last closed window's presentation rather than its folders and tabs.
+    private func newStartupWindow(at url: URL, on screen: NSScreen?) {
+        let last = SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last
+        let wc: MainWindowController
+        if let last, let tab = last.tabs[safe: last.activeTab],
+            let restored = MainWindowController(
+                layout: WindowLayout(
+                    tabs: [
+                        TabLayout(
+                            primary: PaneLayout(url: url), secondary: tab.secondary == nil ? nil : PaneLayout(url: url),
+                            activeIsSecondary: tab.activeIsSecondary, splitFraction: tab.splitFraction)
+                    ], panels: last.panels))
+        {
+            wc = restored
+        } else {
+            wc = MainWindowController(urls: [url])
+        }
+        positionBrowser(wc, presentation: last, on: screen)
+        show(add(wc, cascading: false))
+    }
+
+    private func positionBrowser(_ wc: MainWindowController, presentation: WindowLayout?, on screen: NSScreen?) {
+        guard let window = wc.window, !window.styleMask.contains(.fullScreen), let screen else { return }
+        let frame = presentation?.frame.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? window.frame
+        let maximized = presentation?.maximized ?? NSScreen.screens.contains { $0.visibleFrame == frame }
+        window.setFrame(Self.browserFrame(frame, maximized: maximized, on: screen.visibleFrame), display: false)
+    }
+
+    /// Move to the invoking screen without carrying another display's dimensions into a maximized window.
+    static func browserFrame(_ saved: NSRect, maximized: Bool, on visible: NSRect) -> NSRect {
+        if maximized { return visible }
+        if visible.contains(saved) { return saved }
+        let size = NSSize(width: min(saved.width, visible.width), height: min(saved.height, visible.height))
+        return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
+    }
 
     /// Desktop-specific opening policy; ordinary browser opens and the global single-window setting are unchanged.
     @discardableResult
