@@ -49,6 +49,7 @@ public final class Settings {
     @Pref("desktopModeEnabled") public var desktopModeEnabled = false
     @Pref("desktopShowMenuBarIcon") public var desktopShowMenuBarIcon = true
     @Pref("desktopMonochromeMenuBarIcon") public var desktopMonochromeMenuBarIcon = false
+    @Pref("desktopActivateOnClick") public var desktopActivateOnClick = false
     @Pref("desktopFoldersInTabs") public var desktopFoldersInTabs = false
     @Pref("desktopOpenMaximized") public var desktopOpenMaximized = false
 

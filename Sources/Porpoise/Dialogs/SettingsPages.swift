@@ -351,6 +351,12 @@ import PorpoiseServices
             "Menu bar icon:", ["Color", "Monochrome"], s.desktopMonochromeMenuBarIcon ? 1 : 0,
             enabled: { s.desktopModeEnabled && s.desktopShowMenuBarIcon }
         ) { s.desktopMonochromeMenuBarIcon = $0 == 1 }
+        f.check("Use Porpoise as the desktop app", s.desktopActivateOnClick, enabled: { s.desktopModeEnabled }) {
+            s.desktopActivateOnClick = $0
+        }
+        f.note(
+            "When the active app has no visible windows, Porpoise's desktop menus appear automatically. Porpoise stays in the Dock while this option is on."
+        )
         f.popup(
             "Open desktop folders in:", ["New Window", "New Tab"], s.desktopFoldersInTabs ? 1 : 0,
             enabled: { s.desktopModeEnabled }

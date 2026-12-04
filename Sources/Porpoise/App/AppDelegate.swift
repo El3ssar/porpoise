@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import PorpoiseCore
 import PorpoiseServices
 import QuartzCore
@@ -21,8 +22,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Ordinary windows seen on screen since they were last asked for: only these can have been put away.
     private let shownOrdinaryWindows = NSHashTable<NSWindow>.weakObjects()
     private var desktopWindowObservations: [NSObjectProtocol] = []
+    private var desktopWorkspaceObservation: NSObjectProtocol?
+    private var desktopActivationScheduled = false
+    private var desktopActivationTimer: Timer?
+    private var desktopMenuSetupTask: Task<Void, Never>?
+    private var preparedDesktopMenus = Set<Int>()
     private let activationPolicy: () -> NSApplication.ActivationPolicy
     private let setActivationPolicy: (NSApplication.ActivationPolicy) -> Bool
+    private let activateDesktopApplication: (NSWindow) -> Void
+    private let applicationIsActive: () -> Bool
+    private let frontmostHasNoWindow: @MainActor () -> Bool
+    private let sidebarQuitRequested: () -> Bool
     private(set) var desktopOnlyLaunch = false
     private(set) var interactiveServicesStarted = false
     /// Set while a session is being reopened: still set at the next launch, reopening it crashed or hung, and that launch
@@ -34,15 +44,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     init(
         desktopMode: DesktopModeController? = nil,
         activationPolicy: @escaping () -> NSApplication.ActivationPolicy = { NSApp.activationPolicy() },
-        setActivationPolicy: @escaping (NSApplication.ActivationPolicy) -> Bool = { NSApp.setActivationPolicy($0) }
+        setActivationPolicy: @escaping (NSApplication.ActivationPolicy) -> Bool = { NSApp.setActivationPolicy($0) },
+        activateDesktopApplication: @escaping (NSWindow) -> Void = { _ in NSApp.activate() },
+        applicationIsActive: @escaping () -> Bool = { NSApp.isActive },
+        frontmostHasNoWindow: @escaping @MainActor () -> Bool = {
+            guard let frontmost = NSWorkspace.shared.frontmostApplication, frontmost.activationPolicy == .regular else { return false }
+            return AppDelegate.canActivateDesktop(
+                frontmostBundle: frontmost.bundleIdentifier, frontmostPID: frontmost.processIdentifier,
+                windows: CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])
+        },
+        sidebarQuitRequested: @escaping () -> Bool = { AppDelegate.isSidebarQuit(NSAppleEventManager.shared().currentAppleEvent) }
     ) {
         desktopModeOverride = desktopMode
         self.activationPolicy = activationPolicy
         self.setActivationPolicy = setActivationPolicy
+        self.activateDesktopApplication = activateDesktopApplication
+        self.applicationIsActive = applicationIsActive
+        self.frontmostHasNoWindow = frontmostHasNoWindow
+        self.sidebarQuitRequested = sidebarQuitRequested
         super.init()
     }
 
-    deinit { desktopWindowObservations.forEach(NotificationCenter.default.removeObserver) }
+    deinit {
+        desktopActivationTimer?.invalidate()
+        desktopMenuSetupTask?.cancel()
+        desktopWindowObservations.forEach(NotificationCenter.default.removeObserver)
+        if let desktopWorkspaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(desktopWorkspaceObservation) }
+    }
 
     // MARK: - Launch and quit
 
@@ -129,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let file = args.first?.select { windows.last?.view.pendingSelect = file }
         } else if !windows.isEmpty {
             // Launched to open folders or reveal files ("Show in Finder" from another app): those windows only.
-        } else if Settings.shared.startup == .lastSession, restoreSession() {
+        } else if Settings.shared.startup == .lastSession, restoreSession(on: Self.invocationScreen) {
             // Restored.
         } else {
             newWindow(at: Settings.shared.homeURL)
@@ -160,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Reopens the windows and tabs of the last session, each one as it was before it is shown (no window first shows
     /// the home folder, or appears elsewhere, before changing); false if there was nothing to restore.
-    func restoreSession() -> Bool {
+    func restoreSession(on screen: NSScreen? = nil) -> Bool {
         let store = Settings.store
         if store.bool(forKey: Self.restoringKey) {
             // The last launch didn't get through reopening its session: don't try the same again.
@@ -172,7 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !session.windows.isEmpty else { return false }
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
-            if let wc = MainWindowController(layout: layout) { show(add(wc, cascading: layout.frame == nil)) }
+            let relocate = session.windows.count == 1 && screen != nil
+            _ = createBrowser(layout: layout, on: relocate ? screen : nil, cascading: layout.frame == nil && !relocate)
         }
         if let message = SessionState.missingMessage(missing) { windows.last?.view.messageBar.show(message, error: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restoreSettleTime) { store.removeObject(forKey: Self.restoringKey) }
@@ -192,12 +221,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             startInteractiveServices()
             return false
         }
-        // Minimized windows are brought back by AppKit; a new one only when there is none.
-        if windows.isEmpty && (!flag || desktopMode.isEnabled) { newWindow(at: Settings.shared.homeURL) }
+        let screen = Self.invocationScreen
+        if let wc = frontBrowser {
+            show(wc, on: screen)
+            return false
+        }
+        if windows.isEmpty && (!flag || desktopMode.isEnabled) {
+            let last = SessionState(stored: Settings.store.object(forKey: SessionState.key)).available().session.windows.last
+            let tab = last.flatMap { $0.tabs[safe: $0.activeTab] }
+            let previous = tab.map { $0.activeIsSecondary ? $0.secondary?.url ?? $0.primary.url : $0.primary.url }
+            let url = Settings.shared.startup == .lastSession ? previous ?? Settings.shared.homeURL : Settings.shared.homeURL
+            newWindow(urls: [url], on: screen)
+            return false
+        }
         return true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Sidebar's "quit apps without windows" also targets the desktop's panels.
+        // Keep the selected desktop alive; Porpoise's own Quit and system logout still use the normal path.
+        if desktopMode.keepsAppRunning && sidebarQuitRequested() { return .terminateCancel }
         // Dolphin asks before quitting with several tabs open.
         if Settings.shared.confirmCloseTabs, windows.contains(where: { $0.tabs.count > 1 }) {
             let a = NSAlert()
@@ -249,6 +292,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return .terminateNow
     }
 
+    static func isSidebarQuit(
+        _ event: NSAppleEventDescriptor?,
+        senderIdentifier: (NSAppleEventDescriptor) -> String? = {
+            guard let pid = $0.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value, pid > 0, pid != getpid() else { return nil }
+            return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        }
+    ) -> Bool {
+        guard let event, event.eventClass == AEEventClass(kCoreEventClass), event.eventID == AEEventID(kAEQuitApplication)
+        else { return false }
+        let reason = event.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
+        if [OSType(kAEShutDown), OSType(kAERestart), OSType(kAEReallyLogOut)].contains(where: { $0 == reason }) { return false }
+        return senderIdentifier(event) == "at.sidebar.Sidebar"
+    }
+
     @MainActor private func finishSharingBeforeQuit(_ completion: @escaping () -> Void) -> Bool {
         SharingCoordinator.shared.cancelAll()
         return PreparedSharingItems.cleanupBeforeQuit(completion: completion)
@@ -290,17 +347,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 controller.view.pendingAutomationSelection = (folder, Set(files))
                 controller.view.pendingSelect = files.first
             }
+            show(controller, on: Self.invocationScreen)
         } else {
             newWindow(urls: folders)
             guard let created = windows.last else { return }
             controller = created
             for (tab, folder) in zip(controller.tabs, folders) {
                 let files = groups[folder] ?? []
-                tab.primary.pendingAutomationSelection = (folder, Set(files))
-                tab.primary.pendingSelect = files.first
+                tab.active.pendingAutomationSelection = (folder, Set(files))
+                tab.active.pendingSelect = files.first
             }
         }
-        controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
 
@@ -324,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // "Keep a single Porpoise window, opening new folders in tabs".
         if let w = windows.first, Settings.shared.singleWindow {
             for f in folders { w.addTab(url: f) }
-            w.window?.makeKeyAndOrderFront(nil)
+            show(w, on: Self.invocationScreen)
         } else {
             newWindow(urls: folders)
         }
@@ -332,8 +389,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Windows
 
-    /// With only a desktop, behave like a menu-bar app. Some window managers auto-quit ordinary Dock apps with no
-    /// windows; changing our own role avoids advertising that state without refusing anyone's Quit request.
+    /// Without desktop menus, keep the existing background role. Desktop menus need a stable regular role and a main
+    /// desktop window; changing roles on every click leaves AppKit's menu ownership out of sync across displays.
     func startDesktopWindowLifecycle(windows: [NSWindow]) {
         guard desktopWindowObservations.isEmpty else { return }
         for window in windows where isOrdinaryWindow(window) && (window.isVisible || window.isMiniaturized) { ordinaryWindows.add(window) }
@@ -345,28 +402,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 })
         }
         desktopWindowObservations.append(
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                self?.finishDesktopActivation()
+            })
+        desktopWindowObservations.append(
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
+                self?.desktopMenuSetupTask?.cancel()
+                self?.desktopMenuSetupTask = nil
+                self?.preparedDesktopMenus.removeAll()
+            })
+        desktopWindowObservations.append(
             center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] n in
                 MainActor.assumeIsolated {
                     guard let self, let window = n.object as? NSWindow else { return }
                     self.ordinaryWindows.remove(window)
                     self.updateDesktopActivationPolicy()
+                    self.scheduleDesktopActivation()
+                }
+            })
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            desktopWindowObservations.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.updateDesktopActivationPolicy()
+                        self?.scheduleDesktopActivation()
+                    }
+                })
+        }
+        desktopWindowObservations.append(
+            center.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
+                guard n.object == nil || ["desktopModeEnabled", "desktopActivateOnClick"].contains(n.object as? String ?? "") else { return }
+                MainActor.assumeIsolated {
+                    self?.updateDesktopActivationPolicy()
+                    self?.scheduleDesktopActivation()
                 }
             })
         desktopWindowObservations.append(
-            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateDesktopActivationPolicy() }
+            center.addObserver(forName: MainActor.assumeIsolated { DesktopModeController.changed }, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.updateDesktopActivationPolicy()
+                    self?.scheduleDesktopActivation()
+                }
             })
-        desktopWindowObservations.append(
-            center.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
-                guard n.object == nil || n.object as? String == "desktopModeEnabled" else { return }
-                MainActor.assumeIsolated { self?.updateDesktopActivationPolicy() }
-            })
+        desktopWorkspaceObservation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleDesktopActivation() }
         updateDesktopActivationPolicy()
+        if applicationIsActive() { finishDesktopActivation() }
+        scheduleDesktopActivation()
     }
 
     func stopDesktopWindowLifecycle() {
         desktopWindowObservations.forEach(NotificationCenter.default.removeObserver)
         desktopWindowObservations = []
+        if let desktopWorkspaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(desktopWorkspaceObservation) }
+        desktopWorkspaceObservation = nil
+        desktopActivationScheduled = false
+        desktopActivationTimer?.invalidate()
+        desktopActivationTimer = nil
+        desktopMenuSetupTask?.cancel()
+        desktopMenuSetupTask = nil
+        preparedDesktopMenus.removeAll()
         ordinaryWindows.removeAllObjects()
         shownOrdinaryWindows.removeAllObjects()
     }
@@ -375,6 +471,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     func prepareToShowOrdinaryWindow(_ window: NSWindow?) -> Bool {
         guard !desktopWindowObservations.isEmpty, let window, isOrdinaryWindow(window) else { return false }
+        desktopMenuSetupTask?.cancel()
+        desktopMenuSetupTask = nil
         let wasAccessory = activationPolicy() == .accessory
         ordinaryWindows.add(window)
         if !window.isVisible { shownOrdinaryWindows.remove(window) }
@@ -402,58 +500,286 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func isOrdinaryWindow(_ window: NSWindow) -> Bool {
+        if window.windowController is DesktopSurfaceWindowController { return false }
         // AppKit's canBecomeMain is false before a normal window is shown, and while it is minimized.
-        window.canBecomeMain || (!(window is NSPanel) && !window.styleMask.intersection([.titled, .resizable]).isEmpty)
+        return window.canBecomeMain || (!(window is NSPanel) && !window.styleMask.intersection([.titled, .resizable]).isEmpty)
+    }
+
+    /// Give AppKit a real main/key desktop window and its file-list responder before selecting our menus.
+    func activateDesktop(_ window: NSWindow, preparingMenus: Bool = false) {
+        MainActor.assumeIsolated {
+            guard !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled,
+                let surface = desktopMode.windowController?.desktopWindows.values.first(where: { $0.window === window })
+            else { return }
+            updateDesktopActivationPolicy()
+            guard activationPolicy() == .regular else { return }
+            if !preparingMenus {
+                desktopMenuSetupTask?.cancel()
+                desktopMenuSetupTask = nil
+            }
+            window.makeMain()
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(surface.collectionView)
+            activateDesktopApplication(window)
+        }
+    }
+
+    private func finishDesktopActivation() {
+        MainActor.assumeIsolated {
+            guard desktopMenuSetupTask == nil, applicationIsActive(),
+                !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled,
+                let surfaces = desktopMode.windowController?.desktopWindows.values
+            else { return }
+            let current = NSApp.keyWindow ?? NSApp.mainWindow
+            if let current, !surfaces.contains(where: { $0.window === current }) { return }
+            guard
+                let selected = surfaces.first(where: { $0.window === current })?.window
+                    ?? (ordinaryWindows.allObjects.allSatisfy(\.isMiniaturized)
+                        ? (surfaces.first(where: { $0.window?.screen === NSScreen.main }) ?? surfaces.first)?.window : nil)
+            else { return }
+            let windows = surfaces.compactMap(\.window)
+            preparedDesktopMenus.formIntersection(windows.map(\.windowNumber))
+            let pending = windows.filter { $0 !== selected && !preparedDesktopMenus.contains($0.windowNumber) }
+            guard !pending.isEmpty || !preparedDesktopMenus.contains(selected.windowNumber) else { return }
+            // Keep each display's request on separate event-loop turns before restoring the selected desktop.
+            // Prepare each surface once per foreground activation, rather than switching on every metadata check.
+            desktopMenuSetupTask = Task { @MainActor [weak self] in
+                defer { if !Task.isCancelled { self?.desktopMenuSetupTask = nil } }
+                var expected = current
+                for window in pending + [selected] {
+                    guard let self, !Task.isCancelled, self.applicationIsActive(),
+                        Settings.shared.desktopActivateOnClick, self.desktopMode.isEnabled,
+                        self.desktopMode.windowController?.desktopWindows.values.contains(where: { $0.window === window }) == true
+                    else { return }
+                    if let current = NSApp.keyWindow ?? NSApp.mainWindow, current !== expected { return }
+                    self.activateDesktop(window, preparingMenus: true)
+                    expected = window
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    guard self.applicationIsActive() else { return }
+                    self.preparedDesktopMenus.insert(window.windowNumber)
+                }
+            }
+        }
+    }
+
+    /// A minimized app can stay frontmost without passing focus to Finder. Only take over when it has no visible
+    /// window or panel. Window titles and contents are not read, and no Accessibility permission is needed.
+    static func canActivateDesktop(frontmostBundle: String?, frontmostPID: pid_t, windows: [[String: Any]]?) -> Bool {
+        guard let frontmostBundle, !frontmostBundle.isEmpty, frontmostBundle != "app.porpoise.Porpoise",
+            frontmostPID > 0, let windows
+        else { return false }
+        return !windows.contains {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == frontmostPID
+                && (($0[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0) >= 0
+                && (($0[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0
+        }
+    }
+
+    private func scheduleDesktopActivation() {
+        guard !desktopWindowObservations.isEmpty, !desktopActivationScheduled else { return }
+        desktopActivationScheduled = true
+        // Workspace notifications can arrive before its frontmost-app cache and the window animation have settled.
+        // Coalesce the transition once; this is not a polling timer and focus is checked again when it runs.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+            guard let self else { return }
+            self.desktopActivationScheduled = false
+            MainActor.assumeIsolated { self.activateDesktopIfNeeded() }
+            if self.applicationIsActive() { self.finishDesktopActivation() }
+        }
+    }
+
+    @MainActor func activateDesktopIfNeeded() {
+        guard !desktopWindowObservations.isEmpty, Settings.shared.desktopActivateOnClick, desktopMode.isEnabled else { return }
+        guard frontmostHasNoWindow(), !hasVisibleOrdinaryWindow,
+            let surfaces = desktopMode.windowController?.desktopWindows.values,
+            let window = (surfaces.first(where: { $0.window?.screen === NSScreen.main }) ?? surfaces.first)?.window
+        else { return }
+        preparedDesktopMenus.removeAll()
+        activateDesktop(window)
+    }
+
+    @MainActor private var hasVisibleOrdinaryWindow: Bool {
+        ordinaryWindows.allObjects.contains {
+            $0.isVisible && !$0.isMiniaturized && !NSApp.isHidden && $0.occlusionState.contains(.visible)
+        }
     }
 
     private func updateDesktopActivationPolicy() {
         MainActor.assumeIsolated {
             let current = activationPolicy()
             guard current != .prohibited else { return }
-            // Keep windows until they close or are put away. Desktop panels cannot become main.
+            // Keep ordinary windows until they close or are put away. Desktop menus retain the regular role even
+            // while another app is active, so the native menu bar remains usable on every display.
             forgetWindowsPutAway()
-            let desired: NSApplication.ActivationPolicy = desktopMode.keepsAppRunning && ordinaryWindows.allObjects.isEmpty ? .accessory : .regular
+            let desktopMenus = Settings.shared.desktopActivateOnClick && desktopMode.isEnabled
+            if desktopMenus, desktopActivationTimer == nil, !desktopWindowObservations.isEmpty {
+                // Workspace has no public notification for another app minimizing its last window. Check only
+                // window metadata while this option is on; stop as soon as the desktop or the option is disabled.
+                let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.scheduleDesktopActivation() }
+                timer.tolerance = 0.2
+                RunLoop.main.add(timer, forMode: .common)
+                desktopActivationTimer = timer
+            } else if !desktopMenus {
+                desktopActivationTimer?.invalidate()
+                desktopActivationTimer = nil
+                desktopMenuSetupTask?.cancel()
+                desktopMenuSetupTask = nil
+                preparedDesktopMenus.removeAll()
+            }
+            let desired: NSApplication.ActivationPolicy =
+                desktopMode.keepsAppRunning && ordinaryWindows.allObjects.isEmpty && !desktopMenus ? .accessory : .regular
             if current != desired { _ = setActivationPolicy(desired) }
         }
     }
 
-    func newWindow(at url: URL, split: URL? = nil) { newWindow(urls: [url], split: [split]) }
+    func newWindow(at url: URL) { newWindow(urls: [url]) }
 
-    func newWindow(urls: [URL], split: [URL?] = []) { show(add(MainWindowController(urls: urls, split: split))) }
+    func newWindow(at url: URL, split: URL?) { newWindow(urls: [url], split: [split]) }
+
+    /// Every ordinary opening uses the current browser's presentation, or the last closed one's. Only an explicit
+    /// split or saved workspace overrides its panes; the startup preference is the fallback for a first window.
+    @discardableResult
+    func newWindow(urls: [URL], split: [URL?] = [], on screen: NSScreen? = nil, maximized: Bool? = nil) -> MainWindowController? {
+        let urls = urls.isEmpty ? [Settings.shared.homeURL] : urls
+        var layout = browserPresentation
+        if let previous = layout, let tab = previous.tabs[safe: previous.activeTab] {
+            layout?.tabs = urls.enumerated().map { index, url in
+                let explicit = split.indices.contains(index)
+                let secondary = explicit ? split[index] : (tab.secondary == nil ? nil : url)
+                return TabLayout(
+                    primary: PaneLayout(url: url), secondary: secondary.map { PaneLayout(url: $0) },
+                    activeIsSecondary: !explicit && tab.activeIsSecondary, splitFraction: tab.splitFraction)
+            }
+            layout?.activeTab = 0
+        }
+        return createBrowser(urls: urls, split: split, layout: layout, on: screen ?? Self.invocationScreen, maximized: maximized)
+    }
+
+    private var frontBrowser: MainWindowController? {
+        MainActor.assumeIsolated {
+            AppAutomation.browserWindow(key: NSApp.keyWindow, main: NSApp.mainWindow, ordered: NSApp.orderedWindows, known: windows)
+        }
+    }
+
+    private var browserPresentation: WindowLayout? {
+        (frontBrowser?.captureLayout() ?? SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.last)?.normalized
+    }
+
+    private static var invocationScreen: NSScreen? {
+        let point = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
+    }
+
+    /// The single construction point for browser windows. Explicit layouts retain their contents; ordinary opens
+    /// supply fresh locations with the common presentation above. Session restoration alone can retain saved screens.
+    @discardableResult
+    private func createBrowser(
+        urls: [URL] = [], split: [URL?] = [], layout: WindowLayout? = nil, on screen: NSScreen?, maximized: Bool? = nil,
+        cascading: Bool = false
+    ) -> MainWindowController? {
+        var layout = layout
+        if let maximized { layout?.maximized = maximized }
+        let wc: MainWindowController
+        if let layout {
+            guard let restored = MainWindowController(layout: layout, on: screen) else { return nil }
+            wc = restored
+        } else {
+            wc = MainWindowController(urls: urls, split: split, on: screen)
+            if maximized == true, let window = wc.window, let screen { window.setFrame(screen.visibleFrame, display: false) }
+        }
+        show(add(wc, cascading: cascading))
+        return wc
+    }
+
+    private func positionBrowser(_ wc: MainWindowController, presentation: WindowLayout?, on screen: NSScreen?) {
+        guard let window = wc.window, !window.styleMask.contains(.fullScreen), let screen else { return }
+        let frame = presentation?.frame.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? window.frame
+        let maximized = presentation?.maximized ?? NSScreen.screens.contains { Self.browserFramesMatch(frame, $0.visibleFrame) }
+        window.setFrame(Self.browserFrame(frame, maximized: maximized, on: screen.visibleFrame), display: false)
+    }
+
+    /// Move to the invoking screen without carrying another display's dimensions into a maximized window.
+    static func browserFrame(_ saved: NSRect, maximized: Bool, on visible: NSRect) -> NSRect {
+        if maximized { return visible }
+        if visible.contains(saved) { return saved }
+        let size = NSSize(width: min(saved.width, visible.width), height: min(saved.height, visible.height))
+        return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    static func browserIsMaximized(_ window: NSWindow) -> Bool {
+        if window.isZoomed { return true }
+        guard let screen = window.screen else { return false }
+        let visible = screen.visibleFrame
+        if browserFramesMatch(window.frame, visible) { return true }
+        guard abs(window.frame.width - visible.width) < 1 || abs(window.frame.height - visible.height) < 1 else { return false }
+        // Docky's opt-in reservation shrinks maximized windows through AX, which clears AppKit's zoomed state.
+        // Compare with its actual edge strip; ordinary sizes and half/quarter tiles must remain ordinary sizes.
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "gt.quintero.Docky").map(\.processIdentifier))
+        guard !pids.isEmpty, let top = NSScreen.screens.first?.frame.maxY,
+            let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return false }
+        let docks = info.compactMap { entry -> NSRect? in
+            guard let pid = entry[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid),
+                (entry[kCGWindowAlpha as String] as? Double ?? 0) > 0,
+                let bounds = entry[kCGWindowBounds as String] as? [String: Any],
+                let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+            else { return nil }
+            return NSRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
+        }
+        return browserFramesMatch(window.frame, browserWorkArea(visible, reserving: docks))
+    }
+
+    static func browserFramesMatch(_ frame: NSRect, _ expected: NSRect) -> Bool {
+        abs(frame.minX - expected.minX) < 1 && abs(frame.minY - expected.minY) < 1
+            && abs(frame.width - expected.width) < 1 && abs(frame.height - expected.height) < 1
+    }
+
+    static func browserWorkArea(_ visible: NSRect, reserving docks: [NSRect]) -> NSRect {
+        var area = visible
+        for dock in docks {
+            let strip = dock.intersection(visible)
+            guard !strip.isEmpty else { continue }
+            if strip.width == visible.width && strip.height < visible.height / 4 {
+                if strip.minY == visible.minY {
+                    area = area.intersection(NSRect(x: visible.minX, y: strip.maxY, width: visible.width, height: visible.maxY - strip.maxY))
+                }
+                if strip.maxY == visible.maxY {
+                    area = area.intersection(NSRect(x: visible.minX, y: visible.minY, width: visible.width, height: strip.minY - visible.minY))
+                }
+            } else if strip.height == visible.height && strip.width < visible.width / 4 {
+                if strip.minX == visible.minX {
+                    area = area.intersection(NSRect(x: strip.maxX, y: visible.minY, width: visible.maxX - strip.maxX, height: visible.height))
+                }
+                if strip.maxX == visible.maxX {
+                    area = area.intersection(NSRect(x: visible.minX, y: visible.minY, width: strip.minX - visible.minX, height: visible.height))
+                }
+            }
+        }
+        return area
+    }
 
     /// Desktop-specific opening policy; ordinary browser opens and the global single-window setting are unchanged.
     @discardableResult
     func openDesktopFolders(_ urls: [URL], inTabs: Bool, maximized: Bool, screen: NSScreen? = nil) -> [MainWindowController] {
         guard !urls.isEmpty else { return [] }
         defer { NSApp.activate() }
-        if inTabs, let existing = windows.first(where: { $0.window === NSApp.mainWindow }) ?? windows.last {
+        if inTabs, let existing = frontBrowser {
             for url in urls { existing.addTab(url: url) }
-            if let window = existing.window {
-                window.deminiaturize(nil)
-                if maximized, !window.styleMask.contains(.fullScreen), let target = window.screen ?? screen ?? NSScreen.main {
-                    window.setFrame(target.visibleFrame, display: true)
-                }
-                window.makeKeyAndOrderFront(nil)
-            }
+            show(existing, on: screen ?? Self.invocationScreen, maximized: maximized ? true : nil)
             return [existing]
         }
-        return (inTabs ? [urls] : urls.map { [$0] }).map { folders in
-            let controller = add(MainWindowController(urls: folders))
-            if maximized, let window = controller.window, let target = screen ?? window.screen ?? NSScreen.main {
-                window.setFrame(target.visibleFrame, display: false)
-            }
-            show(controller)
-            return controller
+        return (inTabs ? [urls] : urls.map { [$0] }).compactMap { folders in
+            newWindow(urls: folders, on: screen, maximized: maximized ? true : nil)
         }
     }
 
     /// A window showing `layout` where a new window goes (its saved frame aside); false when it can't be applied.
     func newWindow(layout: WindowLayout) -> Bool {
         var layout = layout
-        layout.frame = nil
-        guard let wc = MainWindowController(layout: layout) else { return false }
-        show(add(wc))
-        return true
+        let presentation = browserPresentation
+        layout.frame = presentation?.frame
+        layout.maximized = presentation?.maximized
+        return createBrowser(layout: layout, on: Self.invocationScreen) != nil
     }
 
     /// Keeps `wc` among the browser windows, not shown yet.
@@ -466,7 +792,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return wc
     }
 
-    private func show(_ wc: MainWindowController) {
+    private func show(_ wc: MainWindowController, on screen: NSScreen? = nil, maximized: Bool? = nil) {
+        if let screen {
+            var presentation = wc.captureLayout()
+            if let maximized { presentation.maximized = maximized }
+            positionBrowser(wc, presentation: presentation, on: screen)
+        }
+        if wc.window?.isMiniaturized == true { wc.window?.deminiaturize(nil) }
         #if PORPOISE_TEST_HOOKS
         // What each window showed when it first appeared (the bridge's `session` reports it).
         firstShown.append(wc.captureLayout())

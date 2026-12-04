@@ -294,6 +294,7 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
         settingsObservation = NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] n in
             let keys = ["desktopShowMenuBarIcon", "desktopMonochromeMenuBarIcon"]
             if n.object == nil || (n.object as? String).map(keys.contains) == true { self?.updateStatusItem() }
+            if n.object == nil || n.object as? String == "desktopActivateOnClick" { self?.reconcileDesktopWindows() }
         }
         let workspace = NSWorkspace.shared.notificationCenter
         volumeObservations = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification]
@@ -479,6 +480,13 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
         let current = Dictionary(displays().filter { !$0.frame.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         for id in desktopWindows.keys.filter({ current[$0] == nil }) { desktopWindows.removeValue(forKey: id)?.close() }
         for display in current.values {
+            // NSPanel's nonactivating style is a Window Server creation flag. Recreate the surface when it changes
+            // rather than changing styleMask on an existing panel, which leaves its activation behavior behind.
+            if let window = desktopWindows[display.id]?.window,
+                window.styleMask.contains(.nonactivatingPanel) == Settings.shared.desktopActivateOnClick
+            {
+                desktopWindows.removeValue(forKey: display.id)?.close()
+            }
             if let controller = desktopWindows[display.id] {
                 controller.window?.setFrame(display.frame, display: true)
             } else {
@@ -603,8 +611,8 @@ final class DesktopSurfaceWindowController: NSWindowController {
         collectionView = DesktopGridView(model: model)
         collectionView.onDesktop = true
         collectionView.delegate = delegate
-        let window = DesktopSurfaceWindow(
-            contentRect: display.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let style: NSWindow.StyleMask = Settings.shared.desktopActivateOnClick ? [.borderless] : [.borderless, .nonactivatingPanel]
+        let window = DesktopSurfaceWindow(contentRect: display.frame, styleMask: style, backing: .buffered, defer: false)
         window.title = "Desktop Mode — Display \(display.id)"
         window.isFloatingPanel = false
         window.hidesOnDeactivate = false
@@ -621,6 +629,9 @@ final class DesktopSurfaceWindowController: NSWindowController {
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.isExcludedFromWindowsMenu = true
+        // The desktop is a container, not a document window. AppKit promotes its accessible file list to the
+        // application's children while omitting this container from AXWindows (used by dock/window switchers).
+        window.setAccessibilityElement(false)
         window.tabbingMode = .disallowed
         window.animationBehavior = .none
         super.init(window: window)
@@ -643,7 +654,12 @@ final class DesktopSurfaceWindowController: NSWindowController {
 }
 
 private final class DesktopSurfaceWindow: NSPanel {
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { AppDelegate.shared.activateDesktop(self) }
+        super.sendEvent(event)
+    }
+
     override func performClose(_ sender: Any?) {}
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    override var canBecomeMain: Bool { !styleMask.contains(.nonactivatingPanel) }
 }

@@ -184,8 +184,11 @@ enum Theme {
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
             for o in observers { o.apply() }
             for window in NSApp.windows {
-                window.backgroundColor =
-                    window is MaterialBackedWindow ? .clear : Theme.windowBackground.usingColorSpace(.sRGB) ?? Theme.windowBackground
+                // Desktop surfaces must keep their transparent background so macOS's wallpaper stays visible.
+                if !(window.windowController is DesktopSurfaceWindowController) {
+                    window.backgroundColor =
+                        window is MaterialBackedWindow ? .clear : Theme.windowBackground.usingColorSpace(.sRGB) ?? Theme.windowBackground
+                }
                 window.contentView?.redrawAll()
             }
             redressWindows()

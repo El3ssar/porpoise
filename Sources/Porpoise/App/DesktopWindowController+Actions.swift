@@ -166,6 +166,7 @@ extension DesktopWindowController {
         }
     }
     @objc func createFolder(_ sender: Any?) { createItem(.folder) }
+    @objc func newWindow(_ sender: Any?) { AppDelegate.shared.newWindow(at: model?.location ?? Settings.shared.homeURL) }
     @objc func createFile(_ sender: NSMenuItem) { if let kind = NewItemKind(rawValue: sender.tag) { createItem(kind) } }
     private func createItem(_ kind: NewItemKind) {
         guard let model else { return }

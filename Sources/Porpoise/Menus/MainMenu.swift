@@ -331,12 +331,27 @@ extension AppDelegate {
     /// The browser window the menu bar acts on: the one in front (the main window), even while another kind of
     /// window (Activity, Get Info, Settings) is key.
     static func menuBrowser(main: NSWindow?, windows: [MainWindowController]) -> MainWindowController? {
-        main?.windowController as? MainWindowController ?? windows.first
+        if main?.windowController is DesktopSurfaceWindowController { return nil }
+        return main?.windowController as? MainWindowController ?? windows.first
     }
 
     /// Fills the dynamic submenus (they need the active window's view state).
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
         if menu.title == "File" { Self.hideOutOfPlaceFileItems(in: menu); return }
+        if let surface = NSApp.mainWindow?.windowController as? DesktopSurfaceWindowController,
+            let desktop = surface.collectionView?.delegate as? DesktopWindowController
+        {
+            let built: NSMenu
+            switch menu.title {
+            case "Sort By": built = FileContextMenu.sortMenu()
+            case "Tags": built = FileContextMenu.tagsMenu(for: desktop.model?.selectedItems ?? [])
+            default: built = NSMenu()
+            }
+            menu.removeAllItems()
+            for item in built.items { built.removeItem(item); menu.addItem(item) }
+            MenuCommandRegistry.shared.apply(to: menu)
+            return
+        }
         guard let wc = Self.menuBrowser(main: NSApp.mainWindow, windows: windows) else { return }
         let built: NSMenu
         switch menu.title {
