@@ -10,7 +10,7 @@ final class SidebarNavigator: NSView {
         var title: String { self == .places ? "Places" : "Folders" }
     }
 
-    let picker = NSSegmentedControl(labels: Tab.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    let picker = NSSegmentedControl()
     /// A segment was clicked (or chosen with the keyboard); not called by `show`.
     var onChoose: ((Tab) -> Void)?
     private(set) var tab: Tab = .places
@@ -23,6 +23,9 @@ final class SidebarNavigator: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         // AppKit's own control in the native theme (DESIGN-CONTRACT N1); palette themes give it their accent below.
+        picker.cell = SidebarPickerCell()
+        picker.segmentCount = Tab.allCases.count
+        picker.trackingMode = .selectOne
         picker.controlSize = .small
         picker.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
         picker.segmentDistribution = .fillEqually
@@ -30,7 +33,10 @@ final class SidebarNavigator: NSView {
         picker.target = self
         picker.action = #selector(chosen)
         picker.setAccessibilityLabel("Sidebar")
-        for t in Tab.allCases { picker.setToolTip("Show \(t.title)", forSegment: t.index) }
+        for t in Tab.allCases {
+            picker.setLabel(t.title, forSegment: t.index)
+            picker.setToolTip("Show \(t.title)", forSegment: t.index)
+        }
         picker.sizeToFit()
         addSubview(picker)
         edge.wantsLayer = true
@@ -107,7 +113,11 @@ final class SidebarNavigator: NSView {
         // Utility panels inside the window use 12-pt margins (DESIGN-CONTRACT S2); 8 above and below the switch.
         let inset = Tokens.Space.m, gap = Tokens.Space.s
         let h = picker.fittingSize.height
-        picker.frame = CGRect(x: inset, y: bounds.height - gap - h, width: max(0, bounds.width - inset * 2), height: h)
+        picker.frame = CGRect(x: inset, y: bounds.height - gap - h * 2, width: max(0, bounds.width - inset * 2), height: h * 2)
+        let width = picker.frame.width / CGFloat(picker.segmentCount)
+        for segment in 0..<picker.segmentCount where picker.width(forSegment: segment) != width {
+            picker.setWidth(width, forSegment: segment)
+        }
         content?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, picker.frame.minY - gap))
         edge.frame = CGRect(x: 0, y: max(0, picker.frame.minY - gap - 1), width: bounds.width, height: 1)
     }
@@ -115,6 +125,47 @@ final class SidebarNavigator: NSView {
     @objc private func chosen() {
         guard let t = Tab.allCases[safe: picker.selectedSegment], t != tab else { return }
         onChoose?(t)
+    }
+}
+
+/// AppKit's segmented bezel has a fixed height. Flexible native button bezels fill the taller control;
+/// the segmented cell keeps its input, keyboard and accessibility behavior.
+private final class SidebarPickerCell: NSSegmentedCell {
+    override func hitTest(for event: NSEvent, in cellFrame: NSRect, of controlView: NSView) -> NSCell.HitResult {
+        guard isEnabled, cellFrame.contains(controlView.convert(event.locationInWindow, from: nil)) else { return [] }
+        return [.contentArea, .trackableArea]
+    }
+
+    override func draw(withFrame frame: NSRect, in controlView: NSView) {
+        super.calcDrawInfo(frame)
+        let bezel = NSButtonCell(textCell: "")
+        bezel.bezelStyle = .regularSquare
+        bezel.setButtonType(.pushOnPushOff)
+        bezel.isEnabled = isEnabled
+        bezel.drawBezel(withFrame: frame, in: controlView)
+        for segment in 0..<segmentCount {
+            let rect = NSRect(
+                x: frame.minX + CGFloat(segment) * frame.width / CGFloat(segmentCount), y: frame.minY,
+                width: frame.width / CGFloat(segmentCount), height: frame.height)
+            let enabled = isEnabled && isEnabled(forSegment: segment)
+            let accent = isSelected(forSegment: segment) ? (controlView as? NSSegmentedControl)?.selectedSegmentBezelColor : nil
+            if isSelected(forSegment: segment) {
+                if let accent {
+                    accent.setFill()
+                    NSBezierPath(roundedRect: rect, xRadius: Tokens.Radius.small, yRadius: Tokens.Radius.small).fill()
+                } else {
+                    bezel.state = .on
+                    bezel.isEnabled = enabled
+                    bezel.drawBezel(withFrame: rect, in: controlView)
+                }
+            }
+            let color: NSColor = !enabled ? .disabledControlTextColor : (accent == nil ? .controlTextColor : Theme.onAccent)
+            let title = NSAttributedString(
+                string: label(forSegment: segment) ?? "",
+                attributes: [.font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize(for: controlSize)), .foregroundColor: color])
+            let size = title.size()
+            title.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+        }
     }
 }
 
