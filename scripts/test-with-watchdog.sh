@@ -150,7 +150,6 @@ if ((alone)); then
     # Each suite takes process-wide resources; they must also be isolated from one another.
     timing=LocalIndexPolicyTests/measuredBudgets
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
-        timing="$timing|StreamedTextTests/unanchoredPatternsOnLongLines"
         # Run the deferred menu worker and the Desktop preference lock tests
         # without competing bulk scans or parallel changes to process settings.
         timing="$timing|StartupDeferralTests|DesktopEnvironmentTests"
@@ -159,9 +158,6 @@ if ((alone)); then
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         grep -Fq 'Test measuredBudgets() passed' "$run_artifacts/output" || {
             echo "::error::Missing isolated index timing result"; exit 1
-        }
-        grep -Fq 'Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed' "$run_artifacts/output" || {
-            echo "::error::Missing isolated long line results"; exit 1
         }
         for suite in StartupDeferralTests DesktopEnvironmentTests; do
             grep -Fq "Suite $suite passed" "$run_artifacts/output" || {
@@ -175,7 +171,9 @@ if ((alone)); then
     # isolation with shipping optimization before excluding their debug copies.
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         "$here/test-stream-scale.sh" || exit 1
-        set -- "$@" --skip StreamedTextTests/generatedLogPastSigned32BitOffset
+        # ICU reports millions of progress callbacks on the long-line tests.
+        # Measure the unchanged one-second deadline in the same optimized build.
+        set -- "$@" --skip 'StreamedTextTests/(generatedLogPastSigned32BitOffset|unanchoredPatternsOnLongLines)'
         # Keep AppKit's main queue independent of the instrumented million-row
         # scans. The same predicate and its complement cover the entire inventory.
         app='^PorpoiseAppTests\.'

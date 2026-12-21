@@ -12,7 +12,7 @@ export MACOSX_DEPLOYMENT_TARGET=15.0
 fetch() {
     local file="$out/cache/$1.tgz"
     if [ ! -f "$file" ]; then
-        curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 "$2" -o "$tmp/$1.tgz"
+        curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --connect-timeout 20 --max-time 120 "$2" -o "$tmp/$1.tgz"
         mv "$tmp/$1.tgz" "$file"
     fi
     echo "$3  $file" | shasum -a 256 -c -

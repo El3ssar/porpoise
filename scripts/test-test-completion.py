@@ -139,7 +139,6 @@ if scenario.get('split'):
         for group in ('StartupDeferralTests', 'DesktopEnvironmentTests'):
             if group in sys.argv[sys.argv.index('--filter') + 1] and group != scenario.get('missing'):
                 print('Suite ' + group + ' passed')
-        print('Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed')
     print(scenario['output'].replace('Buttons', suite))
     sys.exit(0)
 if 'list' in sys.argv:

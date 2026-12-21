@@ -110,3 +110,23 @@ jobs:
         env:
           IMAGE_DIGEST: ${{ needs.mac-callbacks.outputs.ntfs_digest }}
         run: python -B Tests/FilesystemEngines/verify_ntfs_handoff.py
+  mac-guest-mount:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Confirm disposable Apple virtual machine
+        run: |
+          cd Tests/FilesystemEngines
+          python3 -B -c 'from guest_mount import guest; guest()'
+      - name: Build uninstalled engines and test event service
+        run: |
+          scripts/filesystems/build.sh
+          scripts/filesystems/build-service.sh
+          clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
+      - name: NTFS simulated arrival and real macOS mount
+        run: python3 -B Tests/FilesystemEngines/guest_mount.py ntfs
+      - name: ext4 simulated arrival and real macOS mount
+        run: python3 -B Tests/FilesystemEngines/guest_mount.py ext4

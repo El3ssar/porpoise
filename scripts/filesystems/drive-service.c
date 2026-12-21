@@ -152,6 +152,7 @@ static bool inUse(const char *path) {
 
 #endif
 
+#if !defined(DRIVE_EVENTS_TEST) || !defined(DRIVE_GUEST_TEST)
 // Never unmount by volume label. Only act on a live worker's private NFS mount.
 static void detach(struct drive *d, bool gone) {
     struct statfs *mounts;
@@ -165,6 +166,7 @@ static void detach(struct drive *d, bool gone) {
         }
     }
 }
+#endif
 
 #ifndef DRIVE_EVENTS_TEST
 static uid_t console(gid_t *gid) {
@@ -252,15 +254,26 @@ static void update(struct drive *d, bool gone, uid_t user) {
         int status;
         pid_t result = waitpid(d->pid, &status, WNOHANG);
         if (result == 0) {
+#if defined(DRIVE_EVENTS_TEST) && defined(DRIVE_GUEST_TEST)
+            // The disposable guest may only remove a registration after a
+            // confirmed clean worker exit. No forced unmount or signal.
+            return;
+#else
             if (gone || user != d->owner) detach(d, gone);
             if (gone) kill(d->pid, SIGTERM);
             return;
+#endif
         }
         if (result < 0 && errno != ECHILD) return;
         d->pid = 0;
         if (result < 0 || status) {
+#if defined(DRIVE_EVENTS_TEST) && defined(DRIVE_GUEST_TEST)
+            d->pid = -2;
+            return;
+#else
             detach(d, true);
             os_log_error(OS_LOG_DEFAULT, "Porpoise drive worker exited abnormally");
+#endif
         }
         rmdir(d->point);
     }

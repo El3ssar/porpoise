@@ -1,0 +1,133 @@
+"""GitHub-hosted Mac VM only. Synthetic arrival, real unprivileged OS mount.
+
+Never accepts a backing file, device, destination, worker or command as input.
+Disposable VM teardown owns leftovers on failure. Never force or recursively clean up.
+"""
+import os
+from pathlib import Path
+import select
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+from check_handoff import NAME, PAYLOAD
+
+BASE = Path(__file__).resolve().parents[2] / "build/filesystems"
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def guest():
+    require(sys.platform == "darwin" and os.getuid() == os.geteuid() != 0
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "macOS"
+            and os.environ.get("RUNNER_ARCH") == "ARM64", "Requires disposable hosted Mac VM")
+    model = sp.check_output(["/usr/sbin/sysctl", "-n", "hw.model"], timeout=5).strip()
+    require(model.startswith(b"VirtualMac"), "Guest hardware identity unavailable")
+
+
+def run(*args):
+    sp.run(args, stdin=sp.DEVNULL, check=True, timeout=30, stdout=sp.DEVNULL)
+
+
+def mounted(point):
+    table = sp.check_output(["/sbin/mount"], timeout=5).decode()
+    return any(f" on {point} (nfs," in row and "/darwinfuse." in row for row in table.splitlines())
+
+
+def exercise(fs):
+    guest()
+    require(fs in ("ntfs", "ext4"), "Unknown format")
+    root = Path(tempfile.mkdtemp(prefix="porpoise-guest-", dir="/private/tmp"))
+    require(root.resolve() == root and root.stat().st_mode & 0o077 == 0, "Unsafe scratch directory")
+    image = root / fs
+    with image.open("xb") as file:
+        file.truncate(64 * 1024 * 1024)
+    if fs == "ntfs":
+        run(BASE / "test-tools/mkntfs", "-FQ", image)
+    else:
+        features = "none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_super,large_file,huge_file,dir_nlink,extra_isize"
+        run(BASE / "test-tools/mke2fs", "-q", "-F", "-t", "ext4", "-O", features, "-I", "256", "-b", "4096", image)
+    source = root / "pattern"
+    source.write_bytes(PAYLOAD)
+    service = sp.Popen([BASE / "guest-events", root], cwd=BASE, stdin=sp.PIPE, stdout=sp.PIPE, text=True,
+                       env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_CTYPE": "en_US.UTF-8"})
+    point = None
+
+    def event(action, identity):
+        service.stdin.write(f"{action} {identity}\n")
+        service.stdin.flush()
+        require(select.select([service.stdout], [], [], 10)[0], "Event timeout")
+        return int(service.stdout.readline())
+
+    try:
+        for identity in (1, 2):
+            info = image.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+                    and info.st_size == 64 * 1024 * 1024, "Unexpected backing file")
+            candidate = root / f"Porpoise-{'NTFS' if fs == 'ntfs' else 'ext4'}-disk99s1-{identity:x}"
+            require(not os.path.lexists(candidate), "Occupied mount point")
+            print(fs, "injecting attachment", identity, flush=True)
+            pid = event(fs, identity)
+            require(pid > 0 and event(fs, identity) == pid, "Expected exactly one worker")
+            for _ in range(150):
+                if mounted(candidate):
+                    break
+                require(event("tick", identity) == pid, "Worker exited during mount")
+                time.sleep(0.1)
+            require(mounted(candidate), "No matching DarwinFUSE mount")
+            point = candidate
+            print(fs, "macOS NFS mount present", flush=True)
+            folder, saved = point / "folder", point / "Foundation document.bin"
+            item = folder / NAME
+            if identity == 1:
+                run(BASE / "visible-volume", point, source)
+                run("/bin/mkdir", folder)
+                run("/bin/mv", saved, item)
+                run("/bin/cp", "-X", source, point / "temporary")
+                run("/bin/rm", point / "temporary")
+                require(not (point / "temporary").exists(), "Delete failed")
+            else:
+                run(BASE / "visible-volume", point)
+            run("/usr/bin/cmp", source, item)
+            with item.open("rb") as held:
+                require(held.read() == PAYLOAD, "Payload mismatch")
+                if identity == 1:
+                    attempt = sp.run(["/sbin/umount", point], capture_output=True, timeout=15)
+                    require(attempt.returncode != 0 and mounted(point), "Busy volume did not stay mounted")
+                    held.seek(0)
+                    require(held.read() == PAYLOAD, "Busy volume changed")
+            require(mounted(point), "Lost mount before eject")
+            run("/sbin/umount", point)
+            require(not mounted(point), "Volume remained mounted")
+            for _ in range(150):
+                result = event("tick", identity)
+                require(result in (0, pid), "Abnormal worker exit")
+                if result == 0:
+                    break
+                time.sleep(0.1)
+            else:
+                raise TimeoutError("Worker did not exit after eject")
+            require(event(fs, identity) == 0, "Ejected medium remounted before disconnect")
+            require(event("gone", identity) == -1, "Disconnected medium still registered")
+            print(fs, "visible, bytes verified, ejected", identity, flush=True)
+            point = None
+    finally:
+        if point and mounted(point):
+            sp.run(["/sbin/umount", point], timeout=15, check=False)
+        service.stdin.close()
+        require(service.wait(timeout=10) == 0, "Event service failed")
+    if fs == "ext4":
+        run(BASE / "test-tools/e2fsck", "-fn", image)
+    print(fs, "guest mount and remount passed with simulated arrival. Not USB qualification.")
+
+
+if __name__ == "__main__":
+    require(len(sys.argv) == 2, "Expected fixture format")
+    exercise(sys.argv[1])
