@@ -49,11 +49,18 @@ import Testing
         #expect(m.rows.count == 4 && m.rows.filter { $0.depth == 1 }.count == 2)
         #expect(m.selection == [dcim])  // what's no longer there is no longer selected
 
-        // The device went away: the error is shown, nothing is listed.
+        // A failed refresh preserves the last good listing until reconnection.
+        let snapshot = m.rows.map { $0.item.url }
+        let depths = m.rows.map(\.depth)
         try adb.reply("", status: 1)
         m.reload()
         #expect(await eventually { !m.isLoading })
-        #expect(m.loadError != nil && m.rows.isEmpty)
+        #expect(m.loadError != nil && m.rows.map { $0.item.url } == snapshot)
+        #expect(m.rows.map(\.depth) == depths && m.selection == [dcim])
+        try adb.reply(Self.listing.replacingOccurrences(of: "photo.jpg", with: "new.jpg"))
+        m.reload()
+        #expect(await eventually { !m.isLoading })
+        #expect(m.loadError == nil && m.rowNames.contains("new.jpg") && !m.rowNames.contains("photo.jpg"))
     }
 
     // MARK: Virtual locations

@@ -5,6 +5,18 @@ import Testing
 
 /// The test switches as test builds see them (a release has none: scripts/check-release.sh).
 struct TestEnvironmentTests {
+    @Test func prototypePreferencesAreSeparateFromTheAppDomain() throws {
+        var suites = Set<String>()
+        for id in ["app.porpoise.DesktopPrototype", "app.porpoise.FilesystemPrototype"] {
+            let prototype = try #require(TestEnvironment.prototype(id))
+            #expect(prototype.suite != id && !prototype.suite.isEmpty)
+            #expect(suites.insert(prototype.suite).inserted)
+            #expect(UserDefaults(suiteName: prototype.suite) != nil)
+        }
+        #expect(TestEnvironment.prototype("app.porpoise.Porpoise") == nil)
+        #expect(TestEnvironment.prototype(nil) == nil)
+    }
+
     @Test func everySwitchHasItsOwnPorpoiseName() {
         let names = TestEnvironment.allCases.map(\.name)
         #expect(Set(names).count == names.count)

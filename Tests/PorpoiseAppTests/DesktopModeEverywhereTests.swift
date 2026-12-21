@@ -79,7 +79,10 @@ import Testing
 
     @Test func aLaunchWithDesktopModeOffPutsBackWhatACrashedSessionLeftHidden() throws {
         let scratch = try Scratch(), system = FakeSystem()
-        DesktopSystemSettings(preferences: system.preferences, store: Settings.store).apply()
+        // Simulate a previous process. The live test process still owns its own journal.
+        let departed = Int32.max
+        try #require(kill(departed, 0) == -1 && errno == ESRCH)
+        DesktopSystemSettings(preferences: system.preferences, store: Settings.store).apply(owner: departed)
         #expect(system.hidden && Settings.store.object(forKey: DesktopSystemSettings.savedKey) != nil)
         let mode = DesktopModeController(
             environment: { DesktopEnvironment.inspect(system.preferences) },

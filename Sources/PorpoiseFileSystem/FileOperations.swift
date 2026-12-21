@@ -374,7 +374,7 @@ public final class FileJob: @unchecked Sendable {
 
         init(_ url: URL) throws {
             self.url = url
-            guard lstat(url.path, &value) == 0 else { throw POSIXError(.ESTALE) }
+            guard lstat(url.path, &value) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ESTALE) }
         }
 
         func validate() throws {
@@ -524,10 +524,19 @@ public final class FileJob: @unchecked Sendable {
         if FilePath.sameItem(target, src) {
             target = folder.appendingPathComponent(FileFormat.duplicateName(for: src.lastPathComponent, existing: names(in: folder)))
         }
+        var originalSource: EntryStamp?
         while Self.itemExists(at: target) {
             folderNames[folder]?.insert(target.lastPathComponent)
             if isCancelled { throw FileOperationError.cancelled }
-            let entries = try [EntryStamp(src), EntryStamp(target)]
+            let sourceStamp: EntryStamp
+            if let originalSource {
+                try originalSource.validate()
+                sourceStamp = originalSource
+            } else {
+                do { sourceStamp = try EntryStamp(src) } catch POSIXError.ENOENT { return skipped(src) }
+                originalSource = sourceStamp
+            }
+            let entries = try [sourceStamp, EntryStamp(target)]
             let srcItem = Self.transferItem(src)
             let dstItem = Self.transferItem(target)
             guard let source = srcItem, let destination = dstItem else { return skipped(src) }
@@ -555,6 +564,10 @@ public final class FileJob: @unchecked Sendable {
             case .replace: reviewed = entries; return try replaceable(target, by: src)
             case .compareContents: preconditionFailure("Content comparison must be resolved before placement")
             }
+        }
+        if let originalSource {
+            try originalSource.validate()
+            reviewed = [originalSource]
         }
         return (target, .new)
     }

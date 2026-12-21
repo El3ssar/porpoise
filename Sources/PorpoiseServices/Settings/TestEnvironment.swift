@@ -24,6 +24,15 @@ public enum TestEnvironment: CaseIterable, Sendable {
     public var isSet: Bool { value() != nil }
 
     #if PORPOISE_TEST_HOOKS
+    // A named UserDefaults suite must differ from the current app domain.
+    public static func prototype(_ identifier: String?) -> (suite: String, bridge: String)? {
+        switch identifier {
+        case "app.porpoise.DesktopPrototype": ("app.porpoise.DesktopPrototype.Isolated", "desktop-prototype")
+        case "app.porpoise.FilesystemPrototype": ("app.porpoise.FilesystemPrototype.Isolated", "filesystem-prototype")
+        default: nil
+        }
+    }
+
     public var name: String {
         switch self {
         case .defaultsSuite: "PORPOISE_DEFAULTS_SUITE"

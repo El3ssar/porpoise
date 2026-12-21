@@ -3,12 +3,11 @@ import PorpoiseServices
 
 #if PORPOISE_TEST_HOOKS
 // The dedicated prototype bundle is isolated even when opened from Finder, before any settings or migration.
-if Bundle.main.bundleIdentifier == "app.porpoise.DesktopPrototype" {
-    setenv("PORPOISE_DEFAULTS_SUITE", "app.porpoise.DesktopPrototype", 1)
-    setenv("PORPOISE_BRIDGE", "desktop-prototype", 1)
-} else if Bundle.main.bundleIdentifier == "app.porpoise.FilesystemPrototype" {
-    setenv("PORPOISE_DEFAULTS_SUITE", "app.porpoise.FilesystemPrototype", 1)
-    setenv("PORPOISE_BRIDGE", "filesystem-prototype", 1)
+if let prototype = TestEnvironment.prototype(Bundle.main.bundleIdentifier) {
+    guard setenv("PORPOISE_DEFAULTS_SUITE", prototype.suite, 1) == 0,
+        setenv("PORPOISE_BRIDGE", prototype.bridge, 1) == 0,
+        TestEnvironment.defaultsSuite.value() == prototype.suite
+    else { exit(1) }
 }
 #endif
 

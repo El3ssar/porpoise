@@ -115,7 +115,7 @@ jobs:
             test -n "$TEST_FILTER"
             scripts/test-with-watchdog.sh --filter "$TEST_FILTER"
           else
-            scripts/test-with-watchdog.sh --enable-code-coverage
+            PORPOISE_ISOLATE_STREAM=1 scripts/test-with-watchdog.sh --enable-code-coverage
           fi
       - name: Coverage of the logic layers
         if: needs.proof.outputs.profile == 'full'

@@ -256,6 +256,9 @@ sys.exit(scenario.get('status', 0))
         self.assertEqual([call['alone'] for call in execution], [True, False])
         self.assertIn('--no-parallel', execution[0]['arguments'])
         self.assertNotIn('--no-parallel', execution[1]['arguments'])
+        timing = 'LocalIndexPolicyTests/measuredBudgets'
+        self.assertIn(timing, execution[0]['arguments'][execution[0]['arguments'].index('--filter') + 1].split('|'))
+        self.assertEqual(execution[1]['arguments'][execution[1]['arguments'].index('--skip') + 1], timing)
         self.assertTrue(all('--skip-build' in call['arguments'] for call in execution))
         self.assertTrue(all(call['arguments'][-3:] == ['--experimental-maximum-parallelization-width', '6', '--skip-build'] for call in execution))
 

@@ -14,8 +14,10 @@ public final class Scratch {
         #else
         let base = fm.temporaryDirectory
         #endif
-        url = base.appendingPathComponent("porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
-            .resolvingSymlinksInPath()
+        guard let resolved = realpath(base.path, nil) else { throw CocoaError(.fileNoSuchFile) }
+        defer { free(resolved) }
+        url = URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil).appendingPathComponent(
+            "porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
     }
 

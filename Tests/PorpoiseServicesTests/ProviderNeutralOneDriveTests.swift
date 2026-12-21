@@ -16,7 +16,7 @@ import Testing
         return (account, root, try #require(RemoteFS.provider(for: root) as? OneDriveProvider))
     }
     @MainActor func resolve(_ fixture: Fixture, _ text: String) async throws -> CloudLinkResult {
-        try await awaitCallback { continuation in fixture.accounts.resolveLink(text) { continuation.resume(returning: $0) } }
+        try await awaitCallback { continuation in fixture.backend.resolveLink(text) { continuation.resume(returning: $0) } }
     }
 
     @Test func editNotesDuplicateNamesAndLinksAreOneDrives() {
@@ -30,7 +30,7 @@ import Testing
         #expect(!CloudAccounts.looksLikeLink("http://1drv.ms/f/s!AbCdEf"))
         #expect(CloudProviderDescriptor.linkProvider("https://1drv.ms/u/s!x")?.provider == .oneDrive)
         #expect(CloudProviderDescriptor.descriptor(for: url)?.provider == .oneDrive)
-        #expect(CloudProvider.oneDrive.descriptor.configurations.map(\.key) == ["oneDriveClientID"])
+        #expect(CloudProvider.oneDrive.descriptor.configurations.isEmpty && !CloudProvider.oneDrive.descriptor.canConnectInProduction)
     }
 
     @Test @MainActor func linksOpenWithTheAccountThatSeesThem() async throws {

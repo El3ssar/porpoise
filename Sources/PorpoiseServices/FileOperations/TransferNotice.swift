@@ -272,7 +272,10 @@ extension FileOperationsController {
                 guard notice.destinationWritable, kind != .move || notice.sourceWritable else {
                     throw POSIXError(.EACCES)
                 }
-                guard notice.canProceed else { throw FileOperationError.failed(notice.message) }
+                guard notice.canProceed else {
+                    let message = notice.sourceReadable ? notice.message : "\(source.lastPathComponent) — \(notice.message)"
+                    throw FileOperationError.failed(message)
+                }
             }
             guard current.crossVolume == initial.crossVolume,
                 !current.metadataAtRisk || (allowed && initial.needsConfirmation)

@@ -137,8 +137,21 @@ watched() {
 status=0
 if ((alone)); then
     # Each suite takes process-wide resources; they must also be isolated from one another.
-    PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests" --no-parallel || status=$?
+    timing=LocalIndexPolicyTests/measuredBudgets
+    PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests|$timing" --no-parallel || status=$?
+    if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+        grep -Fq 'Test measuredBudgets() passed' "$run_artifacts/output" || {
+            echo "::error::Missing isolated index timing result"; exit 1
+        }
+    fi
+    set -- "$@" --skip "$timing"
+    # The 2 GiB cases measure the process footprint. Run the exact tests in
+    # isolation with shipping optimization before excluding their debug copies.
+    if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+        "$here/test-stream-scale.sh" || exit 1
+        set -- "$@" --skip StreamedTextTests/generatedLogPastSigned32BitOffset
+    fi
 fi
-# The whole run last (also after a failure above): its coverage is the one scripts/coverage.py reads.
+# The broad pass goes last so its coverage is the one scripts/coverage.py reads.
 watched "$@" || status=$?
 exit $status
