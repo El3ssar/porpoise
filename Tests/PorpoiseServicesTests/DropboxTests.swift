@@ -341,8 +341,13 @@ import Testing
         await #expect(throws: DropboxError.invalidResponse) { try await client.list() }
         try await server.configure(["repeatCursor": false, "backoff": 1])
         try await client.changes.check(); _ = try await client.changes.pollOnce()
-        let start = Date(); _ = try await client.changes.pollOnce()
-        #expect(Date().timeIntervalSince(start) >= 0.9)
+        _ = try await client.changes.pollOnce()
+        // The caller can be descheduled after the first response. Measure
+        // the actual interval between requests on the fixture server.
+        let polls = try await server.requests().filter { $0["route"] as? String == "files/list_folder/longpoll" }
+        let arrivals = polls.compactMap { $0["received"] as? Double }
+        try #require(polls.count == 2 && arrivals.count == 2)
+        #expect(arrivals[1] - arrivals[0] >= 0.9)
         try await server.configure(["denyToken": true])
         let fresh = try server.client()
         await #expect(throws: DropboxError.reconnect) { try await fresh.metadata("id:hello") }

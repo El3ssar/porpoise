@@ -1,5 +1,4 @@
 """Inspect a single generated Mac callback image without mounting or extracting it."""
-import hashlib
 import os
 from pathlib import Path
 import re
@@ -8,24 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-SIZE = 64 * 1024 * 1024
-PAYLOAD = bytes(range(256)) * 32 + b"\x00"
-NAME = "renamed-ä.txt"
-
-
-def require(condition):
-    if not condition:
-        raise ValueError("Unexpected detached ext4 image or result")
-
-
-def digest(image):
-    info = image.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == SIZE)
-    with image.open("rb") as stream:
-        result = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(block)
-        return result.hexdigest()
+from check_handoff import NAME, PAYLOAD, digest, require
 
 
 def inspect(image, expected, scratch):

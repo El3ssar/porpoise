@@ -151,6 +151,9 @@ if ((alone)); then
     timing=LocalIndexPolicyTests/measuredBudgets
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         timing="$timing|StreamedTextTests/unanchoredPatternsOnLongLines"
+        # Run the deferred menu worker and the Desktop preference lock tests
+        # without competing bulk scans or parallel changes to process settings.
+        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests"
     fi
     PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests|$timing" --no-parallel || status=$?
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
@@ -160,6 +163,11 @@ if ((alone)); then
         grep -Fq 'Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed' "$run_artifacts/output" || {
             echo "::error::Missing isolated long line results"; exit 1
         }
+        for suite in StartupDeferralTests DesktopEnvironmentTests; do
+            grep -Fq "Suite $suite passed" "$run_artifacts/output" || {
+                echo "::error::Missing isolated result for $suite"; exit 1
+            }
+        done
         save_profile isolated
     fi
     set -- "$@" --skip "$timing"

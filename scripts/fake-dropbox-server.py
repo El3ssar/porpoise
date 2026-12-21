@@ -176,6 +176,8 @@ class Handler(BaseHTTPRequestHandler):
                 stat['commit'] = arg['commit']
             if 'cursor' in arg and isinstance(arg['cursor'], dict):
                 stat['offset'] = arg['cursor']['offset']  # session ID never logged
+            if route == 'files/list_folder/longpoll':
+                stat['received'] = time.monotonic()
             self.server.stats['requests'].append(stat)
             reject = self.server.config.pop('rejectAuthOnce', False)
             forced = self.server.config.get('failRoute') == route

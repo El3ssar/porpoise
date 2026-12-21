@@ -136,6 +136,9 @@ if scenario.get('split'):
         with open('default.profdata', 'w') as f: f.write(suite)
     if alone:
         print('Test measuredBudgets() passed')
+        for group in ('StartupDeferralTests', 'DesktopEnvironmentTests'):
+            if group in sys.argv[sys.argv.index('--filter') + 1] and group != scenario.get('missing'):
+                print('Suite ' + group + ' passed')
         print('Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed')
     print(scenario['output'].replace('Buttons', suite))
     sys.exit(0)
@@ -286,12 +289,12 @@ sys.exit(scenario.get('status', 0))
         merge = self.bin / 'xcrun'
         merge.write_text('#!/bin/sh\n[ "$1 $2 $3 $7" = "llvm-profdata merge -sparse -o" ] || exit 1\ncat "$4" "$5" "$6" > "$8"\n')
         merge.chmod(0o755)
-        for missing in [None, 'Buttons', 'Math']:
+        for missing in [None, 'Buttons', 'Math', 'StartupDeferralTests', 'DesktopEnvironmentTests']:
             result = self.watchdog({'output': run_output('Buttons', 1), 'split': True, 'missing': missing},
                                    arguments=('--enable-code-coverage',), environment={'PORPOISE_ISOLATE_STREAM': '1'})
             if missing:
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing coverage', result.stdout)
+                self.assertIn('Missing isolated result' if missing.endswith('Tests') else 'Missing coverage', result.stdout)
                 continue
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('Test completion verified:'), 3)
