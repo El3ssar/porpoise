@@ -103,10 +103,16 @@ struct RunPorpoiseCustomToolIntent: AppIntent {
     static var parameterSummary: some ParameterSummary { Summary("Run \(\.$tool)") }
     @MainActor func perform() async throws -> some IntentResult {
         guard let definition = Settings.shared.customTools.first(where: { $0.id == tool.id }),
-            let context = await AppAutomation.shared.selectionContext()
+            let browser = AppAutomation.shared.window, browser.tabs.indices.contains(browser.current)
         else { throw AutomationError.invalidRequest }
-        let reason = await Task.detached { definition.unavailableReason(in: context) }.value
-        if let reason { throw CustomToolError.invalid(reason) }
+        let pane = CustomToolPane(browser, tool: definition)
+        guard let context = await AppAutomation.shared.selectionContext(), pane.matches(context) else {
+            throw AutomationError.invalidRequest
+        }
+        let targets = try await Task.detached {
+            try CustomToolTargets.capture(tool: definition, context: context)
+        }.value
+        guard AppAutomation.shared.window === browser, pane.isCurrent() else { throw CustomToolTargets.stale }
         if definition.selection != .folder && context.needsConfirmation {
             try await requestConfirmation(
                 dialog: "Run this custom tool on \(context.items.count) selected items? Changes made by custom tools cannot be undone by Porpoise.")
@@ -115,7 +121,10 @@ struct RunPorpoiseCustomToolIntent: AppIntent {
         guard Settings.shared.customTools.first(where: { $0.id == tool.id }) == definition else {
             throw CustomToolError.invalid("This tool changed while preparing it. Run the shortcut again.")
         }
-        try await CustomToolRunner.shared.start(id: tool.id, context: context, value: promptValue, confirmedLargeSelection: true)
+        try await CustomToolRunner.shared.start(
+            id: tool.id, context: context, value: promptValue, confirmedLargeSelection: true,
+            approvedTool: definition, approvedTargets: targets,
+            stillCurrent: { AppAutomation.shared.window === browser && pane.isCurrent() })
         ActivityWindowController.shared.showTools()
         return .result()
     }

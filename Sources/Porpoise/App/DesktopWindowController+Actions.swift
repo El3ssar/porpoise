@@ -64,6 +64,8 @@ extension DesktopWindowController {
             entry.target = self; entry.state = corner == gridPreferences.corner ? .on : .off; corners.addItem(entry)
         }
         menu.addItem(.submenu("Start Corner", icon: "view-list-icons", corners))
+        let snap = NSMenuItem.make("Snap to Grid", #selector(toggleSnapToGrid(_:)), icon: "view-grid")
+        snap.target = self; snap.state = snapsToGrid ? .on : .off; menu.addItem(snap)
         for entry in [
             NSMenuItem.make("Refresh", #selector(MainWindowController.reloadView(_:)), icon: "view-refresh"),
             .make("Disable Desktop Mode", #selector(disableMode), icon: "tab-close"),

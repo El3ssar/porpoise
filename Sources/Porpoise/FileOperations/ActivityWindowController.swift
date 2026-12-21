@@ -9,7 +9,8 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
     static let emptyListState = ListState(title: "No Transfers", message: "Copies and moves appear while they run.", symbol: "arrow.right.arrow.left")
     let emptyState = ListStateView()
     private let controller: FileOperationsController
-    private let cloudEditing: CloudEditing
+    private let cloudEditing: any EditActivityCommands
+    private let showFolder: (URL) -> Void
     private let cardScroll = NSScrollView()
     private let cards = NSStackView()
     private let cardDocument = FlippedView()
@@ -27,7 +28,10 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
     private var dismissedAttention: Set<UUID> = []
     private var lastAutomaticHeight: CGFloat?
 
-    init(controller: FileOperationsController = .shared, cloudEditing: CloudEditing = .shared, progressWindow: NSWindow? = nil) {
+    init(controller: FileOperationsController = .shared, cloudEditing: any EditActivityCommands = CloudEditing.shared,
+         progressWindow: NSWindow? = nil,
+         showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }) {
+        self.showFolder = showFolder
         self.controller = controller
         self.cloudEditing = cloudEditing
         let window =
@@ -152,6 +156,7 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
         for activity in rows {
             if jobCards[activity.id] == nil {
                 let card = TransferProgressView(window: window)
+                card.operations = controller
                 card.onHeightChanged = { [weak self] in self?.layoutCards() }
                 card.onDismiss = { [weak self] in
                     self?.dismissedAttention.insert(activity.id)
@@ -162,7 +167,7 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
             jobCards[activity.id]?.update(activity)
         }
         for edit in edits {
-            let card = editCards[edit.id] ?? EditActivityRowView(alternate: false)
+            let card = editCards[edit.id] ?? EditActivityRowView(alternate: false, editing: cloudEditing, showFolder: showFolder)
             card.update(edit); editCards[edit.id] = card
         }
         if needsRebuild {
@@ -191,10 +196,13 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
         }
     }
 
+    func windowDidResize(_ notification: Notification) { layoutCards() }
+
     private func layoutCards() {
         for (id, card) in jobCards { heightConstraints[id]?.constant = card.preferredHeight }
-        for edit in edits { heightConstraints[edit.id]?.constant = EditActivityRowView.isTall(edit.mark) ? EditActivityRowView.conflictHeight : 56 }
         guard let window else { return }
+        let width = max(100, window.contentLayoutRect.width - 56)
+        for (id, card) in editCards { heightConstraints[id]?.constant = card.height(for: width) }
         let content = heightConstraints.values.reduce(CGFloat(40)) { $0 + $1.constant } + CGFloat(max(0, layoutIdentity.count - 1)) * 20
         let height = min(520, max(164, content))
         guard lastAutomaticHeight != height else { return }

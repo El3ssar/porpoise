@@ -132,9 +132,15 @@ public final class DriveContentSource: CloudContentSource, @unchecked Sendable {
             try CloudStagedDownload.discard(operation, journal: client.mutationJournal)
             try? sidecar.remove()
         } catch {
-            if (error as? DriveMutationError) == .sourceChanged || (error as? CloudContentError) == .changed {
+            if (error as? DriveMutationError) == .sourceChanged || (error as? CloudContentError) == .changed
+                || (error as? CloudContentError) == .checksum {
                 try? sidecar.remove(); try? await client.cancelTransfer(operation)
                 throw CloudContentError.changed
+            }
+            if !(error is CancellationError),
+                !CloudStagedDownload.canResume(operation, journal: client.mutationJournal, total: item.size, after: error)
+            {
+                try? await discardPartial(at: partial)
             }
             throw error
         }

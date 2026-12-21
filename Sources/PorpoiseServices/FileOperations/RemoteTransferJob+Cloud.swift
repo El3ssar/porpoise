@@ -3,6 +3,26 @@ import PorpoiseCore
 import PorpoiseFileSystem
 
 extension RemoteTransferJob {
+    static func ownsStage(_ local: URL, journal: CloudTransferJournal, operation: UUID) -> Bool {
+        let sources = journal.folder.appendingPathComponent("Sources", isDirectory: true)
+        let owned = sources.appendingPathComponent(operation.uuidString, isDirectory: true)
+        // Foundation can standardize /private/var to /var once the
+        // journal exists. Permit only that alias and verify both names.
+        let saved = local.deletingLastPathComponent()
+        func path(_ url: URL) -> String {
+            url.path.hasPrefix("/private/var/") ? String(url.path.dropFirst(8)) : url.path
+        }
+        var parent = stat(), directory = stat(), retained = stat(), info = stat()
+        guard path(saved) == path(owned),
+              lstat(sources.path, &parent) == 0, parent.st_mode & S_IFMT == S_IFDIR,
+              lstat(owned.path, &directory) == 0, directory.st_mode & S_IFMT == S_IFDIR,
+              lstat(saved.path, &retained) == 0, retained.st_mode & S_IFMT == S_IFDIR,
+              retained.st_dev == directory.st_dev, retained.st_ino == directory.st_ino,
+              lstat(local.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
+        else { return false }
+        return true
+    }
+
     /// One durable conflict/publication/removal flow for every opaque-ID cloud provider.
     func transferCloud(_ source: URL, into folder: URL) throws -> URL? {
         if let target = completed[source] { finishProgress(source, credited: true); return target }
@@ -10,31 +30,56 @@ extension RemoteTransferJob {
         let sourceProvider = RemoteFS.provider(for: source) as? CloudTransferProvider
         let targetProvider = RemoteFS.provider(for: folder) as? CloudTransferProvider
         let journal = try sourceProvider?.transferJournal(source) ?? targetProvider?.transferJournal(folder) ?? .shared
-        if cloudOperations[source] == nil, cloudRecovered[journal.folder] == nil {
-            cloudRecovered[journal.folder] = try journal.all().filter { $0.batchID == cloudBatchID }
-        }
-        let recovered =
-            cloudOperations[source] == nil ? cloudRecovered[journal.folder]?.first { $0.source == source && $0.destinationFolder == folder } : nil
-        let operation = cloudOperations[source] ?? recovered?.operationID ?? UUID(); cloudOperations[source] = operation
+        // transfer() has already resolved any retained batch member to its exact ID.
+        let retainedOperation = cloudOperations[source] != nil
+        let operation = cloudOperations[source] ?? UUID()
         let accounts = try [sourceProvider?.transferAccount(source), targetProvider?.transferAccount(folder)].compactMap { $0 }
         try journal.claim(operation, accounts: accounts, control: control)
         var record = CloudTransferRecord(operationID: operation, kind: kind == .move ? "move" : "copy", source: source, destinationFolder: folder)
+        record.shares = originalShares.isEmpty ? nil : originalShares
         defer {
+            // The transport can fail after Dropbox accepts the commit. The thrown
+            // error may be an ordinary connection loss; consult the durable phase.
+            if record.phase == .transferring, let child = record.childOperationID, let provider = targetProvider as? DropboxProvider {
+                do {
+                    if let state = try provider.scoped(folder).journal.load(child),
+                       ["uncertain", "committing", "submitted"].contains(state.phase) { publicationUncertain = true }
+                } catch { publicationUncertain = true }
+            }
             if control.isCancelled && !control.isInterrupted {
                 if let download = record.downloadOperationID { try? sourceProvider?.cancelTransferredOperation(download, at: source) }
                 if let child = record.childOperationID { try? targetProvider?.cancelTransferredOperation(child, at: folder) }
             } else if record.phase == .done {
                 if let download = record.downloadOperationID { try? sourceProvider?.cancelTransferredOperation(download, at: source) }
                 let owned = journal.folder.appendingPathComponent("Sources").appendingPathComponent(operation.uuidString)
-                if let staging = record.stagingURL, staging.deletingLastPathComponent() == owned,
-                    JobJournal.Fingerprint(staging) == record.stagingFingerprint
-                {
-                    try? FileManager.default.removeItem(at: staging); _ = rmdir(owned.path)
+                if let staging = record.stagingURL, let expected = record.stagingFingerprint,
+                   Self.ownsStage(staging, journal: journal, operation: operation),
+                   JobJournal.Fingerprint(staging) == expected, unlink(staging.path) == 0 {
+                    _ = rmdir(owned.path)
                 }
             }
             journal.release(operation)
         }
-        if let saved = try journal.load(operation) { record = saved }
+        if let saved = try journal.load(operation) {
+            guard (saved.shares ?? []) == originalShares, saved.operationID == operation, saved.source == source, saved.destinationFolder == folder,
+                  saved.kind == (kind == .move ? "move" : "copy"), saved.batchID == cloudBatchID,
+                  saved.topLevel == (!temporaryCopy && sources.contains(source)) else { throw CloudTransferError.sourceChanged }
+            record = saved
+            #if DEBUG
+            beforeCloudRecovery?(record)
+            #endif
+            try control.checkpoint()
+            if kind == .move, let dropbox = targetProvider as? DropboxProvider,
+               saved.phase == .transferring || saved.phase == .committed {
+                if saved.sourceSnapshot?.item.isFolder == true ||
+                   (source.isFileURL && FileItem.load(source)?.isDirectory == true) {
+                    return try resumeDropboxFolder(&record, journal: journal, provider: dropbox, sourceProvider: sourceProvider)
+                }
+                return try resumeDropboxMove(&record, journal: journal, provider: dropbox, sourceProvider: sourceProvider)
+            }
+        } else if retainedOperation {
+            throw CloudJournalError.invalidRecord
+        }
         guard record.source == source, record.destinationFolder == folder, record.kind == (kind == .move ? "move" : "copy") else {
             throw CloudTransferError.sourceChanged
         }
@@ -58,6 +103,9 @@ extension RemoteTransferJob {
             record.sourceSnapshot = snapshot; record.sourceRevision = snapshot?.item.revision
             record.sourceFingerprint = source.isFileURL ? JobJournal.Fingerprint(source) : nil
             try journal.save(record)
+            // Before the first durable save a lookup can fail without leaving a
+            // parent. A retry should discover the batch, not demand a phantom ID.
+            cloudOperations[source] = operation
         }
         if source.isFileURL {
             guard record.sourceFingerprint == JobJournal.Fingerprint(source) else { throw CloudTransferError.sourceChanged }
@@ -75,7 +123,7 @@ extension RemoteTransferJob {
         var name = record.name ?? representation.name
         if targetProvider == nil { name = try RemoteFS.localName(name) }
         func mergeRecorded(_ target: URL) throws -> URL {
-            record.targetURL = target; record.phase = .transferring; try journal.save(record)
+            record.name = name; record.targetURL = target; record.phase = .transferring; try journal.save(record)
             let result = try merge(source, into: target)
             record.phase = .done; try journal.save(record); return result
         }
@@ -115,6 +163,12 @@ extension RemoteTransferJob {
         }
         if replace, let old = existing { try Self.checkReplaceable(incoming, old) }
         let targetRevision = try existing.flatMap { try targetProvider?.transferSnapshot($0.url).item.revision }
+        if targetProvider is DropboxProvider {
+            if replace, targetRevision?.isEmpty != false { throw DropboxError.sourceChanged }
+            record.dropboxReplacing = replace
+            record.dropboxReplacement = replace ? existing?.url : nil
+            record.dropboxExpectedRevision = replace ? targetRevision : nil
+        }
         record.name = name; record.phase = .transferring
         if record.childOperationID == nil { record.childOperationID = UUID() }
         if record.downloadOperationID == nil { record.downloadOperationID = UUID() }
@@ -143,6 +197,7 @@ extension RemoteTransferJob {
             try finishCloudSource(source, provider: sourceProvider, record: &record, journal: journal)
         } else if incoming.isDirectory {
             guard !replace else { throw CloudEditError.notSupported }
+            try shareCheck?("publication", source, folder.appendingPathComponent(name))
             let target: URL
             if let targetProvider {
                 target = try targetProvider.createTransferFolder(named: name, in: folder, operationID: child).url
@@ -186,6 +241,7 @@ extension RemoteTransferJob {
             if !source.isFileURL {
                 record.stagingURL = local; record.stagingFingerprint = JobJournal.Fingerprint(local); try journal.save(record)
             }
+            try shareCheck?("transfer", source, folder.appendingPathComponent(name))
             let result = try targetProvider.uploadTransfer(
                 local, in: folder, named: name, replacing: replace ? existing?.url : nil,
                 expectedRevision: targetRevision, operationID: child)
@@ -248,6 +304,7 @@ extension RemoteTransferJob {
                     throw CloudTransferError.sourceChanged
                 }
             }
+            try shareCheck?("removal", source, record.receipt!.url)
             record.phase = .sourceRemovalPending; try journal.save(record)
             if let provider {
                 try provider.removeTransferredSource(source, snapshot: record.sourceSnapshot, revision: record.sourceRevision)

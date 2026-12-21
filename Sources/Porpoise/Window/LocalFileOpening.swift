@@ -26,6 +26,7 @@ import PorpoiseServices
     }
 
     func open(_ item: FileItem, secondApplication: Bool = false, window: NSWindow?, completed: @escaping () -> Void) {
+        guard let epoch = FileOperationsController.shareReadGeneration(item.url) else { completed(); return }
         let executable =
             item.url.isFileURL && !item.isDirectory && item.posixPermissions & 0o111 != 0
             && (item.utType.map { $0.conforms(to: .shellScript) || $0.conforms(to: .unixExecutable) || $0.conforms(to: .script) } ?? false)
@@ -35,6 +36,7 @@ import PorpoiseServices
             case .open: open(item.url)
             case .ask:
                 ask(item, window) { response in
+                    guard FileOperationsController.shareReadGeneration(item.url) == epoch else { completed(); return }
                     if response == .alertFirstButtonReturn { run(item.url) }
                     if response == .alertSecondButtonReturn { open(item.url) }
                     completed()
@@ -42,8 +44,8 @@ import PorpoiseServices
                 return
             }
         } else if secondApplication, let app = applications(item.url).dropFirst().first {
-            openWithApplication(item.url, app)
-        } else {
+            if FileOperationsController.shareReadGeneration(item.url) == epoch { openWithApplication(item.url, app) }
+        } else if FileOperationsController.shareReadGeneration(item.url) == epoch {
             open(item.url)
         }
         completed()

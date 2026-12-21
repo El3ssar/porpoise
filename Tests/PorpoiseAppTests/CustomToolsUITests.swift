@@ -132,7 +132,12 @@ import Testing
         #expect(await eventually { !owner.view.model.isLoading })
         owner.view.model.selection = [file]
         let item = NSMenuItem(title: tool.name, action: #selector(MainWindowController.runCustomTool(_:)), keyEquivalent: "9")
-        item.keyEquivalentModifierMask = [.command, .option]; item.representedObject = tool.id.uuidString
+        item.keyEquivalentModifierMask = [.command, .option]; item.representedObject = tool
+        var revised = tool
+        revised.name += " updated"
+        try Settings.shared.saveCustomTools([revised])
+        #expect(!owner.validateMenuItem(item))
+        try Settings.shared.saveCustomTools([tool])
         let original = MainWindowController.currentKeyEvent
         defer { MainWindowController.currentKeyEvent = original }
         MainWindowController.currentKeyEvent = {

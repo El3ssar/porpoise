@@ -80,7 +80,14 @@ extension MainWindowController: NSMenuItemValidation {
 
     static let noSplitInColumns = "Column view shows one pane. Choose another view to split the window."
 
+    static func canCopyFolderForOpenSave(_ item: NSMenuItem, using handoff: FolderHandoff) -> Bool {
+        item.action == #selector(copyFolderForOpenSave(_:)) && handoff.available
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(copyFolderForOpenSave(_:)) {
+            return Self.canCopyFolderForOpenSave(item, using: folderHandoff)
+        }
         guard tabs.indices.contains(current) else { return false }
         if view.showsAirDrop, let action = item.action,
             [
@@ -104,8 +111,8 @@ extension MainWindowController: NSMenuItemValidation {
             return false
         }
         if item.action == #selector(runCustomTool(_:)) {
-            guard let raw = item.representedObject as? String, let id = UUID(uuidString: raw),
-                let tool = Settings.shared.customTools.first(where: { $0.id == id })
+            guard let tool = item.representedObject as? CustomTool,
+                Settings.shared.customTools.first(where: { $0.id == tool.id }) == tool
             else { return false }
             item.toolTip = customToolAvailability.reason(for: tool, in: self) { [weak self, weak item] in
                 guard let self, let item else { return }

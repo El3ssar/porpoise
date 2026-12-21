@@ -1,0 +1,86 @@
+#!/bin/bash
+# Local experiment. No install step, system registration or Apple developer account.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD
+out="$root/build/filesystems"
+mkdir -p "$out/cache"
+tmp=$(mktemp -d /private/tmp/porpoise-engines.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+export MACOSX_DEPLOYMENT_TARGET=15.0
+fetch() {
+    local file="$out/cache/$1.tgz"
+    if [ ! -f "$file" ]; then
+        curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 2 "$2" -o "$tmp/$1.tgz"
+        mv "$tmp/$1.tgz" "$file"
+    fi
+    echo "$3  $file" | shasum -a 256 -c -
+    mkdir "$1"
+    tar -xf "$file" --strip-components=1 -C "$1"
+}
+fetch darwin https://codeload.github.com/marcelcotta/DarwinFUSE/tar.gz/93a74b6c3e42be2c735ac87f481f262d4fcf2095 7ba2c7ae06a56c665f5cd3b560bd60f257075a8a08cb8c8f0870813af69017a8
+fetch ntfs https://tuxera.com/opensource/ntfs-3g_ntfsprogs-2022.10.3.tgz f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c
+fetch ext https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.2/e2fsprogs-1.47.2.tar.gz 7a959221c1b1cc6e28b7d7a4e204a2ffd8ec6d8a2de4461c482b64c5f4463cca
+
+(cd darwin && patch -p1 < "$root/scripts/filesystems/darwinfuse.patch")
+# Private Unix socket only. Disallow devices, executable files and setuid bits.
+sed -i '' 's/soft,intr,retrycnt=0/soft,intr,retrycnt=0,nodev,nosuid,noexec/g' darwin/src/darwinfuse.c
+clang -std=c11 -O2 -D_FILE_OFFSET_BITS=64 -DDFUSE_TCP_FALLBACK=0 -Idarwin/include -Idarwin/src -c darwin/src/*.c
+ar rcs libdarwinfuse.a ./*.o
+clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
+
+(
+    cd ntfs
+    patch -p1 < "$root/scripts/filesystems/ntfs.patch"
+    ./configure --disable-shared --enable-static --with-fuse=external --disable-ldconfig \
+        --disable-mount-helper --disable-plugins FUSE_MODULE_CFLAGS="-I$tmp/darwin/include" \
+        FUSE_MODULE_LIBS="$tmp/libdarwinfuse.a"
+    make -j6 -C libntfs-3g
+    make -j6 -C src ntfs-3g
+    make -j6 -C ntfsprogs mkntfs ntfsfix
+    clang ../probe.o ../fuse_opt.o src/ntfs_3g-*.o libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ../check-ntfs
+)
+(
+    cd ext
+    patch -p1 < "$root/scripts/filesystems/fuse2fs.patch"
+    ./configure --disable-nls --disable-fuse2fs --enable-libuuid --enable-libblkid
+    make -j6 libs
+    make -j6 -C e2fsck e2fsck
+    make -C misc -j6 journal.o recovery.o revoke.o mke2fs
+    clang -O2 -Ilib -I../darwin/include -DFUSE_USE_VERSION=29 -c misc/fuse2fs.c -o ../ext.o
+    clang ../ext.o misc/{journal,recovery,revoke}.o lib/*.a ../libdarwinfuse.a -o ../fuse2fs
+    clang ../ext.o misc/{journal,recovery,revoke}.o lib/*.a ../probe.o ../fuse_opt.o -o ../check-ext4
+)
+
+# Two processes per format, using ordinary files only. No transport is linked
+# into these probes except option parsing and the test callbacks.
+mkdir empty
+dd if=/dev/urandom of=data bs=8193 count=1 2>/dev/null
+for fs in ntfs ext4; do
+    image="$tmp/$fs.img"
+    mkfile -n 64m "$image"
+    if [ "$fs" = ntfs ]; then
+        ntfs/ntfsprogs/mkntfs -FQ "$image"
+        opts=(-o no_detach,no_def_opts,norecover)
+    else
+        ext/misc/mke2fs -q -F -t ext4 "$image"
+        opts=(-f -s -o fakeroot)
+    fi
+    PROBE_MODE=write ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}" < data
+    PROBE_MODE=read PROBE_RESULT="$tmp/$fs.out" ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
+    cmp data "$fs.out"
+    echo "$fs callback write, sync, close, reopen and read passed"
+done
+for binary in ntfs/src/ntfs-3g fuse2fs; do
+    strip -S "$binary"
+    codesign --force --sign - "$binary"
+    install -m 755 "$binary" "$out/"
+done
+mkdir -p "$out/licenses"
+cp darwin/LICENSE "$out/licenses/DarwinFUSE-MIT.txt"
+cp ntfs/COPYING "$out/licenses/ntfs-3g-COPYING.txt"
+cp ntfs/COPYING.LIB "$out/licenses/ntfs-3g-COPYING.LIB.txt"
+cp ext/NOTICE "$out/licenses/e2fsprogs-NOTICE.txt"
+mkdir -p "$out/test-tools"
+install -m 755 ntfs/ntfsprogs/{mkntfs,ntfsfix} ext/misc/mke2fs ext/e2fsck/e2fsck "$out/test-tools/"

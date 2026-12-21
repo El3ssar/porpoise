@@ -3,6 +3,13 @@ import PorpoiseCore
 
 /// Dropbox wire policy only. Cache, credentials, bounded streaming and range persistence are shared services.
 public final class DropboxClient: @unchecked Sendable {
+    let eligible: () -> Bool
+    #if DEBUG
+    var isolatedToken: (() -> String)?
+    var interruptUpload: ((DropboxClient, UUID) throws -> Void)?
+    #endif
+    @TaskLocal static var explicitRefresh = false
+    @TaskLocal static var uploading: UUID?
     public let accountID: UUID
     public let configuration: DropboxConfiguration
     public let tokens: CloudOAuthSession
@@ -38,10 +45,16 @@ public final class DropboxClient: @unchecked Sendable {
             if let editStore { return editStore }; let new = DropboxEditStore(client: self); editStore = new; return new
         }
     }
-    public init(
+    public convenience init(
         accountID: UUID, configuration: DropboxConfiguration, tokens: CloudOAuthSession,
         namespaceID: String? = nil, directory: URL, http: CloudHTTPTransport = .init()
     ) {
+        self.init(accountID: accountID, configuration: configuration, tokens: tokens, namespaceID: namespaceID,
+                  directory: directory, http: http, eligible: { true })
+    }
+    init(accountID: UUID, configuration: DropboxConfiguration, tokens: CloudOAuthSession,
+         namespaceID: String?, directory: URL, http: CloudHTTPTransport, eligible: @escaping () -> Bool) {
+        self.eligible = eligible
         self.accountID = accountID; self.configuration = configuration; self.tokens = tokens; self.namespaceID = namespaceID
         self.directory = directory; self.http = http
         let scoped = directory.appendingPathComponent(cloudObjectKey(namespaceID ?? "home"))
@@ -51,6 +64,7 @@ public final class DropboxClient: @unchecked Sendable {
         enableMetadataRetention()
     }
     func request(_ route: String, arguments: Any, content: Bool = false, body: Data? = nil, range: Range<Int64>? = nil) throws -> URLRequest {
+        guard eligible() else { throw DropboxError.reconnect }
         var request = URLRequest(url: (content ? configuration.contentURL : configuration.apiURL).appendingPathComponent(route))
         request.httpMethod = "POST"
         if let namespaceID, !route.hasPrefix("users/") {
@@ -68,12 +82,30 @@ public final class DropboxClient: @unchecked Sendable {
         return request
     }
     /// Dropbox's requests with the account's token.
-    var authorized: CloudAuthorizedClient {
+    var authorized: CloudAuthorizedClient { authorization(finishing: false) }
+    private func authorization(finishing: Bool) -> CloudAuthorizedClient {
         CloudAuthorizedClient(
             transport: http,
-            token: { [tokens] rejected in
+            token: { [self] rejected in
+                guard eligible() else { throw DropboxError.reconnect }
+                #if DEBUG
+                if let isolatedToken { return isolatedToken() }
+                #endif
                 do { return try await tokens.accessToken(rejectedToken: rejected) } catch is CloudOAuthSessionError { throw DropboxError.reconnect }
-            }, classify: { body, response, idempotent in Self.classify(body, response, idempotent: idempotent) })
+            }, classify: { body, response, idempotent in
+                if finishing && !(200...299).contains(response.statusCode) {
+                    if response.statusCode == 409,
+                       let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                       let error = root["error"] as? [String: Any], error[".tag"] as? String == "path",
+                       let path = error["path"] as? [String: Any], path[".tag"] as? String == "conflict",
+                       let conflict = path["conflict"] as? [String: Any], let subtype = conflict[".tag"] as? String,
+                       ["file", "folder", "file_ancestor"].contains(subtype) {
+                        return .fail(DropboxRejection(subtype: subtype))
+                    }
+                    return .fail(DropboxError.uncertain)
+                }
+                return Self.classify(body, response, idempotent: idempotent)
+            })
     }
     /// Busy (429) is sent again; a server error only for reads, which can't do anything twice.
     static func classify(_ body: Data, _ response: HTTPURLResponse, idempotent: Bool) -> CloudHTTPOutcome {
@@ -109,15 +141,29 @@ public final class DropboxClient: @unchecked Sendable {
     func data(_ route: String, arguments: Any, content: Bool = false, body: Data? = nil) async throws -> Data {
         do {
             let request = try request(route, arguments: arguments, content: content, body: body)
-            let (data, _) = try await authorized.send(request, idempotent: Self.reads(route))
+            let transport = authorization(finishing: route == "files/upload_session/finish")
+            let (data, _) = try await transport.send(request, idempotent: Self.reads(route), before: { [self] in
+                guard eligible() else { throw DropboxError.reconnect }
+            })
             reached(nil); return data
         } catch { reached(error); throw error }
     }
     func rpc<T: Decodable>(_ route: String, _ arguments: Any) async throws -> T {
         try JSONDecoder().decode(T.self, from: await data(route, arguments: arguments))
     }
+    private static func validMetadata(_ item: DropboxItem) -> Bool {
+        switch item.tag {
+        case "file", "deleted": return true
+        case "folder": return item.rev == nil && item.size == nil && item.contentHash == nil
+        default: return false
+        }
+    }
+
     public func metadata(_ path: String, includeDeleted: Bool = false) async throws -> DropboxItem {
         let item: DropboxItem = try await rpc("files/get_metadata", ["path": path, "include_deleted": includeDeleted])
+        guard !path.hasPrefix("id:") || item.id.utf8.elementsEqual(path.utf8),
+              Self.validMetadata(item), includeDeleted || item.tag != "deleted"
+        else { throw DropboxError.invalidResponse }
         if item.tag != "deleted" { metadataCache.remember([item]) }
         return item
     }
@@ -138,10 +184,10 @@ public final class DropboxClient: @unchecked Sendable {
         } else {
             page = try await rpc("files/list_folder", ["path": path, "recursive": recursive, "include_deleted": true, "limit": 2000])
         }
-        guard !page.cursor.isEmpty else { throw DropboxError.invalidResponse }
+        guard !page.cursor.isEmpty, page.entries.allSatisfy(Self.validMetadata) else { throw DropboxError.invalidResponse }
         return page
     }
-    public func list(_ path: String = "", onPage: @Sendable ([DropboxItem], Bool) async -> Void = { _, _ in }) async throws -> [DropboxItem] {
+    public func list(_ path: String = "", allowCachedFallback: Bool = true, onPage: @Sendable ([DropboxItem], Bool) async -> Void = { _, _ in }) async throws -> [DropboxItem] {
         do {
             let read = metadataCache.beginRead()
             defer { withExtendedLifetime(read) {} }
@@ -167,9 +213,11 @@ public final class DropboxClient: @unchecked Sendable {
             metadataCache.store(result, key: path, since: since)
             // Nonrecursive listing cursors are kept separately from the whole-account change cursor.
             metadataCache.setCursor(cursor, scope: "listing:" + path)
-            onFreshness?(); return result
+            // The caller already receives this listing. Posting a remote change here
+            // would ask each pane to list again, including the pane that just finished.
+            return result
         } catch {
-            if isOffline, let cached = metadataCache.snapshot(path) { return cached.files }
+            if allowCachedFallback, isOffline, let cached = metadataCache.snapshot(path) { return cached.files }
             throw error
         }
     }
@@ -216,7 +264,11 @@ public final class DropboxClient: @unchecked Sendable {
     }
     public func namespaceClient(_ namespaceID: String) -> DropboxClient {
         let client = DropboxClient(
-            accountID: accountID, configuration: configuration, tokens: tokens, namespaceID: namespaceID, directory: directory, http: http)
+            accountID: accountID, configuration: configuration, tokens: tokens, namespaceID: namespaceID, directory: directory,
+            http: http, eligible: eligible)
+        #if DEBUG
+        client.isolatedToken = isolatedToken
+        #endif
         client.onReachability = onReachability; client.onFreshness = onFreshness; return client
     }
     public func thumbnail(_ item: DropboxItem) async throws -> URL {

@@ -4,18 +4,44 @@ import PorpoiseCore
 /// Routes the existing cloud contracts by descriptor/account. Views never select a provider implementation.
 public final class CompositeCloudBackend: CloudBackend {
     public var onChange: (() -> Void)?
-    public let backends: [CloudProvider: CloudBackend]
+    private var installed: [CloudProvider: CloudBackend] = [:]
+    private var selection: (() -> [CloudProvider: CloudBackend])?
+    public var backends: [CloudProvider: CloudBackend] {
+        guard let selection else { return installed }
+        let current = selection().filter { $0.key.qualifiedForProduction }
+        for (key, backend) in current where installed[key] !== backend {
+            backend.onChange = { [weak self] in self?.onChange?() }
+        }
+        installed = current
+        return current
+    }
+    public init(production selection: @escaping () -> [CloudProvider: CloudBackend]) {
+        self.selection = selection
+        _ = backends
+    }
     public init(_ backends: [CloudProvider: CloudBackend]) {
-        self.backends = backends
+        installed = backends
         for backend in backends.values { backend.onChange = { [weak self] in self?.onChange?() } }
     }
-    public var accounts: [CloudAccount] { CloudProvider.allCases.flatMap { backends[$0]?.accounts ?? [] } }
-    private func backend(_ id: String) -> CloudBackend? { backends.values.first { $0.accounts.contains { $0.id == id } } }
+    public var accounts: [CloudAccount] {
+        let current = backends
+        return CloudProvider.allCases.flatMap { provider in
+            (current[provider]?.accounts ?? []).filter { selection == nil || $0.provider == provider }
+        }
+    }
+    private func backend(_ id: String) -> CloudBackend? {
+        // An adapter can expose several providers. Bind the saved account to its own
+        // released route before handing it to any authentication or mutation API.
+        backends.first { pair in
+            pair.value.accounts.contains { $0.id == id && (selection == nil || $0.provider == pair.key) }
+        }?.value
+    }
     private func backend(_ url: URL) -> CloudBackend? { CloudProviderDescriptor.descriptor(for: url).flatMap { backends[$0.provider] } }
     public func connect(
         _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
     ) -> () -> Void {
-        guard let backend = backends[provider] else { done(.failure(.failed("This provider is not available."))); return {} }
+        guard selection == nil || provider.qualifiedForProduction,
+              let backend = backends[provider] else { done(.failure(.failed("This provider is not available."))); return {} }
         return backend.connect(provider, openBrowser: openBrowser, done: done)
     }
     public func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () ->
@@ -44,6 +70,12 @@ public final class CompositeCloudBackend: CloudBackend {
         guard let backend = backend(id) else { done(nil); return }; backend.avatar(id, done: done)
     }
     public func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) {
+        if selection != nil, let descriptor = CloudProviderDescriptor.linkProvider(text) {
+            guard descriptor.provider.qualifiedForProduction,
+                  let backend = backends[descriptor.provider] else { done(.noAccess); return }
+            backend.resolveLink(text, done: done)
+            return
+        }
         // Link recognition remains a provider capability; an unsupported link has no side effect.
         let values = Array(backends.values)
         func next(_ index: Int) {

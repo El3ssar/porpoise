@@ -1,0 +1,35 @@
+name: Filesystem preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/filesystem-preflight.yml'
+      - 'Tests/FilesystemEngines/**'
+      - 'scripts/filesystems/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Fresh hosted VMs only. No secrets, caches, artifacts, devices or elevated operations.
+# These check reference behavior independently. They do not qualify a Mac driver.
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Generated NTFS fixtures and synthetic transcripts
+        run: python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
+      - name: Check an unmounted ext4 reference file
+        run: python3 -B Tests/FilesystemEngines/reference_guest.py
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check NTFS streams and names on ephemeral runner storage
+        run: python -B Tests/FilesystemEngines/reference_guest.py

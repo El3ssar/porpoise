@@ -29,19 +29,49 @@ extension FileOperationsController {
     public var canUndo: Bool { !undoStack.isEmpty && undosRunning == 0 }
     public var canRedo: Bool { !redoStack.isEmpty && undosRunning == 0 }
 
+    // A later review may reuse exactly the same Trash and original names.
+    // Bind evidence to a stack entry, never to a global path lookup.
+    private func insertUndo(_ record: UndoRecord, at slot: Int, receipts: ReviewedTrash.Receipts? = nil) {
+        let index = min(slot, undoStack.count)
+        for key in reviewedReceipts.keys.filter({ $0 >= index }).sorted(by: >) {
+            let evidence = reviewedReceipts.removeValue(forKey: key)
+            reviewedReceipts[key + 1] = evidence
+        }
+        reviewedReceipts[index] = receipts
+        undoStack.insert(record, at: index)
+    }
+
     /// One at a time. An action recorded while it runs stays on top: the record goes back below it if the undo
     /// fails, and its inverse isn't offered as Redo (the action cleared Redo).
     public func undo(window: AnyObject?) {
         guard undosRunning == 0, let r = undoStack.popLast() else { return }
         let slot = undoStack.count, recorded = actionsRecorded
-        let back = { self.undoStack.insert($0, at: min(slot, self.undoStack.count)) }
-        let inverse = { if self.actionsRecorded == recorded { self.redoStack.append($0) } }
+        var receipts = reviewedReceipts.removeValue(forKey: slot)
+        let back = { self.insertUndo($0, at: slot, receipts: receipts) }
+        let inverse: (UndoRecord) -> Void = { action in
+            if receipts?.consumed(by: action) == true { return }
+            if self.actionsRecorded == recorded { self.redoStack.append(action) }
+        }
         if case .cloud(let change) = r {
             revertCloud(change, window: window, back: back, inverse: inverse)
             return
         }
         if case .remote(let change) = r {
             revertRemote(change, window: window, back: back, inverse: inverse)
+            return
+        }
+        if let receipts {
+            do {
+                if let action = try receipts.restore(r, move: FilePublication.renameExclusively) {
+                    inverse(action)
+                    Self.notifyChanged(Self.urls(of: action))
+                }
+                stacksChanged()
+            } catch {
+                reconcileLocalFailure(error, record: r, back: back, inverse: inverse)
+                stacksChanged()
+                showErrors([error.localizedDescription], window: window)
+            }
             return
         }
         revertLocal(r, window: window, back: back, inverse: inverse)
@@ -52,7 +82,7 @@ extension FileOperationsController {
         guard undosRunning == 0, let r = redoStack.popLast() else { return }
         let slot = undoStack.count, recorded = actionsRecorded
         let back = { if self.actionsRecorded == recorded { self.redoStack.append($0) } }
-        let inverse = { self.undoStack.insert($0, at: min(slot, self.undoStack.count)) }
+        let inverse = { self.insertUndo($0, at: slot) }
         if case .cloud(let change) = r {
             revertCloud(change, window: window, back: back, inverse: inverse)
             return
@@ -94,7 +124,12 @@ extension FileOperationsController {
         // Items it puts in the Trash (undoing a creation queued behind) can go back where they were.
         TrashService.shared.record([])
         let trash = TrashService.shared.trash
-        let execute = localUndo
+        let probe = transferProbe
+        let execute: LocalUndo = localUndo ?? { record, trash in
+            try FileActions.checkedUndo(record, trash: trash) { source, target in
+                try self.undoMove(source, to: target, activity: activity, probe: probe, window: window)
+            }
+        }
         undoQueue.async {
             let result = Result { try execute(r, trash) }
             DispatchQueue.main.async { [self] in
@@ -116,6 +151,28 @@ extension FileOperationsController {
                 stacksChanged()
             }
         }
+    }
+
+    private func undoMove(_ source: URL, to target: URL, activity: Activity, probe: TransferProbe, window: AnyObject?) throws {
+        guard !FileJob.itemExists(at: target) else { throw CocoaError(.fileWriteFileExists) }
+        let control = activity.control
+        let notice = probe.inspect(.move, source, target, scan: control.asDiskCancellation())
+        let approved = reviewTransfer(activity, sources: [source], window: window) { activity in
+            activity.notice = notice.message
+            return notice.needsConfirmation ? notice : nil
+        }
+        guard approved else { throw FileOperationError.cancelled }
+        guard notice.canProceed else { throw FileOperationError.failed(notice.message) }
+        let job = FileJob(kind: .move, sources: [source], destinationFolder: target.deletingLastPathComponent(), control: control)
+        job.transferPlan = [(notice.crossVolume, notice.needsConfirmation, notice.canUndo)]
+        job.validateTransfer = { _, source, target, _ in
+            let current = probe.inspect(.move, source, target, scan: control.asDiskCancellation(), revalidating: true)
+            guard current.canProceed, current.crossVolume == notice.crossVolume,
+                !current.metadataAtRisk || notice.needsConfirmation
+            else { throw FileOperationError.failed("Transfer conditions changed during Undo. Review both locations.") }
+            return current.crossVolume
+        }
+        try job.placeForUndo(at: target)
     }
 
     /// A partial rollback changes both stacks. Reuse the callers' ordering/generation guards,
@@ -160,7 +217,19 @@ extension FileOperationsController {
         defer { TrashService.shared.flush() }
         do {
             TrashService.shared.record([])
-            let inverse = try localUndo(r, TrashService.shared.trash)
+            // The mount table is a scheduling hint. A stale entry must fail with EXDEV
+            // instead of letting FileManager silently copy and delete on the main thread.
+            let execute: LocalUndo = localUndo ?? { record, trash in
+                try FileActions.checkedUndo(record, trash: trash) { source, target in
+                    if source.deletingLastPathComponent().path == target.deletingLastPathComponent().path {
+                        // FileManager handles case-only renames within one directory.
+                        try FileManager.default.moveItem(at: source, to: target)
+                    } else {
+                        try FilePublication.renameExclusively(source, to: target)
+                    }
+                }
+            }
+            let inverse = try execute(r, TrashService.shared.trash)
             if let inverse {
                 // Items Undo put in the Trash can go back where they were (Restore to Former Location).
                 Self.notifyChanged(Self.urls(of: inverse))

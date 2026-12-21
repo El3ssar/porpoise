@@ -30,6 +30,9 @@ import PorpoiseCore
         defaults: UserDefaults = Settings.store, credentials: any CloudCredentialStore = CredentialStores.cloud(providerID: "onedrive"),
         configuration: OneDriveConfiguration? = nil, directory: URL, http: CloudHTTPTransport = .init()
     ) {
+        #if DEBUG
+        CloudProviderDescriptor.observeBlockedAccess?("oneDriveStore")
+        #endif
         self.defaults = defaults; self.credentials = credentials; self.directory = directory; self.http = http
         records = CloudAccountRecords(defaults: defaults, key: "oneDriveAccounts", clientField: "clientID")
         if configuration == nil, Settings.isTesting, let raw = TestEnvironment.oneDriveFake.value(),

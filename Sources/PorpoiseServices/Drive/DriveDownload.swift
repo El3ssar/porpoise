@@ -53,7 +53,7 @@ extension DriveClient {
                 },
                 verify: {
                     let fresh = try await self.file(target.id, resourceKey: target.resourceKey)
-                    guard fresh.version == target.version, fresh.headRevisionId == target.headRevisionId,
+                    guard fresh.id == target.id, fresh.version == target.version, fresh.headRevisionId == target.headRevisionId,
                         fresh.md5Checksum == target.md5Checksum, fresh.size == target.size
                     else { throw DriveMutationError.sourceChanged }
                     return fresh

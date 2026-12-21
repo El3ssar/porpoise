@@ -149,7 +149,7 @@ import Testing
             available: { true }, status: { status }, register: { status = .requiresApproval }, unregister: { status = .notRegistered })
         let form = FormBuilder(); SettingsPages.desktopMode(form, controller: desktop, loginItem: login)
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-        let check = try #require(views(form.view).compactMap { $0 as? NSButton }.first { $0.title == "Start Desktop Mode at Login" })
+        let check = try #require(views(form.view).compactMap { $0 as? NSButton }.first { $0.title == "Start Porpoise at Login" })
         #expect(check.isEnabled && check.state == .off)
         check.performClick(nil)
         #expect(await eventually(3) { check.state == .on && status == .requiresApproval })

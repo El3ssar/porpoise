@@ -10,23 +10,59 @@ private let maxDragImages = 200
 extension ItemListView: NSDraggingSource {
     func startDrag(from i: Int, event: NSEvent) {
         let url = model.rows[i].item.url
+        dragAnchor = url
         if !model.selection.contains(url) { model.selection = [url] }
         let items = model.rows.enumerated().filter { model.selection.contains($0.element.item.url) }
         draggingVolumes = FileDragSource.volumes(in: items.map(\.element.item.url))
+        // Disks to eject: Porpoise's Eject symbol on the Dock's Trash, or on the dragged pictures without Accessibility.
+        let ejecting = draggingVolumes == .ejectable && Settings.shared.desktopEjectBadge
+        let onTrash = ejecting && TrashEjectBadge.canFollowTrash
+        // Desktop icons: the same pictures (no names; the Eject badge when it can't go on the Trash) serve the whole drag,
+        // also when they come back after the icons moved themselves over the desktop.
+        let desktop = iconsLayout != nil
+        if desktop {
+            DesktopDrag.pictures = [:]
+            DesktopDrag.picturesHidden = false
+            DesktopDrag.droppedOnGrid = false
+        }
         let drag = FileDragSource.items(items.map(\.element.item.url)) { n in
             guard n < maxDragImages else { return nil }
             let (idx, r) = items[n]
-            return (iconRect(idx < frames.count ? idx : i), Icons.shared.image(for: r.item, size: iconSize))
+            let icon = Icons.shared.image(for: r.item, size: iconSize)
+            let picture = ejecting && !onTrash ? TrashEjectBadge.badged(icon, size: iconSize) : icon
+            if desktop { DesktopDrag.pictures[r.item.url.standardizedFileURL.path] = picture }
+            return (iconRect(idx < frames.count ? idx : i), picture)
         }
-        FileDragSource.begin(drag, from: self, event: event)
+        if onTrash { TrashEjectBadge.shared.show() }
+        FileDragSource.begin(drag, from: self, event: event, keepsArrangement: iconsLayout != nil)
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         FileDragSource.mask(for: context, volumes: draggingVolumes)
     }
 
+    /// A desktop drag whose pictures a desktop hid, when the pointer left it without that desktop hearing (a fast flick
+    /// onto the Dock): the pictures come back here.
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        guard iconsLayout != nil, DesktopDrag.picturesHidden else { return }
+        if let grid = DesktopDrag.previewing, let window = grid.window, window.frame.contains(screenPoint) { return }
+        DesktopDrag.picturesHidden = false
+        session.enumerateDraggingItems(options: [], for: nil, classes: [NSURL.self], searchOptions: [:]) { item, _, _ in
+            guard let url = item.item as? URL, let picture = DesktopDrag.picture(for: url) else { return }
+            item.setDraggingFrame(item.draggingFrame, contents: picture)
+        }
+    }
+
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        TrashEjectBadge.shared.hide()
+        if iconsLayout != nil {
+            DesktopDrag.picturesHidden = false
+            NotificationCenter.default.post(name: DesktopDrag.ended, object: operation.rawValue)
+            DesktopDrag.pictures = [:]
+            DesktopDrag.droppedOnGrid = false
+        }
         FileDragSource.ended(session, operation: operation, window: window)
+        dragAnchor = nil
         // The press that started it is over (no mouse-up comes to the view after a drag).
         if mode == .columns { columnNavigator?.columnMouseUp(self) }
     }

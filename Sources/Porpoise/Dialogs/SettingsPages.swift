@@ -75,7 +75,7 @@ import PorpoiseServices
             CloseSplitChoice.allCases.firstIndex(of: s.closeSplitChoice) ?? 0
         ) { s.closeSplitChoice = CloseSplitChoice.allCases[$0] }
         f.check("Open new windows in split view mode", s.splitViewOnStartup) { s.splitViewOnStartup = $0 }
-        defaultFileBrowser(f)
+        defaultFileBrowser(f, integration: SystemIntegration.browser)
         f.section("Updates")
         let u = Updates.shared
         f.check("Check for updates automatically (once a day)", u.automaticallyChecks, enabled: { u.isAvailable }) { u.automaticallyChecks = $0 }
@@ -86,30 +86,9 @@ import PorpoiseServices
         f.button("Check Now") { u.checkForUpdates(nil) }
     }
 
-    private static func defaultFileBrowser(_ f: FormBuilder) {
+    static func defaultFileBrowser(_ f: FormBuilder, integration: BrowserIntegration) {
         f.section("Default file browser")
-        f.note(
-            "Open Porpoise instead of Finder when other apps show a file (“Show in Finder”, “Reveal in Finder”, a download’s magnifying glass). macOS keeps the desktop, and opening folders from the Dock, with Finder."
-        )
-        f.status(
-            "Status:",
-            {
-                guard SystemIntegration.isDefaultBrowser else { return (false, "Finder shows files for other apps") }
-                return (
-                    true,
-                    SystemIntegration.opensFolders
-                        ? "Porpoise shows files and opens folders for other apps"
-                        : SystemIntegration.opensDisks
-                            ? "Porpoise shows files and opens disks for other apps (macOS keeps folders with Finder)"
-                            : "Porpoise shows files for other apps (macOS keeps folders with Finder)"
-                )
-            }, button: { SystemIntegration.isDefaultBrowser ? "Restore Finder" : "Make Porpoise Default" }
-        ) { refresh in
-            SystemIntegration.setDefaultBrowser(!SystemIntegration.isDefaultBrowser) { err in
-                if let err { NSAlert(error: err).runSheet(for: SettingsWindowController.window) { _ in } }
-                refresh()
-            }
-        }
+        for role in BrowserIntegration.Role.allCases { f.wide(BrowserIntegration.Row(integration, role)) }
     }
 
     static func views(_ f: FormBuilder) {
@@ -318,14 +297,24 @@ import PorpoiseServices
         }
     }
 
+    static func desktopRecovery(_ f: FormBuilder, controller: DesktopModeController) {
+        // Keep the action bound to the displayed choice until the next refresh.
+        var offersRecovery = false
+        f.status("Desktop:", { controller.statusLine }, button: {
+            offersRecovery = controller.pendingRecovery
+            if offersRecovery { return controller.recoveryActionTitle }
+            return Settings.shared.desktopModeEnabled && !controller.isEnabled ? "Enable Again" : "Check Again"
+        }) { refresh in
+            if offersRecovery { controller.retryRecovery() } else { controller.retry() }
+            refresh()
+        }
+    }
+
     static func desktopMode(_ f: FormBuilder, controller: DesktopModeController, loginItem: DesktopLoginItem? = nil) {
         f.section("Experiments")
         f.observe(DesktopModeController.changed)
         f.check("Enable Desktop Mode", Settings.shared.desktopModeEnabled) { controller.setEnabled($0) }
-        f.status("Desktop:", { controller.statusLine }, button: { "Check Again" }) { refresh in
-            controller.retry()
-            refresh()
-        }
+        desktopRecovery(f, controller: controller)
         f.button("Open macOS Desktop Settings…") { controller.openDesktopSettings() }
         f.note(
             "Off uses the macOS desktop. On uses Porpoise's icons, background menu and selection, with Stage Manager on or off. Your disks show as Finder would show them (Finder › Settings › General), and dragging one to the Trash ejects it."
@@ -337,16 +326,28 @@ import PorpoiseServices
         let loginItem = loginItem ?? DesktopLoginItem.shared
         f.observe(DesktopLoginItem.changed)
         f.check(
-            "Start Desktop Mode at Login", loginItem.isRegistered,
-            enabled: { loginItem.isAvailable && !loginItem.isChanging && (s.desktopModeEnabled || loginItem.isRegistered) }
+            "Start Porpoise at Login", loginItem.isRegistered,
+            enabled: { loginItem.isAvailable && !loginItem.isChanging }
         ) { enabled in Task { await loginItem.setEnabled(enabled) } }
         if loginItem.isAvailable {
             f.status("Login startup:", { loginItem.statusLine }, button: { "Open Login Items" }) { _ in loginItem.showSystemSettings() }
         } else {
             f.note("Install Porpoise in Applications to enable login startup.")
         }
-        f.note("At login, only Desktop Mode starts. Opening Porpoise normally still opens its browser window.")
+        f.note("Drives and Desktop Mode share one login item. Only enabled features start at login. With both off, Porpoise quits. Opening Porpoise normally opens its browser window.")
         f.check("Show icon in menu bar", s.desktopShowMenuBarIcon, enabled: { s.desktopModeEnabled }) { s.desktopShowMenuBarIcon = $0 }
+        f.check("Show Eject on the Trash while dragging a disk", s.desktopEjectBadge) { s.desktopEjectBadge = $0 }
+        f.status(
+            "Eject on the Trash:",
+            {
+                TrashEjectBadge.canFollowTrash
+                    ? (true, "On. Porpoise follows the Dock's Trash while you drag a disk.")
+                    : (nil, "Needs Accessibility to find the Dock's Trash. Until then, the dragged disk shows the Eject symbol.")
+            }, button: { TrashEjectBadge.canFollowTrash ? "Allowed" : "Allow…" }
+        ) { refresh in
+            TrashEjectBadge.requestPermission()
+            refresh()
+        }
         f.popup(
             "Menu bar icon:", ["Color", "Monochrome"], s.desktopMonochromeMenuBarIcon ? 1 : 0,
             enabled: { s.desktopModeEnabled && s.desktopShowMenuBarIcon }

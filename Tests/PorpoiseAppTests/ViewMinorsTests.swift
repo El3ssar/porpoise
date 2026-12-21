@@ -393,6 +393,8 @@ import Testing
         ItemListView.downloadForTesting = { downloaded.append($0.url) }
         let action = try #require(element.accessibilityCustomActions()?.first)
         #expect(action.name == "Download" && action.handler?() == true && downloaded == [file])
+        model.searchResults = []
+        #expect(action.handler?() == false && downloaded == [file])
     }
 
     /// #16: a place is the same VoiceOver element across redraws, and VO-Shift-M shows its menu.

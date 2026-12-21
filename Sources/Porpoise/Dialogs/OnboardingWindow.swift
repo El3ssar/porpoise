@@ -58,7 +58,7 @@ final class OnboardingWindowController: SecondaryWindowController {
     private let statusText = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
 
-    static let size = NSSize(width: 600, height: 440)
+    static let size = NSSize(width: 600, height: 670)
     /// Every page's content starts here (from the top), so nothing jumps between steps.
     static let contentTop: CGFloat = 44
     /// The pager dots: 20 over the 32-pt buttons, which sit 24 over the bottom edge.
@@ -232,17 +232,26 @@ final class OnboardingWindowController: SecondaryWindowController {
         keySetHint.font = .systemFont(ofSize: Tokens.FontSize.callout)
         keySetHint.textColor = .secondaryLabelColor
         updateKeySetHint()
+        let browser = FormBuilder()
+        Self.defaultFileBrowser(browser, integration: SystemIntegration.browser)
+        browser.stack.removeFromSuperview()
+        browser.stack.edgeInsets = .init(top: 0, left: 0, bottom: 0, right: 0)
+        browser.stack.widthAnchor.constraint(equalToConstant: Self.column).isActive = true
         defaultBrowser.target = self
         defaultBrowser.action = #selector(defaultBrowserChanged(_:))
         defaultBrowser.state = Self.isDefaultBrowser() ? .on : .off
         let keys = NSStackView(views: [caption, keySet])
         keys.spacing = Tokens.Space.s
-        let stack = NSStackView(views: [keys, keySetHint, defaultBrowser])
+        let stack = NSStackView(views: [keys, keySetHint, browser.stack])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = Tokens.Space.s
         stack.setCustomSpacing(Tokens.Space.l, after: keySetHint)
         return stack
+    }
+
+    static func defaultFileBrowser(_ form: FormBuilder, integration: BrowserIntegration) {
+        SettingsPages.defaultFileBrowser(form, integration: integration)
     }
 
     private func updateKeySetHint() {

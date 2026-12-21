@@ -63,9 +63,10 @@ public final class ScriptedUI: FileOperationsUI {
     }
     public func cancelConflict(for job: JobControl) { didCancelConflict = true }
     public var reviewsAppCleanup: Bool { cleanupSelection != nil }
-    public func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping ([URL]?) -> Void) {
+    public func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping (ReviewedTrash?) -> Void) {
         reviewedCleanup = items
-        completion(cleanupSelection ?? nil)
+        guard let selected = cleanupSelection ?? nil else { completion(nil); return }
+        completion(try? ReviewedTrash(ReviewedTrash.Items(items + selected)))
     }
     public func jobStarted(_ activity: Activity) { if let job = activity.job { onJobStarted?(job) } }
     public func jobProgressed(_ activity: Activity, _ progress: JobProgress) {}

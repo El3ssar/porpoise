@@ -26,6 +26,8 @@ final class FTPProvider: RemoteProvider {
     private static let connectTimeout = 15
 
     /// Tests pass their own `curl` (which records what it gets) and a memory credential store.
+    var transfer: ((String, [String]) throws -> Data)?
+
     init(
         url: URL, curl: String = "/usr/bin/curl", credentialStore: any PasswordCredentialStore = CredentialStores.passwords(),
         reconnect: ReconnectPolicy = ReconnectPolicy()
@@ -104,6 +106,11 @@ final class FTPProvider: RemoteProvider {
         }
         if scheme == "ftps" { all += ["--ssl-reqd"] }
         if login != nil { all += ["--config", "-"] }
+        if let transfer {
+            let result = try transfer(stdoutFile == nil ? "list" : "download", all + args)
+            if let stdoutFile { try result.write(to: stdoutFile, options: .withoutOverwriting) }
+            return result
+        }
         let r: Shell.Result
         do {
             let policy = Shell.currentTransferControl?.managesRetries == true ? ReconnectPolicy.never : reconnect

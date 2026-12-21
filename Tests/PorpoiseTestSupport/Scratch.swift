@@ -8,7 +8,13 @@ public final class Scratch {
 
     public init(_ name: String = #function) throws {
         let safe = name.filter { $0.isLetter || $0.isNumber }
-        url = fm.temporaryDirectory.appendingPathComponent("porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
+        #if M10_ISOLATED
+        guard let root = ProcessInfo.processInfo.environment["PORPOISE_TEST_INDEX_DIRECTORY"] else { throw CocoaError(.fileNoSuchFile) }
+        let base = URL(fileURLWithPath: root, isDirectory: true)
+        #else
+        let base = fm.temporaryDirectory
+        #endif
+        url = base.appendingPathComponent("porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
             .resolvingSymlinksInPath()
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
     }

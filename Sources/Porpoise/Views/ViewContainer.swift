@@ -26,6 +26,24 @@ extension ViewContainerDelegate {
 
 /// Dolphin's DolphinViewContainer: one view with its history, filter bar, search bar and status bar.
 final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, SearchBarDelegate {
+    // A request for the top can be a no-op at either entry point. The document
+    // can defer scrolling during compact layout, and callers can scroll the clip directly.
+    private final class PaneList: ItemListView {
+        override func scroll(_ point: NSPoint) {
+            (delegate as? ViewContainer)?.requestedOrigin(point)
+            super.scroll(point)
+        }
+    }
+
+    private final class PaneClip: NSClipView {
+        weak var pane: ViewContainer?
+
+        override func scroll(to newOrigin: NSPoint) {
+            pane?.requestedOrigin(newOrigin)
+            super.scroll(to: newOrigin)
+        }
+    }
+
     weak var delegate: ViewContainerDelegate?
     let model: DirectoryModel
     let list: ItemListView
@@ -45,9 +63,13 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     var cloudTrashNotice: Set<URL> = []
     /// The account whose offline message shows (it goes, and the folder is read again, when the account is back).
     var offlineNotice: String?
+    var reconnectReload: ((URL) -> Void)?
+    var reconnectVisit: (location: URL, account: String)?
+    var shareOperations = FileOperationsController.shared
+    var mountEffects: NetworkMounts.Effects?
     /// The cloud service's search running for the search bar (in a cloud folder).
     private(set) var cloudSearch: CloudSearch?
-    var driveReloadPending = false
+    var driveReloadPending: Int?
     /// A saved listing shows while the service is asked again, for long enough to say so ("Updating…"): a quick
     /// answer changes nothing in the status bar.
     private var showsUpdating = false
@@ -118,8 +140,20 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     private(set) var navigations = 0
     /// Column view's columns at each history entry (by its index), for Back and Forward.
     var columnSnapshots: [Int: ColumnBrowserView.Snapshot] = [:]
-    /// Column view's →: the folder gone into selects its first item once it has listed.
-    var selectsFirstOnLoad = false
+    // Column view's → sets this after setURL returns. A synchronous empty
+    // listing is already finished and must not arm a future reload.
+    private var firstRowRequest: (navigation: Int, mode: ViewMode, intent: UInt64)?
+    var selectsFirstOnLoad: Bool {
+        get {
+            guard let request = firstRowRequest else { return false }
+            return request.navigation == navigations && request.mode == model.props.mode
+                && request.intent == model.selectionIntentRevision
+        }
+        set {
+            firstRowRequest = newValue && (model.isLoading || model.isRefreshing)
+                ? (navigations, model.props.mode, model.selectionIntentRevision) : nil
+        }
+    }
     /// Split view: a 2 pt accent line along the top of the active pane, so which side keys and menus act on is plain
     /// at a glance (the tab sets it; one pane alone has none).
     var showsActiveEdge = false { didSet { activeEdge.isHidden = !showsActiveEdge } }
@@ -130,7 +164,12 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     private(set) var searchGeneration = 0
     #if PORPOISE_TEST_HOOKS
     /// Select an isolated search backend in integration tests, before the real runner starts.
+    var receivedSearchForTesting: ((SearchRunner, [FileItem], Bool) -> Void)?
+    var willSortSearchForTesting: (([FileItem]) -> Void)?
+    var beforeSearchCommitForTesting: (([FileItem]) -> Void)?
+    var didSearchCommitForTesting: (([FileItem]) -> Void)?
     var configureSearchForTesting: ((SearchRunner) -> Void)?
+    var startCloudSearchForTesting: ((CloudSearch) -> Void)?
     #endif
     private var observers: [NSObjectProtocol] = []
     /// The list is laid out again only when its scroll view changes size (layout() also runs for status bar text).
@@ -202,14 +241,18 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
 
     /// `loadsWhenShown`: list the folder only once the pane is in a window (a workspace's tab on a server connects
     /// when it's opened, not all at once).
-    init(url: URL, loadsWhenShown: Bool = false) {
+    init(url: URL, loadsWhenShown: Bool = false, workspaceNotifications: NotificationCenter? = nil) {
+        self.workspaceNotifications = workspaceNotifications ?? NSWorkspace.shared.notificationCenter
         waitsToLoad = loadsWhenShown
         model = DirectoryModel(location: url)
-        list = ItemListView(model: model)
+        list = PaneList(model: model)
         history = NavigationHistory(start: url)
         super.init(frame: .zero)
         clipsToBounds = true
         list.delegate = self
+        let clip = PaneClip(frame: scroll.contentView.frame)
+        clip.pane = self
+        scroll.contentView = clip
         scroll.documentView = list
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -221,6 +264,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         scroll.horizontalScrollElasticity = .automatic
         NotificationCenter.default.addObserver(
             self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(liveScroll), name: NSScrollView.didLiveScrollNotification, object: scroll)
         header.list = list
         filterBar.delegate = self
         filterBar.isHidden = !Settings.shared.showFilterBarOnStartup
@@ -293,13 +338,19 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         }
         model.onPropsChanged = { [weak self] in
             guard let self else { return }
+            // Switching back before delivery must not revive the request.
+            if let request = self.firstRowRequest, request.mode != self.model.props.mode {
+                self.firstRowRequest = nil
+            }
             self.layoutSubtreeIfNeeded()
             self.layout()  // now: the Details header comes or goes, which resizes the scroll view
             self.list.relayout()
             self.columnBrowser?.shareLook()
             // Keep the current item in view across mode changes (Dolphin does); a zoom keeps its own position.
-            if !self.list.committingZoom {
-                if let c = self.model.currentURL ?? self.model.selection.first, let i = self.model.index(of: c) {
+            // A listing can also apply its own style while a visit is pending.
+            // setMode handles an explicit change before updating the properties.
+            if !self.list.committingZoom, !self.restoringVisitScroll {
+                if let c = self.model.currentURL ?? self.model.selection.first ?? self.modeAnchor, let i = self.model.index(of: c) {
                     self.list.scrollToItem(i)
                 } else {
                     self.list.scroll(.zero)
@@ -309,6 +360,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         }
         model.onLoaded = { [weak self] in
             guard let self else { return }
+            let navigation = self.navigations
             self.list.transitions.itemsDelivered(loading: false)
             self.noteRefreshing()
             self.updateStatus()
@@ -316,6 +368,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 self.onNextLoad = nil
                 once()
             }
+            // A synchronous callback may have started a different visit.
+            guard navigation == self.navigations else { return }
             // The folder shown was moved or deleted: go to the nearest one left, as Dolphin does.
             if self.model.locationVanished && !self.preservesMissingLocation {
                 let gone = self.model.location
@@ -327,7 +381,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 self.showCloudState()
             } else if let e = self.model.loadError {
                 // With nothing listed, the list itself says what happened (`listState`); this is a failure after some.
-                if !self.model.rows.isEmpty { self.messageBar.show(e, error: true) }
+                if !self.model.rows.isEmpty || e.localizedCaseInsensitiveContains("offline") { self.messageBar.show(e, error: true) }
+            } else if self.messageBar.text.hasPrefix("This share is offline.") {
+                self.messageBar.dismiss()
             } else if self.model.location.scheme == "network" {
                 // Local Network is asked for here, at the first visit, rather than at first launch.
                 SystemIntegration.FirstNeed.localNetwork { [weak self] in
@@ -336,20 +392,18 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                     ) { SystemIntegration.openPrivacyPane("Privacy_LocalNetwork") }
                 }
             }
-            if let pos = self.pendingPosition {
-                self.pendingPosition = nil
-                self.list.scroll(pos.origin)
-                if self.pendingSelect == nil, let c = pos.current, self.model.index(of: c) != nil { self.model.currentURL = c }
-            }
-            if let u = self.pendingSelect {
-                if let i = self.model.index(of: self.listedURL(matching: u)) {
-                    self.list.select(self.model.rows[i].item.url)
-                    self.pendingSelect = nil
-                } else if !self.model.isRefreshing {
-                    // A cached listing may predate a newly created/revealed item. Keep the
-                    // request until the fresh answer arrives, but never into a later reload.
-                    self.pendingSelect = nil
-                }
+            // A folder load can finish after the list has switched to search
+            // results. Even a matching URL then belongs to a different list.
+            guard !self.model.isSearching else { return }
+            // Match synchronous Back: reveal the child first, then apply the
+            // saved column range. Validate intent before our own child selection
+            // advances it. An unrelated pending selection takes precedence.
+            let columns = self.pendingSelect == self.pendingVisitChild ? self.currentColumnSelection : nil
+            self.pendingColumnSelection = nil
+            self.restoreVisit()
+            guard navigation == self.navigations, !self.model.isSearching else { return }
+            if let columns, columns.mode == self.model.props.mode {
+                columns.browser?.restoreSelection(columns.snapshot)
             }
             if let selection = self.pendingAutomationSelection, selection.folder == self.url {
                 self.model.selection = selection.paths
@@ -361,9 +415,12 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                     self.list.beginRename(self.model.rows[i].item.url)
                 }
             }
-            if self.selectsFirstOnLoad {
-                self.selectsFirstOnLoad = false
-                if self.model.selection.isEmpty, let first = self.model.rows.first { self.list.select(first.item.url) }
+            guard navigation == self.navigations else { return }
+            if self.selectsFirstOnLoad, self.model.selection.isEmpty, let first = self.model.rows.first {
+                self.firstRowRequest = nil
+                self.list.select(first.item.url)
+            } else if !self.model.isRefreshing {
+                self.firstRowRequest = nil
             }
         }
         let center = NotificationCenter.default
@@ -437,6 +494,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     /// Not listed yet: the pane lists its folder when it's first shown.
     private(set) var waitsToLoad: Bool
 
+    private var mountObservers: [NSObjectProtocol] = []
+    private let workspaceNotifications: NotificationCenter
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if waitsToLoad, window != nil {
@@ -451,6 +511,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         searchQuery?.stop()
         cloudSearch?.stop()
         observers.forEach(NotificationCenter.default.removeObserver)
+        mountObservers.forEach(workspaceNotifications.removeObserver)
     }
 
     override var isFlipped: Bool { true }
@@ -581,14 +642,17 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             y += ItemListView.headerHeight
         }
         let viewFrame = CGRect(x: 0, y: y, width: bounds.width, height: max(0, bottom - y))
-        layoutColumns(in: viewFrame)
-        if columnBrowser == nil {
-            scroll.frame = viewFrame
-            listState.frame = viewFrame
-        }
-        if scroll.frame.size != laidOutScrollSize {
-            laidOutScrollSize = scroll.frame.size
-            list.transitions.resized()
+        withoutScrollInput {
+            // Column layout also resizes the focused pane's scroll view.
+            layoutColumns(in: viewFrame)
+            if columnBrowser == nil {
+                scroll.frame = viewFrame
+                listState.frame = viewFrame
+            }
+            if scroll.frame.size != laidOutScrollSize {
+                laidOutScrollSize = scroll.frame.size
+                list.transitions.resized()
+            }
         }
         header.needsDisplay = true
         layoutStatusBar(bottom: bottom, mode: statusMode)
@@ -605,8 +669,50 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         }
     }
 
+    private var acceptsScrollInput: Bool {
+        !ignoringScrollInput && !list.isComputingLayout && !list.committingZoom && !model.rows.isEmpty
+    }
+
+    private func requestedOrigin(_ origin: CGPoint) {
+        // A short Compact batch can clamp even a nonzero request to the left edge.
+        // For vertical lists, scrolled() observes movement except a no-op at the top.
+        guard list.mode == .compact || origin.y == 0 else { return }
+        scrollRequested(at: origin)
+    }
+
+    @objc private func liveScroll() {
+        // A gesture at the edge needn't change bounds. Use the actual clip
+        // origin even then, never the origin saved before measurement began.
+        scrollRequested(at: scroll.contentView.bounds.origin)
+    }
+
+    private func scrollRequested(at origin: CGPoint) {
+        guard acceptsScrollInput else { return }
+        firstRowRequest = nil
+        if list.isPreparingCompact {
+            list.compactPendingScroll = origin
+            list.compactPendingAnchor = nil
+            list.compactPendingScrollItem = nil
+        }
+        searchAnchor = nil
+        pendingVisit?.scroll = .superseded
+    }
+
+    private var lastScrollOrigin = CGPoint.zero
+
     @objc private func scrolled() {
-        header.scrollX = scroll.contentView.bounds.minX
+        let bounds = scroll.contentView.bounds
+        // Direct clip scrolling (including scrollToVisible) needn't be a live gesture.
+        if bounds.minY != lastScrollOrigin.y, list.frame.height > bounds.height { scrollRequested(at: bounds.origin) }
+        if bounds.minX != lastScrollOrigin.x, list.frame.width > bounds.width, acceptsScrollInput {
+            if list.mode == .compact {
+                scrollRequested(at: bounds.origin)
+            } else {
+                pendingVisit?.scroll = .superseded
+            }
+        }
+        lastScrollOrigin = bounds.origin
+        header.scrollX = bounds.minX
         AppDelegate.shared.sessionChanged()
     }
 
@@ -616,17 +722,33 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     /// recent:) load synchronously, and the position would otherwise wait for (and jump at) their next reload.
     func setURL(_ newURL: URL, addToHistory: Bool = true, selecting: URL? = nil, restoring position: ViewPosition? = nil) {
         navigations += 1
+        firstRowRequest = nil
         // smb://, afp://, nfs://, webdav:// → let macOS mount the share, then browse the mount point.
         if NetworkMounts.needsMount(newURL) {
             statusBar.showMessage("Connecting to \(newURL.host ?? newURL.absoluteString)…")
             let asked = navigations
-            NetworkMounts.mount(newURL) { [weak self] result in
-                self?.mounted(result, asked: asked) { $0.setURL($1, addToHistory: addToHistory, selecting: selecting, restoring: position) }
+            NetworkMounts.mount(newURL, effects: mountEffects) { [weak self] result in
+                guard let self else { return }
+                let destination: Result<URL, Error> = result.flatMap { local, root in
+                    guard self.shareOperations.rememberShare(NetworkMounts.mountURL(newURL), at: local, volumeRoot: root) else {
+                        return .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
+                                                userInfo: [NSLocalizedDescriptionKey: "This network share is offline. Reconnect and try again."]))
+                    }
+                    return .success(local)
+                }
+                self.mounted(destination, asked: asked) { $0.setURL($1, addToHistory: addToHistory, selecting: selecting, restoring: position) }
             }
             return
         }
         // A password typed into the address goes to the Keychain, never into the tab, its history or the session.
-        let u = newURL.isFileURL ? newURL.standardizedFileURL : RemoteFS.storingPassword(newURL)
+        let u: URL
+        if newURL.isFileURL {
+            // Foundation can change /private/var into /var after a mount appears.
+            // Keep the registered spelling, including when that share is no longer reachable.
+            u = FileOperationsController.shareReadGeneration(newURL) == 0 ? newURL.standardizedFileURL : newURL
+        } else {
+            u = RemoteFS.storingPassword(newURL)
+        }
         if u != url { airDropVisit = UUID(); airDropValidation?.cancel(); airDropSendCheck?.cancel() }
         if u == PlacesModel.airDropURL, !showsAirDrop {
             previousAirDropSelection = model.selectedItems.map(\.url)
@@ -636,21 +758,23 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         if !searchBar.isHidden { closeSearch() }
         messageBar.isHidden = true
         offlineNotice = nil
+        reconnectVisit = nil
         if addToHistory {
-            keepColumns()
+            keepVisit()
             let from = history.index, was = history.current
             history.visit(u)
-            if u != was { columnsVisited(from: from) }
+            if u != was { trimVisits(from: from) }
         }
         // Remember where the view was in the folder we leave, for Back/Forward.
         if u != url {
             pendingRename = nil
+            list.typeAhead = ""
+            // The same file can appear in both locations.
+            list.compactPendingScrollItem = nil
             visits += 1
-            viewPositions[url] = pendingPosition ?? (list.scrollOriginForRestoration, model.currentURL)
-            if viewPositions.count > 200 { viewPositions.removeAll() }
-            pendingPosition = nil
+            pendingVisit = nil
+            pendingColumnSelection = nil
         }
-        if let position { pendingPosition = position }
         pendingSelect = selecting
         // The app library has its own search, which starts empty; elsewhere the filter bar's text applies.
         model.filter = AppLibrary.isActive(for: u) ? NameFilter() : filterBar.filter
@@ -658,8 +782,14 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         list.scroll(.zero)  // first: a location that loads synchronously restores its position inside setLocation
         list.transitions.navigate()
         let lender = columnsWillNavigate(to: u, leftAt: leftAt)
+        // Up has no saved position, but the child may be absent from a cached parent.
+        // Track input before even a synchronous cache delivery can schedule a retry.
+        if position != nil || selecting != nil {
+            pendingVisit = PendingVisit(position: position, selecting: selecting)
+        }
         model.setLocation(u, takingListingOf: lender?.model)
-        columnsDidNavigate(lender: lender, selecting: selecting)
+        trackVisitInput()
+        columnsDidNavigate(lender: lender)
         if AppLibrary.isActive(for: u) { apps?.prepareForDisplay() }
         RecentLocations.shared.visit(u)
         validatePreviousAirDropSelection()
@@ -670,33 +800,206 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     func goBack(_ steps: Int = 1) {
         let from = url
         guard history.canGoBack else { return }
-        keepColumns()
+        keepVisit()
         guard let u = history.goBack(steps) else { return }
         historyTraversal = -steps
         defer { historyTraversal = 0 }
         restoreColumns {
-            setURL(u, addToHistory: false, selecting: from.deletingLastPathComponent() == u ? from : nil, restoring: viewPositions[u])
+            setURL(u, addToHistory: false, selecting: from.deletingLastPathComponent() == u ? from : nil, restoring: viewPositions[history.index])
         }
     }
 
     func goForward(_ steps: Int = 1) {
         guard history.canGoForward else { return }
-        keepColumns()
+        keepVisit()
         guard let u = history.goForward(steps) else { return }
         historyTraversal = steps
         defer { historyTraversal = 0 }
-        restoreColumns { setURL(u, addToHistory: false, restoring: viewPositions[u]) }
+        restoreColumns { setURL(u, addToHistory: false, restoring: viewPositions[history.index]) }
     }
 
-    /// Scroll position and current item per visited folder (Dolphin restores both on Back/Forward).
-    typealias ViewPosition = (origin: CGPoint, current: URL?)
-    private var viewPositions: [URL: ViewPosition] = [:]
-    /// Restored once the folder Back/Forward went to has loaded.
-    private var pendingPosition: ViewPosition?
+    struct ViewPosition {
+        var origin: CGPoint
+        var current: URL?
+        var anchor: URL?
+        var selection: Set<URL>?
+    }
+
+    // One position per history entry. The same folder can occur several times.
+    private var viewPositions: [Int: ViewPosition] = [:]
+
+    private func livePosition(origin: CGPoint) -> ViewPosition {
+        ViewPosition(origin: origin, current: model.currentURL, anchor: model.anchorURL,
+                     selection: columnBrowser == nil ? model.selection : nil)
+    }
+
+    // Missing column rows can outlast the focused pane's scroll restoration.
+    struct PendingColumnSelection {
+        weak var browser: ColumnBrowserView?
+        let snapshot: ColumnBrowserView.Snapshot
+        let mode: ViewMode
+        let intent: UInt64
+    }
+    var pendingColumnSelection: PendingColumnSelection?
+
+    private var currentColumnSelection: PendingColumnSelection? {
+        guard let pending = pendingColumnSelection, pending.browser != nil,
+            pending.mode == model.props.mode, pending.intent == model.selectionIntentRevision,
+            ColumnBrowserView.key(pending.snapshot.focused) == ColumnBrowserView.key(url)
+        else { return nil }
+        return pending
+    }
+
+    private func keepVisit() {
+        let index = history.index
+        var columns = columnBrowser?.snapshot()
+        if let saved = currentColumnSelection?.snapshot, saved.focused == columns?.focused {
+            // The focused column can still be waiting for its rows at the next Back/Forward.
+            columns?.selection = saved.selection
+            columns?.current = saved.current
+            columns?.anchor = saved.anchor
+        }
+        columnSnapshots[index] = columns
+        guard url == history.current else {
+            viewPositions[index] = nil
+            return
+        }
+        viewPositions[index] = pendingPosition ?? livePosition(origin: list.scrollOriginForRestoration)
+    }
+
+    private struct PendingVisit {
+        let position: ViewPosition?
+        let selecting: URL?
+        // Back/Forward mouse buttons and Backspace increment list.userActions
+        // before keepVisit(). Only selection intent should retire the saved rows.
+        var selectionIntent: UInt64?
+        enum Scroll { case pending, restored, superseded }
+        var scroll = Scroll.pending
+    }
+    private var pendingVisit: PendingVisit?
+
+    // setLocation clears the old selection. Snapshot after that reset, before
+    // publishing even a synchronous first page. Only our own restoration moves this baseline.
+    private func trackVisitInput() {
+        guard let visit = pendingVisit, visit.selectionIntent == nil else { return }
+        pendingVisit?.selectionIntent = model.selectionIntentRevision
+    }
+
+    private var currentVisit: PendingVisit? {
+        guard let visit = pendingVisit else { return nil }
+        if let intent = visit.selectionIntent, intent != model.selectionIntentRevision { return nil }
+        return visit
+    }
+
+    private var pendingPosition: ViewPosition? {
+        guard let visit = currentVisit, var position = visit.position else { return nil }
+        if visit.scroll != .pending { position.origin = list.scrollOriginForRestoration }
+        return position
+    }
+
+    private var restoringVisitScroll: Bool {
+        // A listing's own style change must not cancel a delayed child reveal.
+        currentVisit?.scroll == .pending
+    }
+
+    var pendingVisitChild: URL? {
+        guard let child = currentVisit?.selecting, pendingSelect == child else { return nil }
+        return child
+    }
+
+    func restoreBorrowedChild() {
+        // A synchronous load may already have consumed the request. Otherwise
+        // show the child now, without displacing a scroll made since Back.
+        guard let visit = currentVisit, let child = pendingVisitChild,
+            let i = model.index(of: child) else { return }
+        pendingSelect = nil
+        restoreColumnSelection {
+            list.select(model.rows[i].item.url, scroll: visit.scroll != .superseded)
+        }
+    }
+
+    func restoreColumnSelection(_ restore: () -> Void) {
+        // Selecting a borrowed child and applying the column snapshot are both
+        // part of this visit. Their selection writes must not retire the
+        // origin waiting for the full listing.
+        let navigation = navigations
+        let pending = currentVisit != nil
+        restoringSelection(restore)
+        if pending, navigation == navigations {
+            pendingVisit?.selectionIntent = model.selectionIntentRevision
+        }
+    }
+
+    private func restoreVisit() {
+        // Detach the request while scrolling so our own scroll cannot cancel a retry.
+        let navigation = navigations
+        var visit = currentVisit
+        if visit == nil, let target = pendingVisit?.selecting, pendingSelect == target {
+            pendingSelect = nil
+        }
+        pendingVisit = nil
+        if let saved = visit?.position, visit?.scroll == .pending {
+            list.scroll(saved.origin)
+            // A short cache can clamp the clip. Only retire the origin once
+            // reached. A child missing from the cache may still need revealing.
+            if list.visibleRect.origin == saved.origin { visit?.scroll = .restored }
+        }
+
+        if let target = pendingSelect {
+            if let i = model.index(of: listedURL(matching: target)) {
+                let reveal = visit?.selecting != target || visit?.scroll != .superseded
+                pendingSelect = nil
+                list.select(model.rows[i].item.url, scroll: reveal)
+                // Keep the child alongside the clamped origin. Another departure
+                // before refresh saves this position as the whole history entry.
+                guard visit?.scroll == .pending, let origin = visit?.position?.origin else { return }
+                visit = PendingVisit(position: livePosition(origin: origin), selecting: nil)
+            } else if !model.isRefreshing {
+                // Up and Back may still find the child until the refresh ends.
+                pendingSelect = nil
+            }
+        } else if let saved = visit?.position, columnBrowser == nil, let selection = saved.selection {
+            func listed(_ url: URL) -> URL? {
+                model.index(of: url).map { model.rows[$0].item.url }
+            }
+            restoringSelection {
+                model.currentURL = saved.current.flatMap(listed)
+                model.anchorURL = saved.anchor.flatMap(listed)
+                model.selection = Set(selection.compactMap(listed))
+            }
+        }
+
+        guard navigation == navigations, model.isRefreshing, var retry = visit else { return }
+        if pendingSelect == nil {
+            guard let saved = retry.position else { return }
+            let missingSelection = columnBrowser == nil && saved.selection != nil &&
+                (saved.selection != model.selection || saved.current != model.currentURL || saved.anchor != model.anchorURL)
+            guard retry.scroll == .pending || missingSelection else { return }
+        }
+        retry.selectionIntent = model.selectionIntentRevision
+        pendingVisit = retry
+    }
+
+    private func trimVisits(from: Int) {
+        // A branch removes forward history. At capacity the oldest visit also drops.
+        let dropped = from + 1 - history.index
+        func retained<T>(_ values: [Int: T]) -> [Int: T] {
+            Dictionary(
+                uniqueKeysWithValues: values.compactMap { i, value in
+                    i <= from && i >= dropped ? (i - dropped, value) : nil
+                })
+        }
+        viewPositions = retained(viewPositions)
+        columnSnapshots = retained(columnSnapshots)
+    }
 
     /// Scrolls to `origin` once the folder has loaded (at once if it has); a workspace's saved position.
     func restoreScroll(to origin: CGPoint) {
-        if model.isLoading || waitsToLoad { pendingPosition = (origin, nil) } else { list.scroll(origin) }
+        if model.isLoading || waitsToLoad {
+            pendingVisit = PendingVisit(position: ViewPosition(origin: origin), selecting: nil, selectionIntent: model.selectionIntentRevision)
+        } else {
+            list.scroll(origin)
+        }
     }
 
     /// Where the list is scrolled, or will be once its folder has loaded.
@@ -717,9 +1020,10 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     /// Shows, over the list, what an empty list means; nothing while it lists items or the app library shows.
     func refreshListState() {
         guard !showsAirDrop, !showsApps, model.rows.isEmpty else { return listState.show(nil) }
+        if model.isSearching && (statusBar.progress != nil || model.searchMatches == nil) { return listState.show(nil) }
         let location = model.location
         if let e = model.loadError, !model.isSearching, !(model.isLoading && model.items.isEmpty) {
-            let missing = location.isFileURL && !FileManager.default.fileExists(atPath: location.path)
+            let missing = location.isFileURL && FileOperationsController.allowsShareRead(location) && !FileManager.default.fileExists(atPath: location.path)
             listState.show(
                 LoadErrorPresentation.error(
                     e, location: location, missing: missing, blockedByPrivacy: model.blockedByPrivacy, cloud: PlacesModel.isCloud(location)))
@@ -787,7 +1091,18 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         return max(100, paneWidth - beside)
     }
 
+    private var ignoringScrollInput = false
+
+    // Viewport resizing and automatic reveals can both move the clip outside document layout.
+    func withoutScrollInput(_ action: () -> Void) {
+        let previous = ignoringScrollInput
+        ignoringScrollInput = true
+        defer { ignoringScrollInput = previous }
+        action()
+    }
+
     private func modelChanged() {
+        trackVisitInput()
         // Folder counts can arrive without replacing rows; a Size label may have become wider.
         if !list.committingZoom, model.props.roles(for: .compact).contains(.size) { list.invalidateCompactMetadata() }
         if showsApps { apps?.reload() }
@@ -905,7 +1220,25 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     /// The zoom level shown in menus (the app library's own size when it shows).
     var zoomLevel: Int { showsApps ? ZoomLevels.nearestLevel(for: zoomView.iconSize) : model.props.zoomLevel(for: model.props.mode) }
 
+    private var modeAnchor: URL?
+
     func setMode(_ m: ViewMode) {
+        // A pending offset belongs to the old layout.
+        if m != model.props.mode {
+            list.onCompactLayoutReady = nil
+            searchAnchor = nil
+            pendingVisit?.scroll = .superseded
+            pendingColumnSelection = nil
+        }
+        // Read the old geometry before changing props. The first visible file keeps our place
+        // without becoming selected or taking keyboard focus.
+        if m != model.props.mode, m != .columns, columnBrowser == nil, !showsApps,
+            model.currentURL == nil, model.selection.isEmpty,
+            let first = list.candidateIndexes(in: list.visibleRect).first, model.rows.indices.contains(first)
+        {
+            modeAnchor = model.rows[first].item.url
+        }
+        defer { modeAnchor = nil }
         if AppLibrary.isActive(for: url), model.appLibraryPresentationEnabled {
             resetPresentationFilter()
             model.appLibraryPresentationEnabled = false
@@ -970,7 +1303,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     func animatingRemoteChange(_ change: () -> Void) {
         guard !showsApps else { return change() }
         let list = self.list
-        let top = list.visibleRect.minY > 1 ? list.candidateIndexes(in: list.visibleRect).min() : nil
+        // A cached row at a clamped offset is temporary. Let the fresh listing
+        // restore the visit instead of pinning that row and cancelling the retry.
+        let top = !restoringVisitScroll && list.visibleRect.minY > 1 ? list.candidateIndexes(in: list.visibleRect).min() : nil
         let anchor = top.map { (key: list.key(ofRow: $0), offset: list.frames[$0].minY - list.visibleRect.minY) }
         list.transitions.change(.remote, duration: Motion.remote) {
             change()
@@ -1024,65 +1359,345 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         searchBar.focus()
     }
 
-    func closeSearch() {
+    private var searchBatchRevision = 0
+    private typealias SearchAnchor = (key: String, horizontal: Bool, offset: CGFloat)
+    private var searchAnchor: SearchAnchor?
+
+    // A mount can replace the runner before all previously selected hits return.
+    private var pendingSearchSelection = PendingSearchSelection()
+    private var searchSelectionIntent: UInt64?
+
+    private func discardSupersededRestoration() {
+        guard let searchSelectionIntent, searchSelectionIntent != model.selectionIntentRevision else { return }
+        clearSearchRestoration()
+    }
+
+    private func clearSearchRestoration() {
+        pendingSearchSelection = PendingSearchSelection()
+        searchAnchor = nil
+        searchSelectionIntent = nil
+        list.onCompactLayoutReady = nil
+    }
+
+    /// Only confirmed hits belong in the live selection.
+    private struct PendingSearchSelection {
+        var urls = Set<URL>()
+        var current: URL?
+        var anchor: URL?
+
+        @MainActor mutating func remember(_ model: DirectoryModel) {
+            urls.formUnion(model.selection)
+            current = model.currentURL ?? current
+            anchor = model.anchorURL ?? anchor
+        }
+
+        @MainActor mutating func restore(in model: DirectoryModel, done: Bool) {
+            guard !urls.isEmpty || current != nil || anchor != nil else { return }
+            let visible = Set(model.rows.map(\.item.url))
+            if let current, visible.contains(current) {
+                model.currentURL = current
+                self.current = nil
+            }
+            if let anchor, visible.contains(anchor) {
+                model.anchorURL = anchor
+                self.anchor = nil
+            }
+            // Selection observers read focus and the range anchor synchronously.
+            let restored = urls.intersection(visible)
+            urls.subtract(restored)
+            model.selection.formUnion(restored)
+            if done { self = PendingSearchSelection() }
+        }
+    }
+
+    private func restoringSelection(_ restore: () -> Void) {
+        let current = model.currentURL
+        let revision = model.selectionRevision
+        restore()
+        // A Cmd-click can leave an unselected item current. If it returns on its
+        // own, no selection observer has announced its focus.
+        if model.currentURL != current && model.selectionRevision == revision {
+            list.accessibilityFocusChanged()
+        }
+    }
+
+    // Keep the anchor in the pane so input can supersede it while rows are prepared.
+    private func rememberSearchPosition() {
+        guard searchAnchor == nil, model.isSearching else { return }
+        let horizontal = list.mode == .compact
+        let visible = list.visibleRect
+        let start = horizontal ? visible.minX : visible.minY
+        guard start > 1, let i = list.candidateIndexes(in: visible).first else { return }
+        let frame = list.frames[i]
+        searchAnchor = (list.key(ofRow: i), horizontal, (horizontal ? frame.minX : frame.minY) - start)
+    }
+
+    private func restoreSearchPosition(done: Bool) {
+        list.onCompactLayoutReady = nil
+        guard let anchor = searchAnchor else { return }
+        // The last batch can still have no frames while column widths are measured.
+        // Recheck input after measurement, just as we do after row preparation.
+        if list.isPreparingCompact {
+            list.onCompactLayoutReady = { [weak self] in
+                guard let self else { return }
+                self.discardSupersededRestoration()
+                self.restoreSearchPosition(done: done)
+            }
+            return
+        }
+        searchAnchor = nil
+        guard anchor.horizontal == (list.mode == .compact) else { return }
+        if let i = list.row(forKey: anchor.key) {
+            if anchor.horizontal {
+                let x = max(0, list.frames[i].minX - anchor.offset)
+                list.scroll(CGPoint(x: x, y: list.visibleRect.minY))
+                // Earlier hits can move the file down within its column. Recapturing
+                // the first visible cell would then follow a different file.
+            } else {
+                let y = max(0, list.frames[i].minY - anchor.offset)
+                list.scroll(CGPoint(x: list.visibleRect.minX, y: y))
+                if list.visibleRect.minY > 1, abs(list.visibleRect.minY - y) <= 0.5 { return }
+            }
+        }
+        // The item may be missing or the document may still clamp the origin.
+        if !done { searchAnchor = anchor }
+    }
+
+    private var mountRestartGeneration: Int?
+
+    // A folder walk can outlive a mount even with indexing disabled. Retire its generation
+    // on the notification itself, before the next index snapshot becomes available.
+    private func observeSearchMounts(scope: URL) {
+        let generation = searchGeneration
+        for event in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            mountObservers.append(workspaceNotifications.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
+                guard let self, self.searchGeneration == generation,
+                    let paths = note.userInfo?.values.compactMap({ ($0 as? URL)?.path }),
+                    paths.contains(where: { FilePath.contains(path: scope.path, in: $0) || FilePath.contains(path: $0, in: scope.path) })
+                else { return }
+                // fire() submits synchronously. Let submission compare the live query
+                // and save its selection before retiring even an in-progress walk.
+                self.mountRestartGeneration = generation
+                defer { self.mountRestartGeneration = nil }
+                self.searchBar.fire()
+                // Marked text suppresses submission, but the old walk is still invalid.
+                if self.searchGeneration == generation { self.searchBarEditing(self.searchBar) }
+            })
+        }
+    }
+
+    private func cancelSearch() {
+        // Retire even an unresolved anchor before stopping the runner. Keyboard
+        // input can change focus without changing the clip on a partial batch.
+        // discardSearchRows may take a fresh snapshot of the visible rows only.
+        clearSearchRestoration()
+        // A replacement query can contain the same URL as the retired one.
+        if model.isSearching {
+            list.compactPendingScroll = nil
+            list.compactLayoutOrigin = nil
+            list.compactPendingScrollItem = nil
+            list.compactPendingAnchor = nil
+        }
+        mountObservers.forEach(workspaceNotifications.removeObserver)
+        mountObservers = []
         searchQuery?.stop()
+        searchBar.field.setAccessibilityHelp(nil)
+        statusBar.toolTip = nil
         searchQuery = nil
         cloudSearch?.stop()
         cloudSearch = nil
+        searchError = nil
+        statusBar.temporaryText = nil
+    }
+
+    func searchBarEditing(_ bar: SearchBar) {
+        retireSearch(keepingRows: bar.cloudService != nil)
+    }
+
+    func retireSearch(keepingRows: Bool = false) {
+        cancelSearch()
+        if keepingRows {
+            model.cancelPendingSearchRows()
+        } else {
+            discardSearchRows()
+        }
         statusBar.progress = nil
-        searchBar.isHidden = true
-        searchBar.clear()
-        // The filter bar that's always shown comes back.
-        if Settings.shared.showFilterBarOnStartup { filterBar.isHidden = false }
+    }
+
+    private func discardSearchRows() {
+        discardSupersededRestoration()
+        list.onCompactLayoutReady = nil
+        searchBatchRevision += 1
+        list.stopTransitions()
+        if model.isSearching, let matches = model.searchMatches {
+            rememberSearchPosition()
+            if matches.contents {
+                // Additive actions on a partial batch must start without unverified hits.
+                model.currentURL = nil
+                model.anchorURL = nil
+                model.selection = []
+            }
+            model.searchMatches = nil
+            model.searchResults = []
+            listState.show(nil)
+        }
+        searchSelectionIntent = model.selectionIntentRevision
+    }
+
+    private func restoreFolder() {
+        searchAnchor = nil
+        statusBar.progress = nil
+        guard model.isSearching else {
+            // Cancel a first batch still being sorted before any results were visible.
+            model.searchResults = nil
+            return
+        }
         animatingItems(searchStyle: true) {
             model.searchMatches = nil
             model.searchResults = nil
             model.endSearchView()
         }
+    }
+
+    func closeSearch() {
+        cancelSearch()
+        searchBar.isHidden = true
+        searchBar.clear()
+        // The filter bar that's always shown comes back.
+        if Settings.shared.showFilterBarOnStartup { filterBar.isHidden = false }
+        restoreFolder()
         needsLayout = true
         delegate?.containerSearchVisibilityChanged(self)
     }
 
     func searchBar(_ bar: SearchBar, search text: String, everywhere: Bool, contents: Bool) {
-        searchQuery?.stop()
-        cloudSearch?.stop()
-        cloudSearch = nil
-        if bar.cloudService != nil, !text.isEmpty { return searchCloud(text, everywhere: everywhere, contents: contents) }
         guard !text.isEmpty else {
-            statusBar.progress = nil
-            animatingItems(searchStyle: true) {
-                model.searchMatches = nil
-                model.searchResults = nil
-                model.endSearchView()
-            }
-            return
+            cancelSearch()
+            return restoreFolder()
         }
         let scope = everywhere ? FileManager.default.homeDirectoryForCurrentUser : url
+        // Return still moves focus to the list, even when typing already launched this query.
+        if mountRestartGeneration != searchGeneration, bar.cloudService == nil,
+            searchQuery?.handles(text: text, scope: scope, contents: contents, everywhere: everywhere,
+                                 pattern: contents ? bar.pattern : nil) == true { return }
+        // Retire the folder's deferred requests before starting the runner.
+        // The folder may finish even before the first search sort returns.
+        pendingVisit = nil
+        pendingSelect = nil
+        pendingColumnSelection = nil
+        selectsFirstOnLoad = false
+        pendingAutomationSelection = nil
+        pendingRename = nil
+
+        // Keep rows during the typing delay. On submission retire stale
+        // snippets and restore selection only as the same query verifies hits.
+        let refreshing = contents && model.isSearching && bar.cloudService == nil &&
+            searchQuery?.sameQuery(text: text, scope: scope, contents: true, everywhere: everywhere, pattern: bar.pattern) == true
+        var pending = PendingSearchSelection()
+        var pendingAnchor: SearchAnchor?
+        if refreshing {
+            discardSupersededRestoration()
+            pending = pendingSearchSelection
+            pending.remember(model)
+            // A partial batch may still lack the anchored hit or clamp its offset.
+            // Preserve that request across cancellation only for the same query.
+            pendingAnchor = searchAnchor
+        }
+        if searchQuery != nil || cloudSearch != nil { searchBarEditing(bar) }
+        if bar.cloudService != nil { return searchCloud(text, everywhere: everywhere, contents: contents) }
+        discardSupersededRestoration()
+        pendingSearchSelection = pending
+        // Otherwise keep the visible position captured by discardSearchRows().
+        if let pendingAnchor { searchAnchor = pendingAnchor }
+        searchSelectionIntent = model.selectionIntentRevision
+
         statusBar.progress = 0.1
         searchError = nil
-        // What's shown stays until results come (the folder, or the previous results); then it all morphs at once,
-        // like the split view: what still matches glides to its place among the results, the rest fades out, and
-        // the new results come in one after another.
         let generation = searchGeneration + 1
-        searchQuery = SearchRunner(text: text, scope: scope, contents: contents, everywhere: everywhere) { [weak self] items, done in
-            // "Nothing yet" while searching changes nothing: what's shown stays until there are results to morph to.
+        if contents { list.stopTransitions() }
+        #if PORPOISE_TEST_HOOKS
+        weak var source: SearchRunner?
+        #endif
+        let receive: ([FileItem], Bool) -> Void = { [weak self] items, done in
+            #if PORPOISE_TEST_HOOKS
+            if let source { self?.receivedSearchForTesting?(source, items, done) }
+            #endif
             guard let self, self.searchGeneration == generation, done || !items.isEmpty, let runner = self.searchQuery else { return }
-            let matches = SearchMatches(
-                text: text, contents: contents, snippets: runner.snippets, snippetsMarkContentMatches: runner.snippetsMarkContentMatches)
+            let matches = runner.matches
+            let revision = self.searchBatchRevision
             // Sorted off the main thread: typing and scrolling stay smooth with thousands of results.
+            #if PORPOISE_TEST_HOOKS
+            self.willSortSearchForTesting?(items)
+            #endif
             self.model.sortSearchResults(items) { [weak self] apply in
-                guard let self, self.searchGeneration == generation else { return }
-                self.showSearchBatch(items, matches: matches, applying: apply)
+                guard let self else { return }
+                #if PORPOISE_TEST_HOOKS
+                self.beforeSearchCommitForTesting?(items)
+                #endif
+                guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                self.list.onCompactLayoutReady = nil
+                self.discardSupersededRestoration()
+                self.rememberSearchPosition()
+                self.searchSelectionIntent = self.model.selectionIntentRevision
+                self.list.stopTransitions()
+                if !self.model.isSearching { self.model.showSearchView() }
+                self.model.searchMatches = matches
+                apply()
+                #if PORPOISE_TEST_HOOKS
+                self.didSearchCommitForTesting?(items)
+                #endif
+                guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                self.model.whenSearchRowsReady { [weak self] in
+                    guard let self, self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                    self.discardSupersededRestoration()
+                    if contents {
+                        self.restoringSelection { self.pendingSearchSelection.restore(in: self.model, done: done) }
+                    }
+                    self.searchSelectionIntent = self.model.selectionIntentRevision
+                    self.restoreSearchPosition(done: done)
+                    self.refreshListState()
+                }
             }
+            // Tag sorting can deliver synchronously and supersede this batch before returning.
+            guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
             self.statusBar.progress = done ? nil : 0.5
             if done {
-                let result = items.isEmpty ? "No items found." : "\(FileFormat.itemCount(items.count)) found."
+                let count = FileFormat.itemCount(items.count)
+                let result = runner.isTruncated ? "Partial results · showing \(count)." : (items.isEmpty ? "No items found." : "\(count) found.")
                 self.searchError = runner.queryError
-                self.statusBar.showMessage(runner.queryError ?? (result + " · " + SearchIndex.shared.statusText))
+                let route = contents ? runner.contentStatus : SearchIndex.shared.statusText
+                let hint = runner.isTruncated ? " Narrow your query or search a smaller folder." : ""
+                let message = runner.queryError ?? (result + hint + " · " + route)
+                self.statusBar.showMessage(message)
+                if contents {
+                    self.searchBar.field.setAccessibilityHelp(message)
+                    self.statusBar.toolTip = message
+                }
                 self.refreshListState()
             }
         }
+        if contents {
+            searchQuery = SearchRunner(body: text, scope: scope, pattern: bar.pattern, everywhere: everywhere, update: receive)
+            searchQuery?.onContentProgress = { [weak self] in
+                guard let self, self.searchGeneration == generation, let runner = self.searchQuery else { return }
+                self.statusBar.showMessage("Checking contents · \(runner.checkedFiles) checked · \(runner.contentStatus)")
+            }
+        } else {
+            searchQuery = SearchRunner(text: text, scope: scope, contents: false, everywhere: everywhere, update: receive)
+        }
+        observeSearchMounts(scope: scope)
+        searchQuery?.onResultsInvalidated = { [weak self] in
+            guard let self, self.searchGeneration == generation else { return }
+            self.statusBar.temporaryText = nil
+            self.statusBar.progress = 0.1
+            if contents && self.model.isSearching {
+                self.discardSupersededRestoration()
+                self.pendingSearchSelection.remember(self.model)
+            }
+            self.discardSearchRows()
+        }
         #if PORPOISE_TEST_HOOKS
+        source = searchQuery
         if let searchQuery { configureSearchForTesting?(searchQuery) }
         #endif
         searchQuery?.start()
@@ -1114,6 +1729,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 self.showSearchBatch(items, matches: matches, applying: apply)
             }
         }
+        #if PORPOISE_TEST_HOOKS
+        if let startCloudSearchForTesting { return startCloudSearchForTesting(run) }
+        #endif
         run.start()
     }
 

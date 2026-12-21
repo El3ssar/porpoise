@@ -6,6 +6,7 @@ import PorpoiseCore
 public struct SearchMatches {
     public let text: String
     public let contents: Bool
+    private let bodyPattern: Bool?
     private let spec: SearchSpec?
     /// For files found by their contents, the line that contains the text.
     public var snippets: [URL: String]
@@ -14,14 +15,24 @@ public struct SearchMatches {
     public var snippetsMarkContentMatches: Bool
 
     public init(text: String, contents: Bool, snippets: [URL: String] = [:], snippetsMarkContentMatches: Bool = false) {
+        self.init(text: text, contents: contents, spec: try? SearchSpec(text, contents: contents), snippets: snippets, verified: snippetsMarkContentMatches)
+    }
+
+    init(text: String, contents: Bool, spec: SearchSpec?, snippets: [URL: String], verified: Bool, bodyPattern: Bool? = nil) {
+        self.bodyPattern = bodyPattern
         self.text = text
-        spec = try? SearchSpec(text, contents: contents)
+        self.spec = spec
         self.contents = contents
         self.snippets = snippets
-        self.snippetsMarkContentMatches = snippetsMarkContentMatches
+        self.snippetsMarkContentMatches = verified
     }
 
     public func nameMatches(_ item: FileItem) -> Bool {
+        if bodyPattern != nil {
+            // Verified bodies always carry a snippet, even for a filename
+            // that also matches. Legacy injected batches may have neither.
+            return snippets[item.url] == nil && spec?.nameMatches(item.name) == true
+        }
         if snippetsMarkContentMatches { return snippets[item.url] == nil }
         return spec?.nameMatches(item.name) ?? false
     }
@@ -30,6 +41,10 @@ public struct SearchMatches {
 // The index records physical entries: directories have no file-data length and links keep their own metadata.
 extension SearchSpec {
     func metadataMatches(_ item: FileItem) -> Bool {
+        if query.directory == nil && query.minimumSize == nil && query.maximumSize == nil
+            && query.after == nil && query.before == nil && query.paths.isEmpty && query.extensions.isEmpty {
+            return true
+        }
         let directory = item.isDirectory && !item.isSymlink
         var size = directory ? 0 : item.size, modified = item.modificationDate
         if item.isSymlink {

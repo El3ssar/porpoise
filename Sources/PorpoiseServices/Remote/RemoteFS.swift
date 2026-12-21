@@ -75,7 +75,16 @@ public enum RemoteFS {
 
     /// Guarded by `lock`.
     nonisolated(unsafe) private static var providers: [String: RemoteProvider] = [:]
+    nonisolated(unsafe) private static var generations: [String: UUID] = [:]
     private static let lock = NSLock()
+
+    public static func sharingBinding(for url: URL) -> (provider: RemoteProvider, generation: UUID)? {
+        let name = key(url)
+        return lock.withLock {
+            guard let provider = providers[name], let generation = generations[name] else { return nil }
+            return (provider, generation)
+        }
+    }
 
     private static func key(_ url: URL) -> String {
         if let location = S3Location(url: url) { return "s3:\(location.accountID):\(location.endpoint):\(location.region):\(location.bucket)" }
@@ -83,9 +92,21 @@ public enum RemoteFS {
     }
 
     /// Makes `url`'s host use `provider` (nil: a new one on next use). For tests, which connect their own way.
+    #if DEBUG
+    nonisolated(unsafe) static var observeRegistration: ((URL, Bool) -> Void)?
+    static func hasRegistration(for url: URL) -> Bool { lock.withLock { providers[key(url)] != nil } }
+    #endif
     static func use(_ provider: RemoteProvider?, for url: URL) {
-        lock.lock(); defer { lock.unlock() }
-        providers[key(url)] = provider
+        let changed = lock.withLock {
+            let name = key(url)
+            guard provider != nil || providers[name] != nil else { return false }
+            providers[name] = provider
+            generations[name] = provider == nil ? nil : UUID()
+            return true
+        }
+        #if DEBUG
+        if changed { observeRegistration?(url, provider != nil) }
+        #endif
     }
 
     /// Installs the authenticated account adapter; no credentials are contained in the location URL.
@@ -145,7 +166,14 @@ public enum RemoteFS {
     public static func provider(for url: URL) -> RemoteProvider? {
         guard let s = url.scheme?.lowercased(), isRemote(url) else { return nil }
         let key = Self.key(url)
-        lock.lock(); defer { lock.unlock() }
+        var inserted = false
+        lock.lock()
+        defer {
+            lock.unlock()
+            #if DEBUG
+            if inserted { observeRegistration?(url, true) }
+            #endif
+        }
         if let p = providers[key] { return p }
         let p: RemoteProvider
         if s == "archive" {
@@ -167,6 +195,8 @@ public enum RemoteFS {
             p = ADBProvider(serial: url.port.map { "\(host):\($0)" } ?? host)
         }
         providers[key] = p
+        generations[key] = UUID()
+        inserted = true
         return p
     }
 

@@ -13,6 +13,7 @@ public final class DriveAccountStore: ObservableObject {
     public var connecting: Bool { signIn.inProgress }
     private struct Profile: Decodable { var sub: String; var email: String; var name: String?; var picture: URL? }
     private let defaults: UserDefaults
+    private let automaticPolling: Bool
     private let credentials: any DriveCredentialStore
     private let http: DriveHTTP
     private let configuration: DriveOAuthConfiguration?
@@ -26,8 +27,9 @@ public final class DriveAccountStore: ObservableObject {
     public init(
         defaults: UserDefaults = Settings.store, credentials: any DriveCredentialStore = CredentialStores.drive(),
         http: DriveHTTP = DriveHTTP(), configuration: DriveOAuthConfiguration? = nil,
-        baseURL: URL = URL(string: "https://www.googleapis.com/drive/v3/")!
+        baseURL: URL = URL(string: "https://www.googleapis.com/drive/v3/")!, automaticPolling: Bool = true
     ) {
+        self.automaticPolling = automaticPolling
         self.defaults = defaults; self.credentials = credentials; self.http = http
         records = CloudAccountRecords(defaults: defaults, key: "googleDriveAccounts", clientField: "clientID")
         if configuration == nil, Settings.isTesting,
@@ -80,12 +82,14 @@ public final class DriveAccountStore: ObservableObject {
             }
         }
         status.track(account.id)
-        client.startPolling()
-        writeAccess[account.id] = nil
-        Task { @MainActor [weak self] in
-            let allowed = (try? await manager.requireWriteScope()) != nil
-            guard self?.managers[account.id] === manager else { return }
-            self?.writeAccess[account.id] = allowed
+        if automaticPolling {
+            client.startPolling()
+            writeAccess[account.id] = nil
+            Task { @MainActor [weak self] in
+                let allowed = (try? await manager.requireWriteScope()) != nil
+                guard self?.managers[account.id] === manager else { return }
+                self?.writeAccess[account.id] = allowed
+            }
         }
         managers[account.id] = manager; clients[account.id] = client
         RemoteFS.registerDrive(

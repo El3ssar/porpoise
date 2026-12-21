@@ -35,9 +35,13 @@ The existing **Enable Desktop Mode** preference remains opt-in. Off selects the 
 desktop, with Stage Manager on or off. Nobody has to visit Desktop & Dock first: ticking it is the consent for Porpoise
 to change the settings below while it is on. The **Desktop** status in Settings → Advanced reports active or paused.
 
-`DesktopSystemSettings` sets the Window Manager keys `StandardHideDesktopIcons` and `HideDesktop` (Show items → On
-Desktop / In Stage Manager) and `StandardHideWidgets` and `StageManagerHideWidgets` (Show widgets) to true. With
-`com.apple.finder/CreateDesktop` explicitly false, the two item keys are left alone. Window Manager applies the writes
+`DesktopSystemSettings` first turns Finder's desktop off (`com.apple.finder/CreateDesktop` = false) and restarts
+Finder, which reads it only as it starts; Finder reopens its windows. Hiding Finder's items is not enough on its own:
+macOS shows hidden desktop items whenever the desktop is revealed (the wallpaper click), so they appeared over
+Porpoise's. Restoring puts the original back and restarts Finder again, only if Finder's desktop is still off. It also
+sets the Window Manager keys `StandardHideDesktopIcons` and `HideDesktop` (Show items → On
+Desktop / In Stage Manager) and `StandardHideWidgets` and `StageManagerHideWidgets` (Show widgets) to true. When the
+user already had Finder's desktop off, nothing of Finder's changes and the two item keys are left alone. Window Manager applies the writes
 at once; nothing is restarted. Before a key is first written, its previous value (or its absence) is recorded in
 Porpoise's defaults (`desktopModeReplacedSettings`); a later session never overwrites that record. Turning Desktop Mode
 off, Quit, and any launch with Desktop Mode off restore each recorded key, unless the user changed it again since (then
@@ -97,6 +101,9 @@ destinations too, and runs the rest of the selection. Disks are listed off the m
 Font, icon metrics, label wrapping, middle/end elision, maximum lines, selection, hover, ToolTips and animations use
 exactly the browser's existing settings and implementation. Change names/hover in the ordinary Porpoise settings.
 Corner, per-display positions and view properties are persisted separately from the common display settings.
+Dragging several icons moves them as a group that keeps its arrangement, as in Finder: the icon the drag started from
+lands in the cell under the pointer and the others keep their distance from it in columns and rows. The group stops
+at the grid's edges, and icons already in the cells it lands on take the cells it left.
 The desktop also handles continued click counts 4, 6, … as successive double-clicks through the same native opening
 path. Ordinary browser click dispatch is unchanged.
 
@@ -123,8 +130,8 @@ its own saved positions; the Desktop listing and selection are shared. Per-displ
 
 Settings → Advanced, directly below Enable Desktop Mode (available while it is on):
 
-- **Start Desktop Mode at Login**: opt in to macOS Login Items. Only Desktop Mode starts at login; browser windows
-  and tabs are deferred until Porpoise is opened explicitly. Install the normal Porpoise app in `/Applications` or
+- **Start Porpoise at Login** uses one macOS login item for Drives and Desktop Mode. Only enabled features start.
+  Browser windows and tabs wait until you open Porpoise. Install the normal Porpoise app in `/Applications` or
   `~/Applications` before enabling this setting. Prototype and test builds cannot register login startup.
 - **Show icon in menu bar** (default on): hiding the icon does not stop the model, watchers or desktop windows.
   A paused desktop still shows its setup icon. The desktop context menu and app settings remain available.
@@ -311,7 +318,7 @@ Manual acceptance:
 
 Login startup acceptance (use the installed normal app, not the isolated prototype):
 
-1. Enable Desktop Mode, then **Start Desktop Mode at Login** in Settings → Advanced. Resolve any macOS approval
+1. Enable Desktop Mode, then **Start Porpoise at Login** in Settings → Advanced. Resolve any macOS approval
    through **Open Login Items**. Verify the setting also appears in System Settings → General → Login Items.
 2. At a convenient time, log out and back in or restart. Desktop grids should appear on both monitors without a
    Porpoise browser, welcome sheet or recovery/update prompt. Previously saved tabs must remain saved.

@@ -13,7 +13,16 @@ public final class Settings {
     /// Test instances set PORPOISE_DEFAULTS_SUITE to use a throwaway defaults domain (never a release: TestEnvironment).
     private static let testSuite = TestEnvironment.defaultsSuite.value()
     /// UserDefaults for everything the app stores. Tests may replace it (and set `isTesting`) before first use.
-    nonisolated(unsafe) public static var store: UserDefaults = testSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
+    nonisolated(unsafe) public static var store: UserDefaults = {
+        guard let result = resolveStore(requestedSuite: testSuite, openSuite: UserDefaults.init(suiteName:), standard: { .standard })
+        else { fatalError("Requested preferences unavailable") }
+        return result
+    }()
+
+    public static func resolveStore(requestedSuite: String?, openSuite: (String) -> UserDefaults?, standard: () -> UserDefaults) -> UserDefaults? {
+        guard let requestedSuite else { return standard() }
+        return requestedSuite.isEmpty ? nil : openSuite(requestedSuite)
+    }
     /// A test run: nothing is written outside `store`, and the system (sounds, helper, Trash) is left alone.
     nonisolated(unsafe) public static var isTesting: Bool = testSuite != nil
 
@@ -49,6 +58,8 @@ public final class Settings {
     @Pref("desktopModeEnabled") public var desktopModeEnabled = false
     @Pref("desktopShowMenuBarIcon") public var desktopShowMenuBarIcon = true
     @Pref("desktopMonochromeMenuBarIcon") public var desktopMonochromeMenuBarIcon = false
+    /// While a disk is dragged, Porpoise's Eject symbol on the Dock's Trash (needs Accessibility).
+    @Pref("desktopEjectBadge") public var desktopEjectBadge = true
     @Pref("desktopFoldersInTabs") public var desktopFoldersInTabs = false
     @Pref("desktopOpenMaximized") public var desktopOpenMaximized = false
 

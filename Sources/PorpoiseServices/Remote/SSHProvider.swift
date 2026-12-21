@@ -31,6 +31,8 @@ final class SSHProvider: RemoteProvider {
         var controlDir: URL
         var askPass: String? = nil
         var executable: String = "/usr/bin/ssh"
+        var transfer: ((String, [String]) throws -> Data)?
+        var extract: ((URL, URL) throws -> Void)?
     }
     let isolation: Isolation?
     /// Where the connection's saved profile (jump hosts, key) is looked up.
@@ -158,8 +160,12 @@ final class SSHProvider: RemoteProvider {
 
     /// One run of `script`. When the server's key changed, the user is shown its new fingerprint; if they accept it,
     /// the old key is removed and the command runs again, letting ssh record only a key with that same fingerprint.
+    private func commandArguments(_ script: String) -> [String] {
+        ["--", target, "sh -c " + RemoteParsing.quote(script)]
+    }
+
     private func attempt(_ script: String, stdin: Data?, stdinFile: URL?, stdoutFile: URL?) throws -> Shell.Result {
-        let command = ["--", target, "sh -c " + RemoteParsing.quote(script)]
+        let command = commandArguments(script)
         let r = try Shell.run(ssh, baseArgs + command, env: env, stdin: stdin, stdoutFile: stdoutFile, stdinFile: stdinFile)
         guard r.status == ReconnectPolicy.sshErrorStatus, let change = HostKeyFingerprint.change(inSSHError: r.err) else { return r }
         guard let name = HostKeys.effective(host: host, user: user, port: port, options: baseArgs)?.knownHostsName else {
@@ -202,6 +208,9 @@ final class SSHProvider: RemoteProvider {
     /// Runs `script` and returns its output; a non-zero exit becomes an error with ssh's message.
     @discardableResult
     func exec(idempotent: Bool = true, _ script: String, stdin: Data? = nil) throws -> Data {
+        if let transfer = isolation?.transfer {
+            return try transfer("list", baseArgs + commandArguments(script))
+        }
         let r = try run(script, stdin: stdin, idempotent: idempotent)
         try check(r, fallback: "ssh to \(host) failed (\(r.status)).")
         return r.out
@@ -261,7 +270,7 @@ final class SSHProvider: RemoteProvider {
         let name = remote.lastPathComponent
         return try RemoteFS.downloadStaged(name, into: localFolder) { staging in
             // tar keeps folders, permissions and times; streamed through the shared connection.
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString).tar")
+            let tmp = (isolation?.controlDir ?? FileManager.default.temporaryDirectory).appendingPathComponent("dl-\(UUID().uuidString).tar")
             defer { try? FileManager.default.removeItem(at: tmp) }
             // A symlink to a file is downloaded as the file (-h), so opening it opens its content; links
             // to folders and everything else stay as they are.
@@ -269,6 +278,11 @@ final class SSHProvider: RemoteProvider {
             let script =
                 "cd \(shellPath(remote.deletingLastPathComponent())) && "
                 + "if [ -L \(item) ] && [ -f \(item) ]; then tar -chf - \(item); else tar -cf - \(item); fi"
+            if let transfer = isolation?.transfer, let extract = isolation?.extract {
+                try transfer("download", baseArgs + commandArguments(script)).write(to: tmp, options: .withoutOverwriting)
+                try extract(tmp, staging)
+                return
+            }
             try check(try run(script, stdoutFile: tmp), fallback: "Could not download “\(name)”.")
             let x = try Shell.run("/usr/bin/tar", ["-xf", tmp.path, "-C", staging.path])
             if x.status != 0 { throw RemoteError.failed(x.err) }

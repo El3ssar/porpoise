@@ -16,7 +16,13 @@ import PorpoiseServices
     private let preferencesDirectory: URL
     private var settingsObservation: NSObjectProtocol?
     private var environmentObservations: [(NotificationCenter, NSObjectProtocol)] = []
-    private var preferenceWatcher: FolderWatcher?
+    private var recovery: DesktopRecoveryController?
+    var pendingRecovery: Bool { recovery?.hasPendingRecovery == true }
+    private var presentingRecovery = false
+    var recoveryActionTitle: String {
+        recovery?.ambiguity == nil ? "Retry Recovery" : "Review Changes…"
+    }
+    private var freshConsent = false
     private(set) var environment = DesktopEnvironment(conflicts: [.unreadable])
     /// macOS kept some of the settings (a managed Mac): they aren't written again until the user asks (Check Again) or
     /// selects the desktop again. Writing and putting back on every recheck would make Finder's icons flicker.
@@ -39,7 +45,7 @@ import PorpoiseServices
             // A test instance shows the folder it was given, never the real Desktop.
             TestEnvironment.desktopDirectory.value().map { DesktopWindowController(location: URL(fileURLWithPath: $0, isDirectory: true)) }
                 ?? DesktopWindowController()
-        }
+        }, recovery: DesktopRecoveryController? = nil
     ) {
         readEnvironment = environment
         self.systemSettings = systemSettings
@@ -47,7 +53,18 @@ import PorpoiseServices
         self.openSettings = openSettings
         self.preferencesDirectory = preferencesDirectory
         self.makeWindow = makeWindow
+        self.recovery = recovery
         super.init()
+        observeRecovery()
+    }
+
+    private func observeRecovery() {
+        recovery?.scheduledRetryFinished = { [weak self] in self?.refreshRecoveryStatus() }
+    }
+
+    private func refreshRecoveryStatus() {
+        if pausedStatusItem != nil { updatePausedStatusItem() }
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
     deinit {
@@ -74,64 +91,156 @@ import PorpoiseServices
         settingsObservation = nil
         stopEnvironmentObservation()
         applyEnabled(false)
-        systemSettings()?.restore()
+        recovery?.stop()
         removePausedStatusItem()
     }
 
     func setEnabled(_ enabled: Bool) {
         refused = false
+        freshConsent = enabled
         if Settings.shared.desktopModeEnabled != enabled { Settings.shared.desktopModeEnabled = enabled }
         start()
     }
 
     var statusLine: (Bool?, String) {
+        if pendingRecovery {
+            let state = recovery?.isProtected == true ? "pending" : "unprotected"
+            if recovery?.ambiguity != nil {
+                return (false, "Desktop recovery is \(state). Review a setting that may have changed outside Porpoise.")
+            }
+            return (false, "Desktop recovery is \(state). Retry to restore your previous settings.")
+        }
         if !Settings.shared.desktopModeEnabled { return (nil, "macOS desktop selected. Porpoise is off.") }
         if isEnabled { return (true, "Porpoise desktop active. Finder's desktop items and widgets are hidden while it is on.") }
+        if recovery?.monitorFailed == true { return (false, "Desktop monitoring failed. Retry to enable protection.") }
+        if refused && !environment.isReady {
+            return (false, "macOS kept these desktop settings.\n" + environment.conflicts.map(\.instruction).joined(separator: "\n"))
+        }
         return (
             false,
-            "Porpoise desktop paused: macOS kept these desktop settings.\n" + environment.conflicts.map(\.instruction).joined(separator: "\n")
+            "Porpoise desktop paused. Check settings and protection before trying again.\n" + environment.conflicts.map(\.instruction).joined(separator: "\n")
         )
     }
 
-    /// Recheck before creating any listing/surface, after returning from System Settings, and on preference events.
-    /// While selected, Porpoise hides Finder's desktop items and widgets itself; once off, it puts back what it changed
-    /// (also what an earlier session left behind, if it crashed).
+    private func configureRecovery() {
+        guard recovery == nil, let system = systemSettings() else { return }
+        let guardProcess = DesktopSettingsGuard.Monitor.live()
+        let stream = FolderWatcher.Startup.watching([preferencesDirectory], matching: DesktopEnvironment.isPreferenceChange)
+        let live = system.preferences === DesktopPreferences.system
+        recovery = DesktopRecoveryController(
+            preferences: system.preferences, store: .live(system.store), owner: getpid(),
+            startGuard: { id, lost in !live || guardProcess.start(id, lost: lost) },
+            stopGuard: { guardProcess.stop() },
+            startWatch: { [weak self] changed, lost in
+                !live || stream.start({
+                    changed()
+                    self?.windowController?.refreshVolumes()
+                }, lost)
+            },
+            stopWatch: { stream.stop() },
+            watchHealthy: { !live || stream.healthy },
+            guardHealthy: { !live || guardProcess.healthy },
+            setActive: { [weak self] active in
+                guard let self else { return }
+                self.applyEnabled(active)
+                if !active && self.settingsObservation != nil && Settings.shared.desktopModeEnabled {
+                    self.refused = true
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if self.keepsAppRunning && !self.isEnabled { self.updatePausedStatusItem() }
+                    NotificationCenter.default.post(name: Self.changed, object: self)
+                }
+            })
+        observeRecovery()
+    }
+
     @objc func checkEnvironment() {
         guard settingsObservation != nil else { return }
+        configureRecovery()
         if !Settings.shared.desktopModeEnabled {
             refused = false
             stopEnvironmentObservation()
             applyEnabled(false)
-            systemSettings()?.restore()
+            recovery?.stop()
             removePausedStatusItem()
             return
         }
         observeEnvironment()
-        // With an unrecognized value nothing is changed: Porpoise pauses and says so.
-        let settings = systemSettings()
-        let applying = settings != nil && !refused && !readEnvironment().conflicts.contains(.unreadable)
-        if applying, let settings {
-            settings.apply()
-            DesktopSettingsGuard.start()
+        if let recovery {
+            if recovery.isActive { recovery.reconcile() }
+            else if !refused {
+                if freshConsent { recovery.setEnabled(true) }
+                else { recovery.startIfPreviouslyEnabled(true) }
+                refused = !recovery.isActive
+            }
+            freshConsent = false
+            applyEnabled(recovery.isActive)
         }
-        let previous = environment
         environment = readEnvironment()
-        // Paused, Finder's desktop is as the user had it: never no desktop icons at all.
-        if !environment.isReady {
-            if applying { refused = true }
-            settings?.restore()
-        }
+        if recovery == nil { applyEnabled(environment.isReady) }
         windowController?.refreshVolumes()
-        // Close the old surfaces before exposing a setup menu. An external change never enables a hybrid mode.
-        applyEnabled(environment.isReady)
         updatePausedStatusItem()
-        if previous != environment { NotificationCenter.default.post(name: Self.changed, object: self) }
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
     @objc func openDesktopSettings() { openSettings() }
 
-    /// Check Again: also tries the settings macOS kept last time.
+    /// Recovery never grants permission to take over the desktop again.
+    @objc func retryRecovery() {
+        guard !presentingRecovery, pendingRecovery, let recovery else { return }
+        presentingRecovery = true
+        defer {
+            presentingRecovery = false
+            refreshRecoveryStatus()
+        }
+        // Never translate a generic retry into permission to overwrite an uncertain value.
+        if recovery.ambiguity == nil { recovery.restore(onlyFor: nil, activation: nil) }
+        guard let proposal = recovery.ambiguity else { return }
+        let alert = Self.recoveryAlert(key: proposal.key, original: proposal.original,
+                                       current: proposal.current, restoring: proposal.restoring)
+        let response = alert.runModal()
+        guard self.recovery === recovery else { return }
+        switch response {
+        case .alertSecondButtonReturn: recovery.resolve(proposal, as: .keepCurrent)
+        case .alertThirdButtonReturn: recovery.resolve(proposal, as: .restoreOriginal)
+        default: break
+        }
+    }
+
+    static func recoveryAlert(key: String, original: Bool?, current: Bool?, restoring: Bool) -> NSAlert {
+        let name = [
+            "StandardHideDesktopIcons": "Desktop items",
+            "HideDesktop": "Desktop items in Stage Manager",
+            "StandardHideWidgets": "Desktop widgets",
+            "StageManagerHideWidgets": "Desktop widgets in Stage Manager",
+            "CreateDesktop": "Finder desktop"
+        ][key] ?? key
+        func description(_ flag: Bool?) -> String {
+            guard let flag else { return "Use macOS default" }
+            return (key == "CreateDesktop" ? flag : !flag) ? "Shown" : "Hidden"
+        }
+        let alert = NSAlert()
+        alert.messageText = "Review " + name
+        let event = restoring ? "Restoring your settings was interrupted." : "Enabling Desktop Mode was interrupted."
+        let restart = key == "CreateDesktop" ? " Restoring may restart Finder." : ""
+        alert.informativeText = """
+        \(event) Porpoise can’t tell whether you changed this setting afterward. Restoring it could replace your change.\(restart)
+
+        Current — \(description(current))
+        Previous — \(description(original))
+
+        Cancel to decide later. Desktop Mode will stay paused.
+        """
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Keep Current")
+        alert.addButton(withTitle: "Restore Previous").hasDestructiveAction = true
+        return alert
+    }
+
     @objc func retry() {
+        guard !pendingRecovery else { return }
+        freshConsent = true
         refused = false
         checkEnvironment()
     }
@@ -140,13 +249,12 @@ import PorpoiseServices
     @objc private func useMacOSDesktop() { setEnabled(false) }
 
     private func observeEnvironment() {
-        guard observesSystemChanges, preferenceWatcher == nil else { return }
-        let watcher = FolderWatcher(reportEventPaths: true) { [weak self] paths in
-            guard paths.contains(where: DesktopEnvironment.isPreferenceChange) else { return }
-            DispatchQueue.main.async { self?.checkEnvironment() }
+        guard observesSystemChanges, environmentObservations.isEmpty else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let logout = workspace.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
         }
-        watcher.watch([preferencesDirectory, preferencesDirectory.appendingPathComponent("ByHost", isDirectory: true)])
-        preferenceWatcher = watcher
+        environmentObservations.append((workspace, logout))
         for (center, names) in [
             (NotificationCenter.default, [NSApplication.didBecomeActiveNotification]),
             (NSWorkspace.shared.notificationCenter, [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification]),
@@ -161,8 +269,6 @@ import PorpoiseServices
     }
 
     private func stopEnvironmentObservation() {
-        preferenceWatcher?.stop()
-        preferenceWatcher = nil
         environmentObservations.forEach { $0.0.removeObserver($0.1) }
         environmentObservations = []
     }
@@ -175,7 +281,7 @@ import PorpoiseServices
     /// A login launch can need setup without having any browser windows. Keep its recovery controls accessible, even
     /// when the menu-bar icon is turned off: an existing opt-in paused by an update would otherwise just lose its desktop.
     private func updatePausedStatusItem() {
-        guard !environment.isReady else { removePausedStatusItem(); return }
+        guard !isEnabled else { removePausedStatusItem(); return }
         let item = pausedStatusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = DesktopWindowController.menuBarIcon(monochrome: Settings.shared.desktopMonochromeMenuBarIcon)
         item.button?.toolTip = statusLine.1
@@ -186,7 +292,8 @@ import PorpoiseServices
         for entry in [
             NSMenuItem.make("Desktop Mode Settings…", #selector(showSetup), icon: "configure"),
             .make("Open macOS Desktop Settings…", #selector(openDesktopSettings), icon: "configure"),
-            .make("Check Again", #selector(retry), icon: "view-refresh"),
+            .make(pendingRecovery ? recoveryActionTitle : "Enable Desktop Mode Again",
+                  pendingRecovery ? #selector(retryRecovery) : #selector(retry), icon: "view-refresh"),
             .make("Use macOS Desktop", #selector(useMacOSDesktop), icon: "tab-close"),
         ] {
             entry.target = self; menu.addItem(entry)
@@ -225,6 +332,8 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
     private let layoutScope: String
     private(set) var desktopPlacementEnabled = false
     private(set) var desktopWindows: [CGDirectDisplayID: DesktopSurfaceWindowController] = [:]
+    private let loadListing: ((DirectoryModel) -> Void)?
+    private let presentSurface: @MainActor (NSWindow) -> Void
     private let displays: @MainActor () -> [DesktopDisplay]
     private let screenNotifications: NotificationCenter
     private var screenObservation: NSObjectProtocol?
@@ -254,8 +363,11 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
         screenNotifications: NotificationCenter = .default,
         displays: @escaping @MainActor () -> [DesktopDisplay] = { DesktopDisplay.current() },
         volumes: @escaping @Sendable () -> [FileItem] = { DesktopPreferences.current().map { DesktopVolumes.current($0) } ?? [] },
-        revealDesktop: @escaping @MainActor () -> Void = { DesktopReveal.wallpaperClicked() }
+        revealDesktop: @escaping @MainActor () -> Void = { DesktopReveal.wallpaperClicked() },
+        loadListing: ((DirectoryModel) -> Void)? = nil, presentSurface: @escaping @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
     ) {
+        self.loadListing = loadListing
+        self.presentSurface = presentSurface
         self.displays = displays
         self.volumes = volumes
         self.revealDesktop = revealDesktop
@@ -285,6 +397,7 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
             self.gridPreferences.viewProperties = model.props
             self.gridPreferences.save(to: self.preferenceStore)
         }
+        if let loadListing { loadListing(model); return }
         cutObservation = NotificationCenter.default.addObserver(forName: FileOperationsController.cutChanged, object: nil, queue: .main) {
             [weak self] _ in
             self?.grids.forEach {
@@ -315,6 +428,7 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
     /// Listed off the main thread, one listing at a time: a stale network mount can take long to answer, and rechecks
     /// meanwhile only ask for one more listing after it.
     func refreshVolumes() {
+        guard loadListing == nil else { return }
         guard !listingVolumes else { volumesStale = true; return }
         listingVolumes = true
         let list = volumes
@@ -359,7 +473,42 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
             self.gridPreferences.save(to: self.preferenceStore)
             self.updateListing()
         }
+        view.onFreeRearrange = { [weak self] origins in
+            guard let self, self.model != nil else { return }
+            self.gridPreferences.freePositions = (self.gridPreferences.freePositions ?? [:])
+                .merging([scope: origins.mapValues { [Double($0.x), Double($0.y)] }]) { $1 }
+            self.gridPreferences.save(to: self.preferenceStore)
+            self.updateListing()
+        }
     }
+
+    var snapsToGrid: Bool { gridPreferences.snapToGrid ?? true }
+
+    /// Snap to Grid off keeps every icon where it is now, as free positions. On again, each goes to the cell nearest
+    /// to it (the first one there keeps it; the others take the next free cells).
+    func setSnapToGrid(_ snaps: Bool) {
+        guard model != nil, snaps != snapsToGrid else { return }
+        for grid in grids {
+            if snaps {
+                let nearest = Dictionary(
+                    uniqueKeysWithValues: grid.baseFrames.enumerated().compactMap { index, frame in
+                        grid.geometry.slot(at: NSPoint(x: frame.midX, y: frame.midY)).map { (index, $0) }
+                    })
+                let slots = grid.geometry.slots(count: grid.itemKeys.count, preferred: nearest)
+                gridPreferences.positions[grid.scope] = Dictionary(uniqueKeysWithValues: zip(grid.itemKeys, slots))
+            } else {
+                let origins = grid.baseFrames.map { grid.mirrored($0.origin) }
+                gridPreferences.freePositions = (gridPreferences.freePositions ?? [:])
+                    .merging([grid.scope: Dictionary(uniqueKeysWithValues: zip(grid.itemKeys, origins.map { [Double($0.x), Double($0.y)] }))]) { $1 }
+            }
+        }
+        if snaps { gridPreferences.freePositions = nil }
+        gridPreferences.snapToGrid = snaps
+        gridPreferences.save(to: preferenceStore)
+        updateListing()
+    }
+
+    @objc func toggleSnapToGrid(_ sender: Any?) { setSnapToGrid(!snapsToGrid) }
 
     func setGridCorner(_ corner: DesktopGridCorner) {
         guard model != nil else { return }
@@ -486,14 +635,14 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
                 controller.window?.nextResponder = self
                 configureGrid(controller.collectionView, scope: layoutScope + "|display:\(display.id)")
                 desktopWindows[display.id] = controller
-                controller.window?.orderFrontRegardless()
+                if let window = controller.window { presentSurface(window) }
             }
         }
         updateListing()
     }
 
     @objc func reload() {
-        model?.reload()
+        if let loadListing, let model { loadListing(model) } else { model?.reload() }
         updateListing()
     }
 
@@ -506,6 +655,10 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
         for view in grids {
             let apply = {
                 view.corner = self.gridPreferences.corner
+                view.snapsToGrid = self.snapsToGrid
+                view.freeOrigins = (self.gridPreferences.freePositions?[view.scope] ?? [:]).compactMapValues { pair in
+                    pair.count == 2 ? CGPoint(x: pair[0], y: pair[1]) : nil
+                }
                 let saved = self.gridPreferences.positions[view.scope] ?? [:]
                 view.preferred = Dictionary(
                     uniqueKeysWithValues: view.itemKeys.enumerated().compactMap { index, key in
@@ -555,13 +708,22 @@ final class DesktopWindowController: NSResponder, ItemListViewDelegate, NSMenuIt
                 gridPreferences.positions[scope]?[new.absoluteString] = slot
             }
         }
+        for scope in (gridPreferences.freePositions ?? [:]).keys {
+            if let origin = gridPreferences.freePositions?[scope]?.removeValue(forKey: old.absoluteString) {
+                gridPreferences.freePositions?[scope]?[new.absoluteString] = origin
+            }
+        }
         gridPreferences.save(to: preferenceStore)
     }
 
     func arrangeGrid(_ update: (inout ViewProperties) -> Void) {
         guard let model else { return }
         changeView {
-            for grid in grids { gridPreferences.positions.removeValue(forKey: grid.scope) }
+            // Sorting arranges the icons again: hand-placed spots, free ones too, give way to the order.
+            for grid in grids {
+                gridPreferences.positions.removeValue(forKey: grid.scope)
+                gridPreferences.freePositions?.removeValue(forKey: grid.scope)
+            }
             var props = model.props
             update(&props)
             gridPreferences.viewProperties = props

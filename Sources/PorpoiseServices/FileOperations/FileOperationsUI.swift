@@ -5,6 +5,11 @@ import PorpoiseCore
 /// The app implements it with alerts and its jobs panel. `window` is the window a dialog belongs to (an NSWindow in
 /// the app), passed through untouched.
 public protocol FileOperationsUI: AnyObject {
+    /// Present asynchronously on the main queue. Only explicit consent permits metadata loss.
+    func confirmTransferRisk(
+        _ notice: TransferNotice, sources: [URL], window: AnyObject?, job: JobControl, completion: @escaping (Bool) -> Void
+    )
+    func cancelTransferRisk(for job: JobControl)
     /// Shows `question`; whether the user confirmed, and whether they ticked "Do not ask again".
     func confirm(_ question: Confirmation, window: AnyObject?) -> (confirmed: Bool, dontAskAgain: Bool)
     func showErrors(_ errors: [String], window: AnyObject?)
@@ -23,13 +28,20 @@ public protocol FileOperationsUI: AnyObject {
     /// Running commands as administrator failed (through the helper or the password prompt).
     func showAuthorizationError(_ message: String)
     /// Selected items include applications. nil cancels Trash; empty keeps every support file.
-    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping ([URL]?) -> Void)
+    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping (ReviewedTrash?) -> Void)
     var reviewsAppCleanup: Bool { get }
     /// Google Drive items go to the service's own Trash, never deleted: the app shows them leave, with Undo.
     func trashCloud(_ urls: [URL], window: AnyObject?)
 }
 
 public extension FileOperationsUI {
+    func confirmTransferRisk(
+        _ notice: TransferNotice, sources: [URL], window: AnyObject?, job: JobControl, completion: @escaping (Bool) -> Void
+    ) {
+        completion(false)
+    }
+    func cancelTransferRisk(for job: JobControl) {}
+
     func resolveConflict(
         _ info: ConflictInfo, kind: FileOperationKind, window: AnyObject?, job: JobControl, completion: @escaping (ConflictAnswer) -> Void
     ) {
@@ -43,7 +55,7 @@ public extension FileOperationsUI {
     }
     func showTransferErrors(_ activity: Activity, window: AnyObject?) { showErrors(activity.errors, window: window) }
     var reviewsAppCleanup: Bool { false }
-    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping ([URL]?) -> Void) { completion([]) }
+    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping (ReviewedTrash?) -> Void) { completion(nil) }
     func trashCloud(_ urls: [URL], window: AnyObject?) {
         CloudAccounts.shared.trash(urls) { _, error in if let error { self.showErrors([error.localizedDescription], window: window) } }
     }

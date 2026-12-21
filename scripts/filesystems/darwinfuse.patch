@@ -1,0 +1,24 @@
+--- a/src/nfs4_ops.c
++++ b/src/nfs4_ops.c
+@@ -1428,0 +1429 @@
++    uint32_t createmode = 0;
+@@ -1430,2 +1431,9 @@
+-        uint32_t createmode = xdr_decode_uint32(req);
+-        (void)createmode;
++        createmode = xdr_decode_uint32(req);
++        if (createmode > 2) return NFS4ERR_INVAL;
++    }
++    if (opentype == OPEN4_CREATE && createmode == 2) {
++        /* NFSv4.0 EXCLUSIVE4 carries a verifier instead of createattrs.
++         * Fail closed on collisions, including ambiguous retransmissions. */
++        xdr_skip(req, 8);
++        create_mode = 0600;
++    } else if (opentype == OPEN4_CREATE) {
+@@ -1538,0 +1547 @@
++            if (createmode != 0) fi.flags |= O_EXCL;
+@@ -1584 +1593 @@
+-                if (rc != -EEXIST)
++                if (rc != -EEXIST || createmode != 0)
+@@ -1589 +1598 @@
+-                if (rc != 0 && rc != -EEXIST)
++                if (rc != 0 && (rc != -EEXIST || createmode != 0))

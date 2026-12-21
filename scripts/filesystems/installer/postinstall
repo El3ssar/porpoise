@@ -1,0 +1,8 @@
+#!/bin/sh
+# Independent NTFS and ext4 qualification and a separate release review are required.
+echo "Drive installation held pending independent qualification." >&2
+exit 1
+
+set -eu
+[ "$3" = / ] || exit 1
+/bin/launchctl bootstrap system /Library/LaunchDaemons/app.porpoise.drives.plist

@@ -11,12 +11,68 @@ public final class DropboxCloudBackend: CloudBackend {
     private var providers: [UUID: DropboxProvider] = [:]
     /// Folders above a location being read once (by account, namespace and path), so drawing doesn't ask again.
     private var ancestorFetches: Set<String> = []
-    @MainActor public init(store: DropboxAccountStore) {
+    private let editing: CloudEditCoordinator
+    private var monitor: Task<Void, Never>?
+    private var settingsObserver: NSObjectProtocol?
+    private var foreground = false
+    private var suspended = Set<UUID>()
+    private var pausing = Set<UUID>()
+    private let automaticQuota: Bool
+    @MainActor public convenience init(store: DropboxAccountStore, editing: CloudEditCoordinator = .shared) {
+        self.init(store: store, editing: editing, automaticQuota: true)
+    }
+    @MainActor init(store: DropboxAccountStore, editing: CloudEditCoordinator, automaticQuota: Bool) {
         self.store = store
+        self.editing = editing
+        self.automaticQuota = automaticQuota
         quotaRefresh = CloudQuotaRefresh { [weak self] in self?.refreshQuotas() }
         store.onChange = { [weak self] in self?.install() }
         install()
+        settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileSettings() }
+        }
+        // In-memory defaults and external settings writers need not post change notifications.
+        monitor = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+                self?.reconcileSettings()
+            }
+        }
     }
+    deinit {
+        monitor?.cancel()
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+    }
+    @MainActor private func reconcileSettings() {
+        for account in store.accounts where !pausing.contains(account.id) {
+            guard let client = store.client(for: account.id) else { continue }
+            if store.needsHold(account.id) || suspended.contains(account.id) == client.eligible() {
+                install()
+                return
+            }
+        }
+    }
+
+    @MainActor private func pause(_ client: DropboxClient) {
+        let id = client.accountID
+        guard !suspended.contains(id), pausing.insert(id).inserted else { return }
+        store.setHold(id, true)
+        let provider = providers.removeValue(forKey: id)
+        if providers.isEmpty { quotaRefresh?.setActive(false) }
+        editing.hold(client) { [weak self] success in
+            guard let self else { return }
+            if success {
+                self.store.setHold(id, false)
+                self.suspended.insert(id)
+            }
+            self.pausing.remove(id)
+            if provider != nil { RemoteFS.registerCloud(nil, for: DropboxLocation(accountID: id).url) }
+            self.onChange?()
+        }
+        provider?.setActive(false)
+    }
+
     private func install() {
         MainActor.assumeIsolated {
             let live = Set(store.accounts.map(\.id))
@@ -25,11 +81,18 @@ public final class DropboxCloudBackend: CloudBackend {
             }
             for account in store.accounts {
                 guard let client = store.client(for: account.id) else { continue }
+                guard client.eligible(), !store.needsHold(account.id) else { pause(client); continue }
+                guard !pausing.contains(account.id) else { continue }
+                let resumed = suspended.remove(account.id) != nil
                 if providers[account.id]?.client !== client {
                     let provider = DropboxProvider(client: client); providers[account.id] = provider
                     RemoteFS.registerCloud(provider, for: DropboxLocation(accountID: account.id).url)
-                    DropboxEditing.shared.restore(client)
-                    fetchQuota(account.id)
+                    editing.restore(client)
+                    if automaticQuota { fetchQuota(account.id) }
+                    if resumed && foreground {
+                        provider.setActive(true)
+                        quotaRefresh?.setActive(true)
+                    }
                     client.onFreshness = { [weak self] in
                         Task { @MainActor in
                             guard let self else { return }
@@ -225,7 +288,7 @@ public final class DropboxCloudBackend: CloudBackend {
     }
     @MainActor private func refreshQuotas() { for account in store.accounts { fetchQuota(account.id) } }
     @MainActor private func fetchQuota(_ id: UUID) {
-        guard let client = store.client(for: id), fetchingQuota.insert(id).inserted else { return }
+        guard let client = store.client(for: id), client.eligible(), fetchingQuota.insert(id).inserted else { return }
         Task { @MainActor [weak self] in
             defer { self?.fetchingQuota.remove(id) }
             guard let value = try? await client.spaceUsage(), self?.store.client(for: id) === client else { return }
@@ -237,11 +300,14 @@ public final class DropboxCloudBackend: CloudBackend {
             for account in store.accounts where id == nil || key(account) == id { fetchQuota(account.id) }
         }
         for (uuid, provider) in providers where id == nil || account(id!)?.id == uuid {
-            Task { try? await provider.checkForChanges() }
+            Task {
+                try? await DropboxClient.$explicitRefresh.withValue(true) { try await provider.checkForChanges() }
+            }
         }
     }
     public func setActive(_ active: Bool) {
-        MainActor.assumeIsolated { quotaRefresh?.setActive(active) }
+        foreground = active
+        MainActor.assumeIsolated { quotaRefresh?.setActive(active && !providers.isEmpty) }
         providers.values.forEach { $0.setActive(active) }
     }
     private func changed(_ url: URL) { NotificationCenter.default.post(name: CloudAccounts.remoteChanged, object: accountID(for: url)) }

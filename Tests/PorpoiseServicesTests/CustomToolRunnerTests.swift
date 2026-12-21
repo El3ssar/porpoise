@@ -6,6 +6,61 @@ import PorpoiseTestSupport
 import Testing
 
 @Suite(.serialized) @MainActor struct CustomToolRunnerTests {
+    @Test(.isolatedSettings) func changedCommandRequiresNewApproval() async throws {
+        let scratch = try Scratch()
+        let approved = CustomToolDocument.examples[0]
+        var changed = approved
+        changed.name += " revised"
+        try Settings.shared.saveCustomTools([changed])
+        let runner = CustomToolRunner()
+        do {
+            try await runner.start(id: approved.id, context: context(scratch), approvedTool: approved)
+            Issue.record("Ran a tool that changed after approval")
+        } catch CustomToolError.invalid(let message) {
+            #expect(message.contains("Review the updated command"))
+        }
+        #expect(runner.runs.isEmpty)
+    }
+
+    @Test(.isolatedSettings) func staleTargetsAndPanesRequireNewApproval() async throws {
+        for change in ["selected", "missing", "edited", "working", "other", "link", "pane"] {
+            let scratch = try Scratch()
+            let folder = try scratch.folder("working")
+            let other = try scratch.folder("other")
+            let file = try scratch.file("items/selection", "data")
+            let link = try scratch.symlink("items/link", to: file.path)
+            let path = change == "link" ? link : file
+            let context = CustomToolContext(folder: folder, otherFolder: other,
+                items: [FileItem(url: path, name: path.lastPathComponent, isDirectory: false)])
+            // No executable exists. Every refusal must happen before a run is registered.
+            let tool = CustomTool(name: "Review", executable: scratch.path("unused").path,
+                                  arguments: ["{selection}", "{otherFolder}"])
+            try Settings.shared.saveCustomTools([tool])
+            let targets = try CustomToolTargets.capture(tool: tool, context: context)
+            #expect(try CustomToolTargets.capture(tool: tool, context: context) == targets)
+            switch change {
+            case "working", "other":
+                try FileManager.default.moveItem(at: scratch.path(change), to: scratch.path("old"))
+                try scratch.folder(change)
+            case "edited":
+                try Data("changed".utf8).write(to: file)
+            case "pane": break
+            default:
+                try FileManager.default.moveItem(at: file, to: scratch.path("old"))
+                if change != "missing" { try scratch.file("items/selection", "data") }
+            }
+            let runner = CustomToolRunner()
+            do {
+                try await runner.start(id: tool.id, context: context, approvedTool: tool,
+                    approvedTargets: targets, stillCurrent: { change != "pane" })
+                Issue.record("Accepted a stale custom tool target")
+            } catch let error as CustomToolError {
+                #expect(error == CustomToolTargets.stale)
+            }
+            #expect(runner.runs.isEmpty)
+        }
+    }
+
     private func context(_ scratch: Scratch, names: [String] = []) -> CustomToolContext {
         CustomToolContext(folder: scratch.url, items: names.map { FileItem(url: scratch.path($0), name: $0, isDirectory: false) })
     }
@@ -71,6 +126,7 @@ import Testing
         var pwd = CustomTool(name: "Folder", executable: "/bin/pwd", arguments: []); pwd.selection = .folder
         var fail = CustomTool(name: "Fail", executable: "/usr/bin/false", arguments: []); fail.selection = .folder
         try Settings.shared.saveCustomTools([tool, pwd, fail])
+        for name in names { try scratch.file(name) }
         let runner = CustomToolRunner(), c = context(scratch, names: names)
         let run = try await runner.start(id: tool.id, context: c)
         #expect(await eventually { !run.isRunning })

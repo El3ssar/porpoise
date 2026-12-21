@@ -68,7 +68,7 @@ final class ConnectSheet: SecondaryWindowController {
         return s
     }
 
-    private init(open: @escaping (URL) -> Void) {
+    init(open: @escaping (URL) -> Void) {
         self.open = open
         let w = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = "Connect"
@@ -103,12 +103,18 @@ final class ConnectSheet: SecondaryWindowController {
             content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -Tokens.Space.xl),
             content.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -Tokens.Space.xl),
             // Six tiles across, at their full width.
-            box.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count) + 2 * Tokens.Space.xl),
+            box.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count) + 2 * Tokens.Space.xl + (p == .pick ? 8 : 0)),
         ])
         window?.contentView = box
         if let window { Theme.dress(window) }
         box.layoutSubtreeIfNeeded()
         window?.setContentSize(box.fittingSize)
+        // AppKit installs text-interaction gestures on attachment. Availability notes are static.
+        if p == .pick, let stack = content as? NSStackView {
+            for case let label as NSTextField in stack.arrangedSubviews {
+                for recognizer in label.gestureRecognizers { label.removeGestureRecognizer(recognizer) }
+            }
+        }
     }
 
     private func pickPage() -> NSView {
@@ -116,15 +122,24 @@ final class ConnectSheet: SecondaryWindowController {
         let sub = Self.secondary("Add a cloud account or a server. It appears in the sidebar.")
         // Only what can be added now gets a tile; the rest are named on one quiet line under them.
         let cloud = NSStackView(
-            views: CloudProvider.allCases.filter(\.isAvailable).map { p in
-                let t = ConnectTile(title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.isAvailable)
+            views: CloudProvider.allCases.filter { $0.descriptor.canConnectInProduction }.map { p in
+                let t = ConnectTile(title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.descriptor.canConnectInProduction)
                 t.identifier = NSUserInterfaceItemIdentifier("tile-" + p.rawValue)
                 t.onClick = { [weak self] in self?.startCloud(p) }
                 return t
             })
         cloud.spacing = ConnectTile.spacing
-        let later = CloudProvider.allCases.filter { !$0.isAvailable }.map(\.title)
-        let more = Self.secondary("Unavailable in this build: " + later.joined(separator: ", ") + ".")
+        var limits = ["Box is unavailable in this build.", "OneDrive is unavailable in this build."]
+        if !CloudProvider.dropbox.descriptor.canConnectInProduction {
+            limits.append("Dropbox requires an app key in Settings.")
+        }
+        let cloudLimits = limits.map(Self.secondary)
+        let serverLimits = [
+            "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
+            "Android requires adb and USB debugging on an authorized device.",
+            "S3 copies cannot preserve modification dates. Compare by content or size.",
+            "Remote files open as read-only copies unless editing is supported.",
+        ].map(Self.secondary)
         let servers = NSStackView(
             views: ServerKind.allCases.map { k in
                 let t = ConnectTile(title: k.title, image: Self.symbol(k.symbol), available: k.isAvailable)
@@ -139,20 +154,44 @@ final class ConnectSheet: SecondaryWindowController {
         let tip = Self.secondary("Tip: you can also paste a server address or a share link in the location bar.")
         let cancel = Self.button("Cancel", self, #selector(close(_:)))
         cancel.keyEquivalent = "\u{1b}"
-        let stack = NSStackView(views: [
-            title, sub, Self.caption("CLOUD ACCOUNTS"), cloud, more, Self.caption("SERVERS"), servers, Self.row([tip, NSView(), cancel]),
-        ])
-        more.isHidden = later.isEmpty
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        for v in [title, sub, Self.caption("CLOUD ACCOUNTS"), cloud] as [NSView] { stack.addArrangedSubview(v) }
+        for label in cloudLimits { stack.addArrangedSubview(label) }
+        stack.addArrangedSubview(Self.caption("SERVERS"))
+        stack.addArrangedSubview(servers)
+        for label in serverLimits { stack.addArrangedSubview(label) }
+        // Layout uses alignment rectangles. Reserve the button bezel and label overhang too.
+        stack.edgeInsets = NSEdgeInsets(top: Tokens.Space.xxs, left: Tokens.Space.xs, bottom: Tokens.Space.xxs, right: Tokens.Space.xs)
+        let footer = Self.row([tip, NSView(), cancel])
+        let inset = Tokens.Space.xs + Tokens.Space.xxs
+        footer.edgeInsets = NSEdgeInsets(top: inset, left: Tokens.Space.xs, bottom: inset, right: Tokens.Space.s)
+        stack.addArrangedSubview(footer)
+        for label in cloudLimits + serverLimits {
+            let width = ConnectTile.rowWidth(ServerKind.allCases.count)
+            label.isSelectable = false
+            label.action = nil
+            label.gestureRecognizers = []
+            label.maximumNumberOfLines = 0
+            label.usesSingleLineMode = false
+            label.lineBreakMode = .byWordWrapping
+            label.cell?.wraps = true
+            label.cell?.truncatesLastVisibleLine = false
+            label.preferredMaxLayoutWidth = width
+            label.widthAnchor.constraint(equalToConstant: width).isActive = true
+            let needed = label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 10000)).height ?? 16
+            label.heightAnchor.constraint(greaterThanOrEqualToConstant: ceil(needed) + 2).isActive = true
+        }
         stack.orientation = .vertical
         stack.alignment = .leading
         // Title and its line, then groups 16 apart, each caption 8 over its tiles; the button row 24 under (D1).
         stack.spacing = Tokens.Space.s
         stack.setCustomSpacing(Tokens.Space.xs, after: title)
         stack.setCustomSpacing(Tokens.Space.l, after: sub)
-        stack.setCustomSpacing(later.isEmpty ? Tokens.Space.l : Tokens.Space.xs, after: cloud)
-        stack.setCustomSpacing(Tokens.Space.l, after: more)
-        stack.setCustomSpacing(Tokens.Space.xxl, after: servers)
-        stack.views.last?.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        stack.setCustomSpacing(Tokens.Space.xs, after: cloud)
+        if let last = cloudLimits.last { stack.setCustomSpacing(Tokens.Space.l, after: last) }
+        stack.setCustomSpacing(Tokens.Space.xs, after: servers)
+        footer.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count)).isActive = true
         return stack
     }
 
@@ -299,6 +338,7 @@ final class ConnectSheet: SecondaryWindowController {
     // MARK: Cloud sign-in
 
     private func startCloud(_ provider: CloudProvider) {
+        guard provider.descriptor.canConnectInProduction else { show(.pick); return }
         show(.waiting(provider))
         cancelSignIn = CloudAccounts.shared.connect(
             provider,
@@ -497,7 +537,7 @@ final class ConnectTile: NSControl {
 
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10)
+        let path = NSBezierPath(roundedRect: r, xRadius: Tokens.Radius.card, yRadius: Tokens.Radius.card)
         let base: CGFloat = pressing ? 0.16 : (hovering && available ? 0.11 : 0.06)
         Theme.windowText.withAlphaComponent(base).setFill()
         path.fill()
@@ -545,7 +585,7 @@ final class AccountCard: NSView {
     init(account a: CloudAccount, avatar: Data?, avatarSize: CGFloat = 36) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = Tokens.Radius.medium
         layer?.backgroundColor = Theme.windowText.withAlphaComponent(0.05).cgColor
         let pic = NSImageView(image: BrandMarks.avatar(avatar, name: a.displayName, email: a.email, size: avatarSize))
         pic.widthAnchor.constraint(equalToConstant: avatarSize).isActive = true

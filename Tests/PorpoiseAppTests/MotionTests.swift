@@ -20,6 +20,39 @@ import Testing
         #expect(Motion.leave(0) == (1, 1) && Motion.leave(1).alpha == 0 && abs(Motion.leave(1).scale - 0.82) < 1e-9)
     }
 
+    @Test func aReplacementStartedInsideTheLastStepGetsItsOwnFrames() async throws {
+        let saved = Animator.reducesMotion
+        Animator.reducesMotion = { false }
+        defer { Animator.reducesMotion = saved }
+        let animator = Animator(name: "replacement")
+        var frames: [Double] = []
+        var completions: [String] = []
+        animator.run(duration: 0.02) { progress in
+            if progress == 1 {
+                animator.run(duration: 0.05, step: { frames.append($0) }) { completions.append("replacement") }
+            }
+        } completion: {
+            completions.append("original")
+        }
+        await expectEventually { !completions.isEmpty }
+        #expect(completions == ["replacement"])
+        #expect(frames.first == 0 && frames.last == 1)
+    }
+
+    @Test func enablingReduceMotionSettlesAnInFlightTransitionOnce() async throws {
+        let saved = Animator.reducesMotion
+        Animator.reducesMotion = { false }
+        let animator = Animator(name: "reduce-in-flight")
+        defer { animator.stop(); Animator.reducesMotion = saved }
+        var frames: [Double] = []
+        var completions = 0
+        animator.run(duration: 20, step: { frames.append($0) }) { completions += 1 }
+        await expectEventually { !frames.isEmpty }
+        Animator.reducesMotion = { true }
+        #expect(await eventually(1) { !animator.isRunning })
+        #expect(frames.last == 1 && completions == 1)
+    }
+
     /// An animation whose completion starts the next one on the same animator keeps running (the frame that ended the
     /// first must not stop the second).
     @Test func aCompletionCanStartTheNextAnimation() async throws {

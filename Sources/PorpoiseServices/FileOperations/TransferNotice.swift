@@ -1,0 +1,279 @@
+import Darwin
+import Foundation
+import PorpoiseCore
+import PorpoiseFileSystem
+
+/// Guarantees for one source. Source writability refers to removing the directory entry.
+public struct TransferNotice: Sendable, Equatable {
+    public let kind: FileOperationKind
+    public let crossVolume: Bool
+    public let sourceReadable: Bool
+    public let sourceWritable: Bool
+    public let destinationWritable: Bool
+    public internal(set) var hasConflict: Bool
+    public internal(set) var replacing: Bool
+    public internal(set) var metadataAtRisk: Bool
+    public let verificationAvailable: Bool
+    private let undoAvailable: Bool
+    public var canUndo: Bool { undoAvailable && canProceed && !replacing && !(requiresCopyThenRemoval && metadataAtRisk) }
+
+    public init(
+        kind: FileOperationKind, crossVolume: Bool, sourceWritable: Bool, destinationWritable: Bool,
+        metadataAtRisk: Bool, verificationAvailable: Bool, canUndo: Bool, sourceReadable: Bool = true,
+        hasConflict: Bool = false, replacing: Bool = false
+    ) {
+        self.hasConflict = hasConflict
+        self.replacing = replacing
+        self.kind = kind
+        self.crossVolume = crossVolume
+        self.sourceReadable = sourceReadable
+        self.sourceWritable = sourceWritable
+        self.destinationWritable = destinationWritable
+        self.metadataAtRisk = metadataAtRisk
+        self.verificationAvailable = verificationAvailable
+        self.undoAvailable = canUndo
+    }
+
+    public fileprivate(set) var alreadyCompleted = false
+
+    public var requiresCopyThenRemoval: Bool { !alreadyCompleted && kind == .move && crossVolume }
+    public var canRemoveOriginal: Bool {
+        !alreadyCompleted && kind == .move && destinationWritable && sourceWritable && (!crossVolume || (verificationAvailable && sourceReadable))
+    }
+    public var canProceed: Bool { !alreadyCompleted && (kind == .copy ? sourceReadable && destinationWritable : canRemoveOriginal) }
+    public var needsConfirmation: Bool { canProceed && metadataAtRisk }
+
+    public var message: String {
+        if alreadyCompleted { return kind == .move ? "Already moved." : "Already copied." }
+        if !destinationWritable { return "Cannot write to the destination. The original will stay in place." }
+        if kind == .move && !sourceWritable { return "Cannot remove the original from its folder. Move blocked." }
+        if kind == .copy && !sourceReadable { return "Cannot read the source. Copy blocked." }
+        if !canProceed { return "Cannot verify the copy. The original will stay in place." }
+        var result = requiresCopyThenRemoval
+            ? "Copy to the other volume, verify the copy, then remove the original only if verification succeeds."
+            : kind == .copy ? "Copy and keep the original." : "Move on the same volume."
+        if replacing {
+            result += " Replace the existing item."
+        } else if hasConflict {
+            result += " An item already exists. Replacing it will prevent Undo for that item."
+        }
+        if metadataAtRisk { result += " The destination may lose metadata such as tags, permissions or resource forks." }
+        if !canUndo { result += " Undo will be unavailable for this item." }
+        return result
+    }
+}
+
+/// Worker-only probes. Use the entry's device (including symlinks), but follow the destination folder.
+struct TransferProbe {
+    var crossVolume: (URL, URL) -> Bool? = { source, folder in
+        var entry = stat(), directory = stat()
+        guard lstat(source.path, &entry) == 0, stat(folder.path, &directory) == 0 else { return nil }
+        return entry.st_dev != directory.st_dev
+    }
+    var writable: (URL) -> Bool = { folder in
+        var info = stat()
+        return stat(folder.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0
+            && access(folder.path, W_OK | X_OK) == 0
+    }
+    var supportsMetadata: (URL) -> Bool = { folder in
+        var volume = statfs()
+        guard statfs(folder.path, &volume) == 0 else { return false }
+        let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return type == "apfs" || type == "hfs"
+    }
+
+    private func removable(_ url: URL, _ info: stat) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        var directory = stat()
+        guard writable(parent), stat(parent.path, &directory) == 0, directory.st_dev == info.st_dev,
+            info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0,
+            directory.st_mode & mode_t(S_ISVTX) == 0 || directory.st_uid == getuid() || info.st_uid == getuid()
+        else { return false }
+        return FileManager.default.isDeletableFile(atPath: url.path)
+    }
+
+    /// The receipt moves every child out of its parent before unlinking it. Check
+    /// even empty directories and hidden entries, without descending through links.
+    private func removableTree(_ root: URL, cancellation: DiskCancellation) -> Bool {
+        var pending = [root]
+        do {
+            while let folder = pending.popLast() {
+                try cancellation.check()
+                guard writable(folder) else { return false }
+                for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+                    try cancellation.check()
+                    let child = folder.appendingPathComponent(name, isDirectory: false)
+                    var info = stat()
+                    guard lstat(child.path, &info) == 0, removable(child, info) else { return false }
+                    if info.st_mode & S_IFMT == S_IFDIR { pending.append(child) }
+                }
+            }
+            return true
+        } catch { return false }
+    }
+
+    /// Confirm the verifier can open the input and read back entries on the destination.
+    /// The initial tree scan uses the receipt's own supported types and link handling.
+    /// Placement takes a fresh receipt. Later checks only rescan removal permissions.
+    private func canVerify(_ source: URL, type: mode_t, folder: URL, scan: DiskCancellation?) -> Bool {
+        guard access(folder.path, R_OK | X_OK) == 0 else { return false }
+        switch type {
+        case S_IFREG:
+            let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var info = stat()
+            return fstat(fd, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+        case S_IFLNK:
+            return (try? FileManager.default.destinationOfSymbolicLink(atPath: source.path)) != nil
+        case S_IFDIR:
+            guard let scan else { return true }
+            return (try? LocalMoveRemovalReceipt(source: source, cancellation: scan)) != nil
+        default: return false
+        }
+    }
+
+    func inspect(
+        _ kind: FileOperationKind, _ source: URL, _ target: URL, replacing: Bool = false,
+        scan: DiskCancellation? = nil, revalidating: Bool = false
+    ) -> TransferNotice {
+        let folder = target.deletingLastPathComponent()
+        var entry = stat(), existing = stat()
+        let found = lstat(source.path, &entry) == 0
+        let conflict = lstat(target.path, &existing) == 0
+        let knownTarget = conflict || errno == ENOENT
+        let crossing = crossVolume(source, folder)
+        let copies = kind == .copy || crossing != false
+        let type = entry.st_mode & S_IFMT
+        let readable = type == S_IFLNK || ((type == S_IFREG || type == S_IFDIR)
+            && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
+        let destination = knownTarget && writable(folder) && (!replacing || (conflict && removable(target, existing)))
+        let removesTree = kind == .move && copies && type == S_IFDIR
+        let sourceWritable = found && removable(source, entry)
+            && (!removesTree || removableTree(source, cancellation: scan ?? DiskCancellation()))
+        return TransferNotice(
+            kind: kind, crossVolume: crossing ?? true, sourceWritable: sourceWritable,
+            destinationWritable: destination, metadataAtRisk: copies && (crossing == nil || !supportsMetadata(folder)),
+            verificationAvailable: found && readable && crossing != nil
+                && canVerify(source, type: type, folder: folder, scan: copies && !revalidating ? scan : nil),
+            canUndo: found && destination && (kind == .copy || crossing != nil), sourceReadable: found && readable,
+            hasConflict: conflict && !FilePath.sameItem(source, target), replacing: replacing)
+    }
+}
+
+extension FileOperationsController {
+    /// Wait only on the worker. Stop and interruption also release a copyfile callback
+    /// when the presentation has not replied or the main queue is busy.
+    func reviewTransfer(
+        _ activity: Activity, sources: [URL], window: AnyObject?,
+        publish: @escaping (Activity) -> TransferNotice?
+    ) -> Bool {
+        let reply = WorkerReply<Bool>()
+        let control = activity.control
+        DispatchQueue.main.async { [weak self, weak activity] in
+            guard let self, let activity, !control.isCancelled, !control.isInterrupted else {
+                reply.finish(false)
+                return
+            }
+            let risk = publish(activity)
+            self.activityDidChange()
+            guard let risk else { reply.finish(true); return }
+            guard activity.allowsAuthorization, let ui = self.ui, !control.isCancelled, !control.isInterrupted else {
+                reply.finish(false)
+                return
+            }
+            activity.state = .waiting
+            self.activityDidChange()
+            ui.confirmTransferRisk(risk, sources: sources, window: window, job: control) { accepted in
+                reply.finish(accepted)
+            }
+        }
+        while !control.isCancelled && !control.isInterrupted {
+            if let accepted = reply.wait() {
+                DispatchQueue.main.async { [weak self, weak activity] in
+                    guard let activity, activity.state == .waiting else { return }
+                    activity.rate.reset()
+                    activity.state = control.isPaused ? .paused : .running
+                    self?.activityDidChange()
+                }
+                return accepted && !control.isCancelled && !control.isInterrupted
+            }
+        }
+        DispatchQueue.main.async { [weak self] in self?.ui?.cancelTransferRisk(for: control) }
+        return false
+    }
+
+    /// Called by the queue worker. Finish the batch review before FileJob can stage the first item.
+    func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
+        let kind = job.kind, urls = job.sources
+        var inspected: [TransferNotice] = []
+        let cancellation = job.control.asDiskCancellation()
+        for source in urls {
+            guard !job.isCancelled, !job.isInterrupted else { return }
+            let target = folder.appendingPathComponent(source.lastPathComponent)
+            if let completed = job.completedTransfers[source], FileJob.itemExists(at: completed) {
+                // Preserve the source index used by FileJob, without requesting a second transfer.
+                var notice = TransferNotice(
+                    kind: kind, crossVolume: false, sourceWritable: false, destinationWritable: false,
+                    metadataAtRisk: false, verificationAvailable: false, canUndo: false, sourceReadable: false)
+                notice.alreadyCompleted = true
+                inspected.append(notice)
+            } else {
+                inspected.append(probe.inspect(kind, source, target, scan: cancellation))
+            }
+        }
+        let notices = inspected
+        let risks = notices.indices.filter { notices[$0].needsConfirmation }
+        let affected = risks.map { urls[$0] }
+        let allowed = reviewTransfer(activity, sources: affected, window: window) { activity in
+            activity.transferNotices = notices
+            activity.notice = activity.transferNoticeText
+            return risks.first.map { notices[$0] }
+        }
+        if !allowed && !job.isInterrupted && !job.isCancelled {
+            job.cancel()
+            DispatchQueue.main.async {
+                activity.notice = "Transfer cancelled before any changes. Metadata loss was not approved for this batch."
+                self.activityDidChange()
+            }
+        }
+        job.transferPlan = notices.map { ($0.crossVolume, allowed && $0.needsConfirmation, $0.canUndo) }
+        job.onResolvedTarget = { [weak activity, weak self] index, target, replacing in
+            guard replacing || notices[index].hasConflict || (urls.count > 1 && notices[index].requiresCopyThenRemoval) else { return }
+            guard let self, let activity else { return }
+            _ = self.reviewTransfer(activity, sources: [], window: window) { activity in
+                activity.transferNotices[index].replacing = replacing
+                let originalName = target.lastPathComponent == urls[index].lastPathComponent
+                activity.transferNotices[index].hasConflict = replacing || (notices[index].hasConflict && originalName)
+                activity.notice = activity.transferNotices[index].message
+                return nil
+            }
+        }
+        job.confirmMetadataLoss = { [weak activity, weak self] index in
+            guard let self, let activity else { return false }
+            return self.reviewTransfer(activity, sources: [urls[index]], window: window) { activity in
+                activity.transferNotices[index].metadataAtRisk = true
+                activity.notice = activity.transferNotices[index].message
+                return activity.transferNotices[index]
+            }
+        }
+        job.validateTransfer = { index, source, target, replacing in
+            let initial = notices[index]
+            guard !initial.alreadyCompleted else {
+                throw FileOperationError.failed("The completed destination disappeared. Review the transfer before retrying.")
+            }
+            let current = probe.inspect(kind, source, target, replacing: replacing, scan: cancellation, revalidating: true)
+            for notice in [initial, current] {
+                guard notice.destinationWritable, kind != .move || notice.sourceWritable else {
+                    throw POSIXError(.EACCES)
+                }
+                guard notice.canProceed else { throw FileOperationError.failed(notice.message) }
+            }
+            guard current.crossVolume == initial.crossVolume,
+                !current.metadataAtRisk || (allowed && initial.needsConfirmation)
+            else { throw FileOperationError.failed("Transfer conditions changed. Review the destination and retry.") }
+            return current.crossVolume
+        }
+    }
+}

@@ -35,9 +35,10 @@ extension ItemListView {
             drawGroupHeader(model.groups[gi].title, in: gr)
         }
         drawLeavingItems()
-        for i in transitionIndexes(in: dirty.insetBy(dx: -40, dy: -4)) {
+        for i in transitionIndexes(in: dirty.insetBy(dx: -40, dy: -4)) where !hiddenItems.contains(i) {
             drawItemInTransition(i, draw: drawItem)
         }
+        drawOverlays()
         if let rb = rubberBand {
             let path = NSBezierPath(rect: rb.insetBy(dx: 0.5, dy: 0.5))
             Theme.selection.withAlphaComponent(0.35).setFill()

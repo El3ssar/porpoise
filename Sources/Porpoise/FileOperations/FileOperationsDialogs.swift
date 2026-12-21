@@ -7,6 +7,61 @@ final class FileOperationsDialogs: FileOperationsUI {
     private let jobsPanel = JobsPanel()
     private var diskFullAlerts: [ObjectIdentifier: NSAlert] = [:]
     private var conflicts: [ObjectIdentifier: ConflictDialog] = [:]
+    private let activeJobs = NSMapTable<JobControl, Activity>.weakToWeakObjects()
+    private var risks: [ObjectIdentifier: (alert: NSAlert, reply: (Bool) -> Void)] = [:]
+    var presentRisk: ((NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
+
+    static func explicitDecision(_ title: String, detail: String, action: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        let proceed = alert.addButton(withTitle: action)
+        proceed.hasDestructiveAction = true
+        proceed.keyEquivalent = ""
+        return alert
+    }
+
+    func confirmTransferRisk(
+        _ notice: TransferNotice, sources: [URL], window: AnyObject?, job: JobControl, completion: @escaping (Bool) -> Void
+    ) {
+        guard notice.needsConfirmation, !sources.isEmpty, !job.isCancelled, !job.isInterrupted else {
+            completion(false)
+            return
+        }
+        let activity = activeJobs.object(forKey: job)
+        let affected = Set(sources)
+        let messages = activity.map { activity in
+            zip(activity.sources, activity.transferNotices).compactMap { source, item in
+                affected.contains(source) ? source.path + "\n" + item.message : nil
+            }
+        } ?? []
+        let alert = Self.explicitDecision(
+            "Continue with possible metadata loss?",
+            detail: (messages.count > 1 ? "Review the risks for each item." : notice.message) + " Undo cannot restore lost metadata or replaced items.",
+            action: "Continue")
+        let details = messages.count > 1 ? messages : sources.map(\.path)
+        alert.accessoryView = Self.detailsView(details.joined(separator: "\n\n"), label: "Affected items")
+        let key = ObjectIdentifier(job)
+        risks[key] = (alert, completion)
+        let respond: (NSApplication.ModalResponse) -> Void = { [weak self, weak alert] result in
+            guard let self, self.risks[key]?.alert === alert, let pending = self.risks.removeValue(forKey: key) else { return }
+            pending.reply(result == .alertSecondButtonReturn && !job.isCancelled && !job.isInterrupted)
+        }
+        if let presentRisk { presentRisk(alert, respond) }
+        else if let owner = sheetOwner(window, requiresVisible: true) { alert.beginSheetModal(for: owner, completionHandler: respond) }
+        else { respond(.abort) }
+    }
+
+    func cancelTransferRisk(for job: JobControl) {
+        guard let pending = risks.removeValue(forKey: ObjectIdentifier(job)) else { return }
+        let sheet = pending.alert.window
+        sheet.sheetParent?.endSheet(sheet, returnCode: .abort)
+        sheet.orderOut(nil)
+        pending.reply(false)
+    }
+
     var reviewsAppCleanup: Bool { true }
 
     /// Disk-space sheets need an on-screen owner; an explicitly requested error list retains its supplied owner.
@@ -16,7 +71,7 @@ final class FileOperationsDialogs: FileOperationsUI {
         return ActivityWindowController.shared.window
     }
 
-    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping ([URL]?) -> Void) {
+    func reviewAppCleanup(_ items: [URL], window: AnyObject?, completion: @escaping (ReviewedTrash?) -> Void) {
         let applications = items.filter { $0.pathExtension.lowercased() == "app" }
         let env = ProcessInfo.processInfo.environment
         let libraries = Settings.isTesting ? TestEnvironment.cleanupLibrary.value(in: env).map { [URL(fileURLWithPath: $0)] } : nil
@@ -67,6 +122,11 @@ final class FileOperationsDialogs: FileOperationsUI {
         }
         a.messageText = errs.count > 1 ? "\(errs.count) items could not be processed." : "The operation could not be completed."
         a.informativeText = "Review the details below."
+        a.accessoryView = detailsView(errs.joined(separator: "\n\n"), label: "Operation error details")
+        return a
+    }
+
+    static func detailsView(_ text: String, label: String) -> NSScrollView {
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 500, height: 180))
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -83,15 +143,27 @@ final class FileOperationsDialogs: FileOperationsUI {
         details.textContainer?.widthTracksTextView = true
         details.textContainer?.lineBreakMode = .byCharWrapping
         details.layoutManager?.allowsNonContiguousLayout = true
-        details.setAccessibilityLabel("Operation error details")
-        details.string = errs.joined(separator: "\n\n")
+        details.setAccessibilityLabel(label)
+        details.string = text
         scroll.documentView = details
-        a.accessoryView = scroll
-        return a
+        return scroll
+    }
+
+    static func conflictDialog(_ info: ConflictInfo, kind: FileOperationKind) -> ConflictDialog {
+        let dialog = ConflictDialog(info: info, kind: kind)
+        if info.source.url.isFileURL && info.destination.url.isFileURL, let content = dialog.window.contentView {
+            let size = content.bounds.size
+            dialog.window.setContentSize(CGSize(width: size.width, height: size.height + 24))
+            let warning = NSTextField(labelWithString: "Undo cannot restore replaced items, including replacements inside merged folders.")
+            warning.font = .systemFont(ofSize: Tokens.FontSize.small)
+            warning.frame = CGRect(x: 20, y: size.height - 6, width: size.width - 40, height: 18)
+            content.addSubview(warning)
+        }
+        return dialog
     }
 
     func resolveConflict(_ info: ConflictInfo, kind: FileOperationKind) -> ConflictAnswer {
-        ConflictDialog(info: info, kind: kind).run()
+        Self.conflictDialog(info, kind: kind).run()
     }
 
     func resolveConflict(
@@ -99,7 +171,7 @@ final class FileOperationsDialogs: FileOperationsUI {
     ) {
         let key = ObjectIdentifier(job)
         let began = ProcessInfo.processInfo.systemUptime
-        let dialog = ConflictDialog(info: info, kind: kind)
+        let dialog = Self.conflictDialog(info, kind: kind)
         let constructed = ProcessInfo.processInfo.systemUptime
         conflicts[key] = dialog
         dialog.present(on: window as? NSWindow) { [weak self] answer in
@@ -145,6 +217,10 @@ final class FileOperationsDialogs: FileOperationsUI {
     }
 
     func showTransferErrors(_ activity: Activity, window: AnyObject?) {
+        if activity.requiresReviewBeforeRetry {
+            showErrors(activity.errors, window: window)
+            return
+        }
         // Google Forms and the like can't be copied out: a calm line in the window, not an error sheet.
         if let notice = CloudExportSkip.notice(errors: activity.errors, names: activity.failedSources.map(Activity.name)),
             let c = ((window as? NSWindow)?.windowController as? MainWindowController)?.view
@@ -247,6 +323,7 @@ final class FileOperationsDialogs: FileOperationsUI {
                 job.chunkDelay = min(1, max(0, delay))
             }
         }
+        activeJobs.setObject(activity, forKey: activity.control)
         jobsPanel.add()
         let window = activity.originWindow as? NSWindow
         SystemIntegration.FirstNeed.appManagement(activity.kind, activity.sources) { Self.explainAppManagement(on: window) }
@@ -267,6 +344,7 @@ final class FileOperationsDialogs: FileOperationsUI {
     }
     func jobProgressed(_ activity: Activity, _ progress: JobProgress) {}
     func jobFinished(_ activity: Activity) {
+        activeJobs.removeObject(forKey: activity.control)
         jobsPanel.finish()
         DispatchQueue.main.async {
             guard FileOperationsController.shared.activities.contains(where: { $0 === activity }), activity.state == .completed

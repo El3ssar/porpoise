@@ -240,6 +240,19 @@ public final class DirectoryModel {
         if token == loadToken, pendingLocalSnapshot != nil { localSnapshotValidation = validation } else { validation.cancel() }
     }
     public var props: ViewProperties {
+        get { displayedProps }
+        set {
+            // A folder may finish loading behind search. An explicit choice wins
+            // whether the listing arrives before or after the search closes.
+            if newValue.mode != displayedProps.mode || newValue.previews != displayedProps.previews {
+                dynamicViewPending = false
+            }
+            displayedProps = newValue
+        }
+    }
+
+    // Installing a folder style or a temporary override isn't user input.
+    private var displayedProps: ViewProperties {
         didSet {
             guard props != oldValue else { return }
             // Item counts include hidden items only while they are shown.
@@ -260,9 +273,12 @@ public final class DirectoryModel {
     /// Search results replace the folder listing while set (Search bar).
     public var searchResults: [FileItem]? {
         didSet {
+            pendingSearchRowsReady = nil
             searchSortGeneration += 1  // results still being sorted are out of date
-            if !applyingSortedResults { searchSortWork?.cancel(); searchSortWork = nil }
-            if applyingSortedResults { return }
+            if searchResults == nil { displayedSearch = nil }
+            searchSortWork?.cancel()
+            searchSortWork = nil
+            if deferringSearchRebuild { return }
             // A search's next batch adds to the last: only the new results are sorted, then merged in, so thousands
             // of results don't make each batch stall the window.
             if let new = searchResults, let old = oldValue, !old.isEmpty, new.count > old.count,
@@ -278,7 +294,43 @@ public final class DirectoryModel {
     /// Bumped whenever the results change: a sort of older ones finishing later is dropped.
     private var searchSortGeneration = 0
     private var searchSortWork: DiskCancellation?
-    private var applyingSortedResults = false
+    private var deferringSearchRebuild = false
+    private var displayedSearch: (items: [FileItem], matches: SearchMatches?)?
+
+    private func setSearchResultsWithoutRebuilding(_ items: [FileItem]) {
+        deferringSearchRebuild = true
+        searchResults = items
+        deferringSearchRebuild = false
+    }
+
+    /// Tag preparation can still be outstanding after the batch was accepted.
+    /// Keep the displayed batch as the input for later filter and style changes.
+    public func cancelPendingSearchRows() {
+        guard isSearching, rowPreparation != nil else { return }
+        cancelRowPreparation()
+        sortedTop = nil
+        searchMatches = displayedSearch?.matches
+        setSearchResultsWithoutRebuilding(displayedSearch?.items ?? [])
+        finishRowRefresh()
+        deliverPendingLoad()
+    }
+
+    // Tag preparation may outlive apply(). A rebuild with the same results (e.g. a
+    // style change) carries the completion forward, a replacement batch drops it.
+    private var pendingSearchRowsReady: (() -> Void)?
+
+    public func whenSearchRowsReady(_ ready: @escaping () -> Void) {
+        guard isSearching else { return }
+        if rowPreparation == nil { ready() } else { pendingSearchRowsReady = ready }
+    }
+
+    private func rowsRebuilt() {
+        displayedSearch = searchResults.map { ($0, searchMatches) }
+        onChange?()  // The pane needs frames for the new rows before restoring scroll.
+        guard rowPreparation == nil, let ready = pendingSearchRowsReady else { return }
+        pendingSearchRowsReady = nil
+        ready()
+    }
 
     /// Sorts `items` off the main thread (thousands of results take a while), then hands over a closure that shows
     /// them, to call at once (between a snapshot and an animation). Results newer than these, or none (the search was
@@ -288,9 +340,16 @@ public final class DirectoryModel {
         let work = DiskCancellation()
         searchSortWork = work
         let p = props, choice = Settings.shared.sortingChoice, sizes = folderCounts
-        guard p.sortRole != .tags else { return show { self.searchResults = items } }  // tags are read here
         searchSortGeneration += 1
         let g = searchSortGeneration
+        if p.sortRole == .tags {
+            show {
+                guard !work.isCancelled, g == self.searchSortGeneration else { return }
+                self.searchSortWork = nil
+                self.searchResults = items  // Tag ordering happens during row preparation.
+            }
+            return
+        }
         // Growing results (the same search's next batch): only what's new is sorted, then merged in.
         let old = searchResults ?? [], kept = sortedTop
         let grows = !old.isEmpty && kept != nil && items.count >= old.count && old.indices.allSatisfy { items[$0] == old[$0] }
@@ -313,9 +372,7 @@ public final class DirectoryModel {
                     self.fileKeyCache.merge(Dictionary(zip(urls, keys), uniquingKeysWith: { first, _ in first })) { _, new in new }
                     // Sorted with other settings meanwhile (the view's sort changed): sorted again here.
                     guard Self.sortsAlike(self.props, p), choice == Settings.shared.sortingChoice else { return self.searchResults = items }
-                    self.applyingSortedResults = true
-                    self.searchResults = items
-                    self.applyingSortedResults = false
+                    self.setSearchResultsWithoutRebuilding(items)
                     self.sortedTop = top
                     self.rebuild(keepingOrder: true)
                 }
@@ -381,8 +438,10 @@ public final class DirectoryModel {
         cancelLocalSnapshotValidation()
         items = edit.apply(to: items, in: location)
         for (folder, list) in children { children[folder] = edit.apply(to: list, in: folder) }
-        selection.subtract(edit.removed)
-        if let c = currentURL, edit.removed.contains(c) { currentURL = nil }
+        if !edit.removed.isEmpty {
+            updateSelection(selection.subtracting(edit.removed), pruning: true)
+            if let current = focusedURL, edit.removed.contains(current) { focusedURL = nil }
+        }
         rebuild()
     }
 
@@ -413,11 +472,43 @@ public final class DirectoryModel {
 
     /// Constant-time invalidation for selection-dependent UI caches.
     public private(set) var selectionRevision: UInt64 = 0
-    public var selection: Set<URL> = [] {
-        didSet { if selection != oldValue { selectionRevision &+= 1; selectionSnapshotCache = nil; onSelectionChanged?() } }
+    /// Listing reconciliation invalidates selection caches too, but doesn't
+    /// supersede a pending history or search restoration.
+    public private(set) var selectionIntentRevision: UInt64 = 0
+    private var selectedURLs: Set<URL> = []
+    private var focusedURL: URL?
+
+    public var selection: Set<URL> {
+        get { selectedURLs }
+        set { updateSelection(newValue, pruning: false) }
     }
-    public var currentURL: URL?
-    public var anchorURL: URL?
+
+    private func updateSelection(_ urls: Set<URL>, pruning: Bool) {
+        // A click or boundary key can reaffirm the only visible row of a
+        // partial listing. Count that intent without republishing the selection.
+        if !pruning { selectionIntentRevision &+= 1 }
+        guard urls != selectedURLs else { return }
+        selectedURLs = urls
+        selectionRevision &+= 1
+        selectionSnapshotCache = nil
+        onSelectionChanged?()
+    }
+
+    public var currentURL: URL? {
+        get { focusedURL }
+        set {
+            selectionIntentRevision &+= 1
+            focusedURL = newValue
+        }
+    }
+    public var anchorURL: URL? {
+        didSet { if anchorURL != oldValue { selectionIntentRevision &+= 1 } }
+    }
+
+    private func reconcileSelection(with alive: Set<URL>, prune: Bool = true, clearCurrent: Bool = true) {
+        if prune { updateSelection(selection.intersection(alive), pruning: true) }
+        if clearCurrent, let current = focusedURL, !alive.contains(current) { focusedURL = nil }
+    }
 
     public var onChange: (() -> Void)?
     /// Fractions changed without changing row content, order or geometry.
@@ -485,7 +576,7 @@ public final class DirectoryModel {
         let libraryEnabled = !Settings.store.bool(forKey: Self.applicationFilesKey)
         self.libraryPresentationEnabled = libraryEnabled
         self.source = LocationContentSources.source(for: location, allowAppLibrary: libraryEnabled)
-        self.props = ViewStyleStore().style(for: location)
+        self.displayedProps = ViewStyleStore().style(for: location)
         source.retainMetadata(for: [location])
         gitSettingsObserver = NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] note in
             guard let change = SettingsChange(note) else { return }  // Malformed payloads are ignored here.
@@ -509,7 +600,7 @@ public final class DirectoryModel {
         searchOverride = ViewOverride()
         dynamicViewPending = true
         columnOverride = ViewOverride()
-        props = inColumns(ViewStyleStore().style(for: location))
+        displayedProps = inColumns(ViewStyleStore().style(for: location))
         if !isLoading { applyDynamicView() }
         if isSearching { showSearchView() }
     }
@@ -521,12 +612,14 @@ public final class DirectoryModel {
             p.mode = .details
             if !p.roles(for: .details).contains(.path) { p.setRoles([.path, .modificationTime], for: .details) }
         }
-        props = p
+        displayedProps = p
     }
 
     /// Search closed: back to the folder's own view (what the user changed meanwhile stays).
     public func endSearchView() {
-        props = searchOverride.removed(from: props)
+        displayedProps = searchOverride.removed(from: props)
+        // A media folder may have finished loading behind the search results.
+        if !loadingListing { applyDynamicView() }
     }
 
     // MARK: Location
@@ -552,13 +645,16 @@ public final class DirectoryModel {
             currentURL = nil
             anchorURL = nil
             items = []
+            // A failed first page may end without delivering an item snapshot.
+            rows = []
+            groups = []
             searchMatches = nil
             searchResults = nil
             dynamicOverride = ViewOverride()
             searchOverride = ViewOverride()
             dynamicViewPending = true
             columnOverride = ViewOverride()
-            props = inColumns(ViewStyleStore().style(for: url))
+            displayedProps = inColumns(ViewStyleStore().style(for: url))
             let replacement = sourceFactory(url, appLibraryPresentationEnabled)
             replacement.retainMetadata(for: [url])
             source = replacement
@@ -751,7 +847,7 @@ public final class DirectoryModel {
             if shown, items != listed {
                 remoteUpdate {
                     items = listed
-                    if keepSelection { selection.formIntersection(Set(allLoadedURLs())) }
+                    if keepSelection { reconcileSelection(with: Set(allLoadedURLs()), clearCurrent: false) }
                     rebuild()
                 }
             } else if !shown {
@@ -816,7 +912,7 @@ public final class DirectoryModel {
         items = traits.optimisticEdits ? withEdits(listing.items, in: url) : listing.items
         if let kids = listing.children { children = keepingExpanded(kids) }
         loadingListing = false
-        if traits.dynamicView { applyDynamicView() }
+        if traits.dynamicView && !isSearching { applyDynamicView() }
         if traits.folderCounts { forgetFolderCounts(changedSince: changedOnly ? before : nil) }
         loadError = listing.error?.message
         blockedByPrivacy = listing.error == .privacy
@@ -828,9 +924,8 @@ public final class DirectoryModel {
         if !preparesLocalRows,
             (traits.prunesSelection && keepSelection && !selection.isEmpty) || (traits.clearsCurrentItem && currentURL != nil)
         {
-            let alive = Set(allLoadedURLs())
-            if traits.prunesSelection, keepSelection { selection = selection.intersection(alive) }
-            if traits.clearsCurrentItem, let c = currentURL, !alive.contains(c) { currentURL = nil }
+            reconcileSelection(with: Set(allLoadedURLs()), prune: traits.prunesSelection && keepSelection,
+                               clearCurrent: traits.clearsCurrentItem)
         }
         rebuild()
         guard token == loadToken else { return }
@@ -851,7 +946,7 @@ public final class DirectoryModel {
         guard items != listed else { return }
         let change = {
             self.items = listed
-            if complete && keepSelection { self.selection.formIntersection(Set(self.allLoadedURLs())) }
+            if complete && keepSelection { self.reconcileSelection(with: Set(self.allLoadedURLs()), clearCurrent: false) }
             self.rebuild()
         }
         // Drive's answer to a folder painted from its saved listing: the differences glide in.
@@ -912,6 +1007,19 @@ public final class DirectoryModel {
         if isLoading { loadedNotificationPending = true } else { onLoaded?() }
     }
 
+    private func finishRowRefresh() {
+        guard refreshingRowsPending, !loadingListing else { return }
+        localSnapshotRefresh = false
+        refreshingRowsPending = false
+        isRefreshing = false
+    }
+
+    private func deliverPendingLoad() {
+        guard loadedNotificationPending else { return }
+        loadedNotificationPending = false
+        notifyLoaded()
+    }
+
     private func prepareLocalRows(keepingOrder: Bool) {
         let generation = rowPreparationGeneration
         let snapshot = DirectoryModelPreparation(
@@ -926,8 +1034,7 @@ public final class DirectoryModel {
             guard let self, generation == self.rowPreparationGeneration else { return }
             self.rowPreparation = nil
             // Selection can change while the old rows remain visible during preparation.
-            self.selection.formIntersection(result.alive)
-            if let current = self.currentURL, !result.alive.contains(current) { self.currentURL = nil }
+            self.reconcileSelection(with: result.alive)
             self.sortedTop = result.top
             self.rows = result.rows
             self.groups = result.groups
@@ -936,17 +1043,10 @@ public final class DirectoryModel {
             self.fileKeyCache = result.keyCache
             self.rowIndex = result.rowIndex
             self.rowIndexByPath = result.rowIndexByPath
-            if self.refreshingRowsPending, !self.loadingListing {
-                self.localSnapshotRefresh = false
-                self.refreshingRowsPending = false
-                self.isRefreshing = false
-            }
+            self.finishRowRefresh()
             self.requestFolderCounts()
-            self.onChange?()
-            if self.loadedNotificationPending {
-                self.loadedNotificationPending = false
-                self.notifyLoaded()
-            }
+            self.rowsRebuilt()
+            self.deliverPendingLoad()
         }
     }
 
@@ -1003,11 +1103,8 @@ public final class DirectoryModel {
         rows = assembly.rows
         groups = assembly.groups
         requestFolderCounts()
-        onChange?()
-        if loadedNotificationPending {
-            loadedNotificationPending = false
-            notifyLoaded()
-        }
+        rowsRebuilt()
+        deliverPendingLoad()
     }
 
     // MARK: Folder sizes (Details "Size" column shows item counts, Dolphin's default)
@@ -1089,7 +1186,7 @@ public final class DirectoryModel {
                 p.mode = .icons
                 p.previews = true
             }
-            props = p
+            displayedProps = p
         }
     }
 
@@ -1370,7 +1467,7 @@ public final class DirectoryModel {
     public func showProps(_ p: ViewProperties) {
         dynamicViewPending = false
         if p.mode != .columns { browsesColumns = false }
-        props = inColumns(p)
+        displayedProps = inColumns(p)
     }
 
     public func saveProps() {
@@ -1406,7 +1503,7 @@ public final class DirectoryModel {
 
     private func applyColumnMode() {
         let p = inColumns(columnOverride.isEmpty ? props : columnOverride.removed(from: props))
-        if p != props { props = p }
+        if p != props { displayedProps = p }
     }
 
     /// Shows `other`'s listing of this same folder at once, while this model reads its own: in Column view a column

@@ -17,12 +17,14 @@ public final class DriveCloudBackend: CloudBackend {
     private var unreachableParents: Set<String> = []
     /// Where account pictures are kept between launches.
     private let avatarFolder: URL
+    private let automaticQuota: Bool
 
     @MainActor
-    public init(store: DriveAccountStore, avatarFolder: URL? = nil) {
+    public init(store: DriveAccountStore, avatarFolder: URL? = nil, automaticQuota: Bool = true) {
+        self.automaticQuota = automaticQuota
         self.store = store
         self.avatarFolder = avatarFolder ?? Settings.cachesFolder.appendingPathComponent("avatars")
-        quotaRefresh = CloudQuotaRefresh { [weak self] in self?.refreshQuotas(recount: false) }
+        if automaticQuota { quotaRefresh = CloudQuotaRefresh { [weak self] in self?.refreshQuotas(recount: false) } }
         watch = store.objectWillChange.sink { [weak self] _ in
             // Published values change after this fires.
             DispatchQueue.main.async { self?.storeChanged() }
@@ -68,7 +70,7 @@ public final class DriveCloudBackend: CloudBackend {
     }
 
     @MainActor private func fetchDetails(_ id: UUID, recount: Bool = true) {
-        guard let client = store.client(for: id), fetching.insert(id).inserted else { return }
+        guard automaticQuota, let client = store.client(for: id), fetching.insert(id).inserted else { return }
         let known = recount ? nil : details[id]?.drives
         Task { @MainActor [weak self] in
             defer { self?.fetching.remove(id) }

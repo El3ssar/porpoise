@@ -4,27 +4,39 @@ import PorpoiseServices
 
 protocol SearchBarDelegate: AnyObject {
     func searchBar(_ bar: SearchBar, search text: String, everywhere: Bool, contents: Bool)
+    func searchBarEditing(_ bar: SearchBar)
     func searchBarClosed(_ bar: SearchBar)
     /// How to use the operator being typed (ext:, size:…), or what's wrong with it; nil when there's nothing to say.
     func searchBar(_ bar: SearchBar, hint: String?)
 }
 
-/// Dolphin's search bar (Ctrl+F): field, Here / Everywhere, Names / + Contents (always in view), close.
+/// Dolphin's search bar (Ctrl+F): field, Here / Everywhere, Filename / Contents, close.
 final class SearchBar: NSView, NSSearchFieldDelegate {
+    static let debounceSeconds = 0.3
     weak var delegate: SearchBarDelegate?
     let field = NSSearchField()
     private let hereButton = FlatButton(icon: "folder", title: "Here")
     private let everywhereButton = FlatButton(icon: "system-search", title: "Everywhere")
-    private let namesButton = FlatButton(icon: "edit-rename", title: "Names")
-    private let contentsButton = FlatButton(icon: "document-preview", title: "+ Contents")
+    private let namesButton = FlatButton(icon: "edit-rename", title: "Filename")
+    private let contentsButton = FlatButton(icon: "document-preview", title: "Contents")
+    let patternButton = FlatButton(icon: nil, title: "Pattern", tooltip: "Use a regular expression on each line")
+    var pattern = false {
+        didSet {
+            guard oldValue != pattern else { return }
+            updateButtons()
+            updatePlaceholder()
+            if contents && cloudService == nil { fire() }
+        }
+    }
     private let closeButton = FlatButton(icon: "dialog-close", tooltip: "Quit Searching")
     private let optionsButton = FlatButton(icon: "view-filter", tooltip: "Search Options")
-    /// The whole home folder (Spotlight), or the folder shown.
+    /// The home folder, or the folder shown.
     var everywhere = false { didSet { if everywhere != oldValue { updateButtons(); updatePlaceholder(); fire() } } }
-    /// Names and contents (+ Contents), or names only.
+    /// Local modes are exclusive. Cloud providers retain combined searches.
     var contents = false {
         didSet {
             guard contents != oldValue else { return }
+            updateTooltips()
             updatePlaceholder()
             updateButtons()
             fire()
@@ -42,6 +54,9 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     var cloudService: String? {
         didSet {
             guard cloudService != oldValue else { return }
+            namesButton.title = cloudService == nil ? "Filename" : "Names"
+            contentsButton.title = cloudService == nil ? "Contents" : "+ Contents"
+            updateButtons()
             updateTooltips()
             updatePlaceholder()
         }
@@ -55,9 +70,11 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
             contentsButton.toolTip = "Also find files by the text inside them (\(service) searches their contents)"
             return
         }
-        everywhereButton.toolTip = "Search your whole home folder (Spotlight)"
+        everywhereButton.toolTip = contents
+            ? "Search downloaded files in your home folder. If the read limit is reached, use Here to search a smaller folder."
+            : "Search your whole home folder"
         namesButton.toolTip = "Find names. Indexed search supports ext:pdf, path:work, size:>10mb, dm:today, folder:, file:, regex:pattern"
-        contentsButton.toolTip = "Also find files by the text inside them (shown as Content matches)"
+        contentsButton.toolTip = "Find text inside files"
         hereButton.toolTip = "Limit the search to “\(scopeFolder?.lastPathComponent ?? "")” and its subfolders"
     }
 
@@ -70,16 +87,24 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         }
         let scope = everywhere ? FileManager.default.homeDirectoryForCurrentUser : scopeFolder
         let indexed = !contents && (scope.map { SearchIndex.shared.hasReadySnapshot(for: $0) } ?? false)
-        field.placeholderString = contents ? "Search names and contents…" : indexed ? "Search the index — try ext:pdf size:>10mb dm:today" : "Search…"
+        field.placeholderString = contents ? (pattern ? "Search contents by pattern…" : "Search file contents…") : indexed ? "Search the index — try ext:pdf size:>10mb dm:today" : "Search…"
         field.toolTip =
             contents
             ? nil
             : (indexed ? SearchIndex.shared.statusText + "\n" : "") + "Operators: " + IndexQuery.operators.joined(separator: " ")
                 + " · ⌥⎋ completes them"
     }
-    private var debounce: Timer?
-    /// Typing waits this long before searching.
-    private static let debounceDelay: TimeInterval = 0.3
+    private var pending: DispatchWorkItem?
+    private var pendingLocalEdit = false
+    private var hasSubmittedQuery = false
+    private var folderSession = SearchRunner.FolderSession()
+    private var composing: Bool { (field.currentEditor() as? NSTextView)?.hasMarkedText() == true }
+
+    func cancelPending() {
+        pending?.cancel()
+        pending = nil
+        pendingLocalEdit = false
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -90,18 +115,21 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         field.sendsWholeSearchString = false
         hereButton.onClick = { [weak self] in self?.everywhere = false }
         everywhereButton.onClick = { [weak self] in self?.everywhere = true }
-        everywhereButton.toolTip = "Search your whole home folder (Spotlight)"
         namesButton.onClick = { [weak self] in self?.contents = false }
         namesButton.toolTip = "Find names. Indexed search supports ext:pdf, path:work, size:>10mb, dm:today, folder:, file:, regex:pattern"
-        contentsButton.onClick = { [weak self] in self.map { $0.contents.toggle() } }
-        contentsButton.toolTip = "Also find files by the text inside them (shown as Content matches)"
+        contentsButton.onClick = { [weak self] in
+            guard let self else { return }
+            self.contents = self.cloudService == nil || !self.contents
+        }
+        patternButton.onClick = { [weak self] in self?.pattern.toggle() }
+        contentsButton.toolTip = "Find text inside files"
         indexObserver = NotificationCenter.default.addObserver(forName: SearchIndex.changed, object: nil, queue: .main) { [weak self] _ in
             self?.updatePlaceholder()
         }
         closeButton.onClick = { [weak self] in self.map { $0.delegate?.searchBarClosed($0) } }
         optionsButton.showsMenuIndicator = true
         optionsButton.menuProvider = { [weak self] in self?.optionsMenu() }
-        for v in [field, hereButton, everywhereButton, namesButton, contentsButton, closeButton, optionsButton] as [NSView] { addSubview(v) }
+        for v in [field, hereButton, everywhereButton, namesButton, contentsButton, patternButton, closeButton, optionsButton] as [NSView] { addSubview(v) }
         updateButtons()
         updateTooltips()
     }
@@ -117,6 +145,9 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         everywhereButton.isToggled = everywhere
         namesButton.isToggled = !contents
         contentsButton.isToggled = contents
+        patternButton.isToggled = pattern
+        patternButton.isHidden = !contents || cloudService != nil
+        needsLayout = true
     }
 
     /// Between where to search and what to search: a thin line.
@@ -125,7 +156,8 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     override func layout() {
         super.layout()
         let h = bounds.height
-        let buttons = [hereButton, everywhereButton, namesButton, contentsButton]
+        let showPattern = contents && cloudService == nil
+        let buttons = [hereButton, everywhereButton, namesButton, contentsButton] + (showPattern ? [patternButton] : [])
         let required = buttons.reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width } + 220
         let compact = bounds.width < required
         buttons.forEach { $0.isHidden = compact }
@@ -138,7 +170,9 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
             return
         }
         var x = closeButton.frame.minX - 6
-        for b in [contentsButton, namesButton, nil, everywhereButton, hereButton] {
+        var controls: [FlatButton?] = [contentsButton, namesButton, nil, everywhereButton, hereButton]
+        if showPattern { controls.insert(patternButton, at: 0) }
+        for b in controls {
             guard let b else {
                 dividerX = round(x - 6) + 0.5
                 x -= 16
@@ -171,8 +205,10 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     private func optionsMenu() -> NSMenu {
         let menu = NSMenu()
         for (title, tag, selected) in [
-            ("This Folder", 0, !everywhere), ("Everywhere", 1, everywhere), ("Names Only", 2, !contents), ("Names and Contents", 3, contents),
+            ("This Folder", 0, !everywhere), ("Everywhere", 1, everywhere), (cloudService == nil ? "Filename" : "Names Only", 2, !contents),
+            (cloudService == nil ? "Contents" : "Names and Contents", 3, contents), ("Pattern", 4, pattern),
         ] {
+            if tag == 4 && (!contents || cloudService != nil) { continue }
             if tag == 2 { menu.addItem(.separator()) }
             let item = NSMenuItem(title: title, action: #selector(chooseOption(_:)), keyEquivalent: "")
             item.target = self; item.tag = tag; item.state = selected ? .on : .off
@@ -182,17 +218,59 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     }
 
     @objc private func chooseOption(_ item: NSMenuItem) {
-        if item.tag < 2 { everywhere = item.tag == 1 } else { contents = item.tag == 3 }
+        if item.tag == 4 { pattern.toggle() } else if item.tag < 2 { everywhere = item.tag == 1 } else { contents = item.tag == 3 }
         field.window?.makeFirstResponder(field)
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        delegate?.searchBar(self, hint: contents || cloudService != nil ? nil : IndexQuery.hint(for: field.stringValue))
-        debounce?.invalidate()
-        let scope = everywhere ? FileManager.default.homeDirectoryForCurrentUser : scopeFolder
-        let ready = cloudService == nil && (scope.map { SearchIndex.shared.hasReadySnapshot(for: $0) } ?? false)
-        debounce = Timer.scheduledTimer(withTimeInterval: (!contents && ready ? 0.015 : Self.debounceDelay), repeats: false) { [weak self] _ in
-            self?.fire()
+        let text = field.stringValue
+        let delayed = contents || cloudService != nil
+        let marked = composing
+        // The first edit already retired the old rows. The queued work reads
+        // the latest field value, so a burst needs only one cancellation,
+        // status update and operator parse. Marked text and clear still win.
+        if !delayed && !marked && !text.isEmpty && pendingLocalEdit { return }
+        cancelPending()
+        // Keep content and cloud results updating until the replacement actually fires.
+        // On clear, leave the current rows available for the folder transition.
+        // Retiring an empty search invalidates the entire directory view.
+        // Leave it alone until there is actually a runner or rows to retire.
+        if !delayed && hasSubmittedQuery && (marked || !text.isEmpty) {
+            hasSubmittedQuery = false
+            delegate?.searchBarEditing(self)
+        }
+        guard !marked else { return }
+        if text.isEmpty { return fire() }
+        if delayed { delegate?.searchBar(self, hint: nil) }
+        let work = DispatchWorkItem(qos: delayed ? .unspecified : .userInteractive) { [weak self] in
+            guard let self else { return }
+            if delayed { return self.fire() }
+            if self.everywhere {
+                self.delegate?.searchBar(self, hint: IndexQuery.hint(for: self.field.stringValue))
+                return self.fire()
+            }
+            SearchRunner.withFilenameEdit {
+                self.fire()
+                self.delegate?.searchBar(self, hint: IndexQuery.hint(for: self.field.stringValue))
+            }
+        }
+        pending = work
+        pendingLocalEdit = !delayed
+        if delayed {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.debounceSeconds, execute: work)
+        } else {
+            // Take the first opportunity after the editing stack unwinds. AppKit
+            // can service run-loop blocks before draining pending main-queue
+            // drawing work, or already be draining the queue during this edit.
+            // fire() clears pending, so only one callback can submit this edit.
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { [weak self, weak work] in
+                guard let self, let work, self.pending === work else { return }
+                work.perform()
+            }
+            DispatchQueue.main.async { [weak self, weak work] in
+                guard let self, let work, self.pending === work else { return }
+                work.perform()
+            }
         }
     }
 
@@ -206,23 +284,31 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.cancelOperation(_:)) { debounce?.invalidate(); delegate?.searchBarClosed(self); return true }
+        guard !composing else { return false }
+        if sel == #selector(NSResponder.cancelOperation(_:)) { cancelPending(); delegate?.searchBarClosed(self); return true }
         if sel == #selector(NSResponder.insertNewline(_:)) { fire(); NotificationCenter.default.post(name: .focusView, object: window); return true }
         return false
     }
 
     /// Searches now; a pending debounced search is dropped so it doesn't run the same query again.
     func fire() {
-        debounce?.invalidate()
-        debounce = nil
-        delegate?.searchBar(self, search: field.stringValue, everywhere: everywhere, contents: contents)
+        cancelPending()
+        guard !composing else { return }
+        let text = field.stringValue
+        hasSubmittedQuery = !text.isEmpty
+        if !hasSubmittedQuery { folderSession = SearchRunner.FolderSession() }
+        folderSession.withSearch {
+            delegate?.searchBar(self, search: text, everywhere: everywhere, contents: contents)
+        }
     }
 
     func focus() { window?.makeFirstResponder(field) }
 
     func clear() {
-        debounce?.invalidate()
-        debounce = nil
+        cancelPending()
+        hasSubmittedQuery = false
+        folderSession = SearchRunner.FolderSession()
         field.stringValue = ""
+        if !isHidden { delegate?.searchBar(self, search: "", everywhere: everywhere, contents: contents) }
     }
 }

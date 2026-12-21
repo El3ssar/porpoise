@@ -40,7 +40,6 @@ final class ColumnPreviewView: NSView {
         self.container = container
         // A delayed column-selection callback may arrive after the tab left its window.
         guard !isParked else { return }
-        guard url != shownURL else { return }
         shownURL = url
         information.show(hovered: nil, container: container)
     }

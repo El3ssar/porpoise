@@ -136,6 +136,30 @@ import Testing
                 dialog.window.appearance = appearance
                 let content = try #require(dialog.window.contentView)
                 content.layoutSubtreeIfNeeded()
+                let labels = content.subviews.compactMap { $0 as? NSTextField }
+                let heading = try #require(labels.first { $0.stringValue.contains("already exists") })
+                let hint = try #require(labels.first { $0.stringValue.hasPrefix("Merge adds") || $0.stringValue.hasPrefix("They look") || $0.stringValue.hasPrefix("A modification") })
+                let titleFont = try #require(heading.font)
+                let hintFont = try #require(hint.font)
+                #expect(titleFont.pointSize >= hintFont.pointSize)
+                #expect(titleFont.fontDescriptor.symbolicTraits.contains(.bold) || titleFont.fontName != hintFont.fontName)
+                #expect(heading.frame.minY >= hint.frame.maxY + 2)
+                #expect(content.bounds.insetBy(dx: 10, dy: 10).contains(heading.frame))
+                #expect(content.bounds.contains(hint.frame))
+                #expect(heading.frame.height >= ceil(titleFont.ascender - titleFont.descender))
+                var contrast: CGFloat = 0
+                appearance.performAsCurrentDrawingAppearance {
+                    func luminance(_ color: NSColor) -> CGFloat {
+                        func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+                        return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+                    }
+                    guard let bg = Theme.windowBackground.usingColorSpace(.sRGB),
+                          let fg = heading.textColor?.usingColorSpace(.sRGB),
+                          let drawn = bg.blended(withFraction: fg.alphaComponent, of: fg.withAlphaComponent(1))?.usingColorSpace(.sRGB) else { return }
+                    let a = luminance(bg), b = luminance(drawn)
+                    contrast = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                }
+                #expect(contrast >= 4.5)
                 let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
                 appearance.performAsCurrentDrawingAppearance { content.cacheDisplay(in: content.bounds, to: bitmap) }
                 let data = try #require(bitmap.representation(using: .png, properties: [:]))

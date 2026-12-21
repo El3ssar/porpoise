@@ -78,7 +78,17 @@ final class CodePreviewView: NSView {
         textView.setFrameSize(NSSize(width: scrollView.contentSize.width, height: max(textView.frame.height, scrollView.contentSize.height)))
     }
 
+    private var source: (url: URL, epoch: UInt64)?
+
+    private func rejectOfflineSource() {
+        cancel()
+        note.stringValue = "This share is offline."
+        needsLayout = true
+        onCompletion?(false)
+    }
+
     func cancel() {
+        source = nil
         generation = UUID()
         loading?.cancel(); loading = nil; rendering?.cancel(); rendering = nil; isLoading = false; completionPending = false
         document = nil
@@ -97,10 +107,13 @@ final class CodePreviewView: NSView {
         completionPending = true
         note.stringValue = "Loading preview…"
         needsLayout = true
+        guard let epoch = FileOperationsController.shareReadGeneration(local) else { return rejectOfflineSource() }
+        source = (local, epoch)
         loading = Task { @MainActor [weak self] in
             do {
                 let document = try await CodePreviewLoader.load(local, filename: filename, materializeDataless: materializeDataless)
                 guard let self, !Task.isCancelled, self.generation == id else { return }
+                guard FileOperationsController.shareReadGeneration(local) == epoch else { return self.rejectOfflineSource() }
                 self.document = document
                 NSApp.effectiveAppearance.performAsCurrentDrawingAppearance { self.render() }
             } catch {
@@ -154,6 +167,9 @@ final class CodePreviewView: NSView {
                     worker.cancel()
                 }
                 guard let self, !Task.isCancelled, self.generation == id else { return }
+                guard let source = self.source, FileOperationsController.shareReadGeneration(source.url) == source.epoch else {
+                    return self.rejectOfflineSource()
+                }
                 let selection = self.textView.selectedRange()
                 #if PORPOISE_TEST_HOOKS
                 let applying = ProcessInfo.processInfo.systemUptime

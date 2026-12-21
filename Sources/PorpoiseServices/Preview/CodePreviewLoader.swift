@@ -47,6 +47,7 @@ public enum CodePreviewLoader {
         try Task.checkCancellation()
         guard url.isFileURL else { throw Failure.notRegularFile }
         // O_NONBLOCK avoids hanging on a FIFO before fstat can reject it. Symlinks to ordinary files work.
+        guard FileOperationsController.allowsShareRead(url, kind: "code") else { throw Failure.unreadable }
         let descriptor = url.withUnsafeFileSystemRepresentation { path in
             path.map { Darwin.open($0, O_RDONLY | O_NONBLOCK | O_CLOEXEC) } ?? -1
         }

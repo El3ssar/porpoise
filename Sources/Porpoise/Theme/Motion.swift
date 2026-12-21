@@ -170,7 +170,7 @@ final class HoverFade {
         var last = CACurrentMediaTime()
         clock.run { [weak self] now in
             defer { last = now }
-            return self?.step(by: CGFloat(max(0, now - last))) ?? false
+            return self?.step(by: Animator.reducesMotion() ? 1 : CGFloat(max(0, now - last))) ?? false
         }
     }
 

@@ -26,9 +26,25 @@ extension ItemListView {
     /// Selection or the current item changed: VoiceOver reads the new one.
     func accessibilitySelectionChanged() {
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
-        if let c = model.currentURL, let i = model.index(of: c), i < frames.count {
-            NSAccessibility.post(element: accessibilityElement(at: i), notification: .focusedUIElementChanged)
+        accessibilityFocusChanged()
+    }
+
+    func accessibilityFocusChanged() {
+        pendingAccessibilityFocus = nil
+        guard let current = model.currentURL, let i = model.index(of: current) else { return }
+        if isPreparingCompact {
+            pendingAccessibilityFocus = current
+            return
         }
+        guard i < frames.count else { return }
+        postFocus(element: accessibilityElement(at: i), notification: .focusedUIElementChanged)
+    }
+
+    private func postFocus(element: ItemAccessibilityElement, notification: NSAccessibility.Notification) {
+        #if PORPOISE_TEST_HOOKS
+        if let postFocusForTesting { return postFocusForTesting(element, notification) }
+        #endif
+        NSAccessibility.post(element: element, notification: notification)
     }
 
     /// The menu ⇧F10 shows and where: the current item's at the item, else the folder's at the top left.
@@ -59,7 +75,7 @@ extension ItemListView {
 
     private func accessibilityRows(in rect: CGRect) -> [ItemAccessibilityElement] {
         if frames.count != model.rows.count { computeLayout() }
-        return candidateIndexes(in: rect).map { accessibilityElement(at: $0) }
+        return candidateIndexes(in: rect).filter { !hiddenItems.contains($0) }.map { accessibilityElement(at: $0) }
     }
     private func accessibilityElement(at index: Int) -> ItemAccessibilityElement {
         let url = model.rows[index].item.url
@@ -90,7 +106,13 @@ final class ItemAccessibilityElement: NSAccessibilityElement, NSAccessibilityEle
     }
 
     private var item: FileItem? {
-        guard let list, index < list.model.rows.count, list.model.rows[index].item.url == url else { return nil }
+        guard let list else { return nil }
+        // VoiceOver can retain a row across a sort or refresh without asking for children again.
+        if !list.model.rows.indices.contains(index) || list.model.rows[index].item.url != url {
+            guard let moved = list.model.index(of: url), list.model.rows[moved].item.url == url else { return nil }
+            index = moved
+        }
+        guard !list.hiddenItems.contains(index) else { return nil }
         return list.model.rows[index].item
     }
 
@@ -127,10 +149,18 @@ final class ItemAccessibilityElement: NSAccessibilityElement, NSAccessibilityEle
         guard let list, let it = item, case .cloud(let state) = list.cloudBadge(it) else { return nil }
         switch state {
         case .cloudOnly:
-            return [NSAccessibilityCustomAction(name: "Download") { [weak list] in list?.downloadFromCloud(it) ?? false }]
+            return [
+                NSAccessibilityCustomAction(name: "Download") { [weak self] in
+                    guard let self, let list = self.list, let current = self.item, case .cloud(.cloudOnly) = list.cloudBadge(current)
+                    else { return false }
+                    return list.downloadFromCloud(current)
+                }
+            ]
         case .error:
             return [
-                NSAccessibilityCustomAction(name: "Show Problem") {
+                NSAccessibilityCustomAction(name: "Show Problem") { [weak self] in
+                    guard let self, let list = self.list, let current = self.item, case .cloud(.error) = list.cloudBadge(current)
+                    else { return false }
                     ActivityWindowController.shared.show(); return true
                 }
             ]
@@ -138,7 +168,7 @@ final class ItemAccessibilityElement: NSAccessibilityElement, NSAccessibilityEle
         }
     }
 
-    override func isAccessibilitySelected() -> Bool { list?.model.selection.contains(url) ?? false }
+    override func isAccessibilitySelected() -> Bool { item != nil && list?.model.selection.contains(url) == true }
 
     /// VO-Space: selects this item alone (as a click does); deselecting removes it from the selection.
     override func setAccessibilitySelected(_ selected: Bool) {
@@ -161,12 +191,12 @@ final class ItemAccessibilityElement: NSAccessibilityElement, NSAccessibilityEle
     }
 
     override func accessibilityFrameInParentSpace() -> NSRect {
-        guard let list, index < list.frames.count else { return .zero }
+        guard let list, item != nil, index < list.frames.count else { return .zero }
         return list.frames[index]
     }
 
     override func accessibilityFrame() -> NSRect {
-        guard let list, let window = list.window, index < list.frames.count else { return .zero }
+        guard let list, item != nil, let window = list.window, index < list.frames.count else { return .zero }
         return window.convertToScreen(list.convert(list.frames[index], to: nil))
     }
 

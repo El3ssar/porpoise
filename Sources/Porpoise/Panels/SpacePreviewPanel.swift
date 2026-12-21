@@ -13,7 +13,9 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     private let video = AVPlayerView()
     private let folderIcon = NSImageView()
     private let playback = CloudPlaybackSession()
-    private let status = NSTextField(labelWithString: "")
+    var localQuickLook: ((URL) -> Void)?
+    private var shareEpoch: UInt64?
+    let status = NSTextField(labelWithString: "")
     private let heading = NSTextField(labelWithString: "")
     private let indexLabel = NSTextField(labelWithString: "")
     private let previous = NSButton(title: "‹", target: nil, action: nil)
@@ -119,7 +121,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         super.sendEvent(event)
     }
 
-    func show(_ items: [FileItem], relativeTo parent: NSWindow, source: NSRect = .zero) {
+    func setPreviewItems(_ items: [FileItem]) {
         guard !items.isEmpty else { close(); return }
         let changed = self.items.map(\.url) != items.map(\.url)
         let old = self.items[safe: itemIndex]
@@ -127,7 +129,16 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         if changed { itemIndex = 0 }
         let current = items[safe: itemIndex]
         let modified = old?.modificationDate != current?.modificationDate || old?.size != current?.size
-        if changed || modified || state == "empty" { loadCurrent() }
+        let epoch = current.flatMap { FileOperationsController.shareReadGeneration($0.url) }
+        if changed || modified || state == "empty" || epoch != shareEpoch || epoch == nil {
+            shareEpoch = epoch
+            loadCurrent()
+        }
+    }
+
+    func show(_ items: [FileItem], relativeTo parent: NSWindow, source: NSRect = .zero) {
+        guard !items.isEmpty else { close(); return }
+        setPreviewItems(items)
         if !isVisible {
             let target = NSRect(
                 x: parent.frame.midX - frame.width / 2, y: parent.frame.midY - frame.height / 2, width: frame.width, height: frame.height)
@@ -185,6 +196,15 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     private func loadCurrent() {
         clearContent()
         guard let item = items[safe: itemIndex] else { return }
+        shareEpoch = FileOperationsController.shareReadGeneration(item.url)
+        guard shareEpoch != nil else {
+            status.stringValue = "This share is offline."
+            status.isHidden = false
+            state = "offline"
+            share.isEnabled = false
+            openWith.isEnabled = false
+            return
+        }
         title = item.name; heading.stringValue = item.name
         indexLabel.stringValue = "\(itemIndex + 1) of \(items.count)"
         previous.isEnabled = itemIndex > 0; next.isEnabled = itemIndex + 1 < items.count
@@ -261,6 +281,12 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     private func showQuickLook(_ local: URL) {
         code.isHidden = true
+        guard let shareEpoch, FileOperationsController.shareReadGeneration(local) == shareEpoch,
+              FileOperationsController.allowsShareRead(local, kind: "quickLook") else {
+            status.isHidden = false; status.stringValue = "This share is offline."; state = "offline"
+            return
+        }
+        if let localQuickLook { localQuickLook(local); state = "quicklook"; return }
         if quickLook == nil {
             guard let view = QLPreviewView(frame: body.bounds, style: .normal) else {
                 status.isHidden = false; status.stringValue = "Preview unavailable"; state = "unavailable"
@@ -277,39 +303,48 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     }
 
     @objc private func enterFullScreen() { toggleFullScreen(nil) }
+    private var availableItem: FileItem? {
+        guard let item = items[safe: itemIndex], let shareEpoch,
+              FileOperationsController.shareReadGeneration(item.url) == shareEpoch else { return nil }
+        return item
+    }
+
     @objc private func shareItem() {
-        guard let item = items[safe: itemIndex] else { return }
+        guard let item = availableItem else { return }
         SharingCoordinator.shared.share([item.url], mode: .picker, from: share)
     }
     @objc private func showOpenWith() {
-        guard let item = items[safe: itemIndex] else { return }
+        guard let item = availableItem else { return }
         let menu = NSMenu()
         let applications = item.utType.map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
         for app in applications.prefix(20) {
             let entry = NSMenuItem(title: MainWindowController.appName(app), action: #selector(openInApplication(_:)), keyEquivalent: "")
-            entry.target = self; entry.representedObject = app
+            entry.target = self; entry.representedObject = (generation, app)
             menu.addItem(entry)
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        let other = NSMenuItem(title: "Other Application…", action: #selector(chooseApplication), keyEquivalent: "")
-        other.target = self
+        let other = NSMenuItem(title: "Other Application…", action: #selector(chooseApplication(_:)), keyEquivalent: "")
+        other.target = self; other.representedObject = generation
         menu.addItem(other)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: openWith)
     }
-    @objc private func chooseApplication() {
-        guard let item = items[safe: itemIndex] else { return }
+    @objc private func chooseApplication(_ sender: NSMenuItem) {
+        let request = generation
+        guard (sender.representedObject as? UUID) == request, availableItem != nil else { return }
         let chooser = NSOpenPanel()
         chooser.allowedContentTypes = [.application]
         chooser.directoryURL = URL(fileURLWithPath: "/Applications")
         chooser.prompt = "Open"
         chooser.beginSheetModal(for: self) { [weak self] response in
-            guard response == .OK, let app = chooser.url else { return }
-            self?.onOpenWith?(item, app)
+            guard response == .OK, let app = chooser.url, let self,
+                  self.generation == request, let item = self.availableItem else { return }
+            self.onOpenWith?(item, app)
         }
     }
 
     @objc private func openInApplication(_ sender: NSMenuItem) {
-        guard let item = items[safe: itemIndex], let app = sender.representedObject as? URL else { return }
+        guard let (request, app) = sender.representedObject as? (UUID, URL),
+              request == generation, let item = availableItem else { return }
         onOpenWith?(item, app)
     }
 

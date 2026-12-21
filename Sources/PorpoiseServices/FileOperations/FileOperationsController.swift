@@ -41,11 +41,11 @@ public final class FileOperationsController {
     public weak var cloud: CloudAccounts?
 
     var undoStack: [UndoRecord] = []
+    var reviewedReceipts: [Int: ReviewedTrash.Receipts] = [:]
     /// Undo and redo that copy data between volumes run here, one at a time and in order.
     /// Per-controller execution seam; jobs capture it before leaving the main thread.
-    var localUndo: (UndoRecord, ([URL]) throws -> [(original: URL, inTrash: URL)]) throws -> UndoRecord? = {
-        try FileActions.undo($0, trash: $1)
-    }
+    typealias LocalUndo = (UndoRecord, ([URL]) throws -> [(original: URL, inTrash: URL)]) throws -> UndoRecord?
+    var localUndo: LocalUndo?
     let undoQueue = DispatchQueue(label: "porpoise.undo", qos: .userInitiated)
     /// Undos and redos still running (off the main thread, or at a service): until they're done there's no other.
     var undosRunning = 0
@@ -67,6 +67,7 @@ public final class FileOperationsController {
     var remoteCancel: [UUID: () -> Void] = [:]
     /// Once shutdown starts, finishing a worker must not start another queued operation.
     var isInterrupting = false
+    var transferProbe = TransferProbe()
     /// Tests: adjusts each local job before it's queued (no clones, slower chunks…).
     var prepareJob: ((FileJob) -> Void)?
     #if PORPOISE_TEST_HOOKS
@@ -134,6 +135,10 @@ public final class FileOperationsController {
 
     /// Where disks are mounted, for the guard above every move, trash and delete. Tests give a scratch folder instead,
     /// so a broken guard can never reach a real disk.
+    public var mountIdentity: (URL) -> String? = ShareBinding.mountedIdentity
+    public var observeShareRead: ((String, URL) -> Void)?
+    var observeShareEffect: ((String, URL, URL) -> Void)?
+    var beforeShareCheck: ((String) -> Void)?
     public var volumeRoots: () -> Set<String> = DesktopVolumes.mountPoints
 
     /// `sound` plays once the job has done something (Finder's trash sounds).
@@ -151,9 +156,28 @@ public final class FileOperationsController {
     public func runWithMoveReceipts(
         _ kind: FileOperationKind, _ urls: [URL], to folder: URL? = nil, window: AnyObject?, sound: FinderSound? = nil,
         allowDeleteFallback: Bool = true, allowAuthorization: Bool = true, resumePoints: [URL: ResumePoint] = [:],
-        completedTransfers: [URL: URL] = [:], moved: (([URL: URL]) -> Void)?, done: (([URL]) -> Void)? = nil
+        automationJournal: JobJournal? = nil, completedTransfers: [URL: URL] = [:],
+        reviewedTrash: ReviewedTrash? = nil, moved: (([URL: URL]) -> Void)?, done: (([URL]) -> Void)? = nil
     ) {
+        if let automationJournal {
+            guard automationJournal.allowsAuthorization == false, automationJournal.automationApproval != nil,
+                  automationJournal.operation == kind, kind == .copy || kind == .move,
+                  automationJournal.destination == folder, folder?.isFileURL == true,
+                  automationJournal.items.map(\.source) == urls, urls.allSatisfy(\.isFileURL)
+            else { done?([]); return }
+        }
+        if let reviewedTrash {
+            guard kind == .trash, !urls.isEmpty, reviewedTrash.urls == urls,
+                  urls.allSatisfy({ $0.isFileURL && !AppLibrary.isBuiltIn($0) }) else {
+                done?([]); return
+            }
+        }
         guard !urls.isEmpty else { return }
+        let locations = urls + [folder].compactMap { $0 }
+        guard sharesAvailable(shareBindings(locations), locations) else {
+            showErrors(["The network share is unavailable or its path has changed."], window: window)
+            moved?([:]); done?([]); return
+        }
         // A disk is ejected, never moved, trashed or deleted, to a server or anywhere (its contents would go). The rest
         // still runs. Checked before anything, remote destinations included.
         if kind == .move || kind == .trash || kind == .delete, urls.contains(where: \.isFileURL) {
@@ -162,14 +186,14 @@ public final class FileOperationsController {
             if !disks.isEmpty {
                 showErrors(["Disks can’t be moved, moved to the Trash or deleted. Eject them instead."], window: window)
                 let rest = urls.filter { !disks.contains($0) }
-                guard !rest.isEmpty else {
+                guard reviewedTrash == nil, !rest.isEmpty else {
                     moved?([:])
                     done?([])
                     return
                 }
                 runWithMoveReceipts(
                     kind, rest, to: folder, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback,
-                    allowAuthorization: allowAuthorization, resumePoints: resumePoints, completedTransfers: completedTransfers,
+                    allowAuthorization: allowAuthorization, resumePoints: resumePoints, automationJournal: automationJournal, completedTransfers: completedTransfers,
                     moved: moved, done: done)
                 return
             }
@@ -179,6 +203,7 @@ public final class FileOperationsController {
             return
         }
         let job = FileJob(kind: kind, sources: urls, destinationFolder: folder, control: JobControl(policy: Settings.shared.transferPolicy))
+        job.shareCheck = transferGuard(urls, folder)
         job.resumePoints = resumePoints
         job.completedTransfers = completedTransfers
         job.conflictRule = Settings.shared.transferConflictRule
@@ -188,10 +213,20 @@ public final class FileOperationsController {
         prepareJob?(job)
         let activity = Activity(kind: kind, sources: urls, destination: folder, job: job)
         activity.originWindow = window
-        activity.allowsAuthorization = allowAuthorization
+        activity.allowsAuthorization = allowAuthorization && automationJournal == nil && reviewedTrash == nil
+        if let automationJournal, let approval = automationJournal.automationApproval {
+            approval.bind(to: job, resumed: automationJournal.replaces != nil)
+            activity.automationJournal = automationJournal
+            activity.retryUnsafe = true
+        }
+        if let reviewedTrash {
+            activity.reviewedTrash = true
+            activity.retryUnsafe = true
+            reviewedTrash.bind(to: job)
+        }
         activity.start = { [weak self, weak activity] in
             guard let self, let activity, activity.state == .queued else { return }
-            self.start(activity, job: job, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback, moved: moved, done: done)
+            self.start(activity, job: job, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback && !activity.reviewedTrash, reviewedTrash: reviewedTrash, moved: moved, done: done)
         }
         enqueue(activity)
     }
@@ -199,7 +234,7 @@ public final class FileOperationsController {
     /// Runs a queued job.
     private func start(
         _ activity: Activity, job: FileJob, window: AnyObject?, sound: FinderSound?, allowDeleteFallback: Bool,
-        moved: (([URL: URL]) -> Void)?, done: (([URL]) -> Void)?
+        reviewedTrash: ReviewedTrash?, moved: (([URL: URL]) -> Void)?, done: (([URL]) -> Void)?
     ) {
         let kind = activity.kind, urls = activity.sources, folder = activity.destination
         began(activity)
@@ -211,6 +246,12 @@ public final class FileOperationsController {
         }
         job.onProgress = { [weak self, weak activity] p in
             DispatchQueue.main.async {
+                // Keep the full review on Activity, freeing the inline status for speed and progress.
+                if let activity, !activity.transferNotices.isEmpty, p.phase == .transferring,
+                    p.doneBytes > 0 || p.doneItems > 0
+                {
+                    activity.notice = nil
+                }
                 if let activity { self?.ui?.jobProgressed(activity, p) }
                 if let activity { self?.progressed(activity, p) }
             }
@@ -219,34 +260,45 @@ public final class FileOperationsController {
             guard let job else { return .init(.cancel) }
             return self?.awaitConflict(info, kind: kind, activity: activity, job: job.control, window: window) ?? .init(.cancel)
         }
+        let probe = transferProbe
         DispatchQueue.global(qos: .userInitiated).async {
             var record: UndoRecord?
             var fatal: Error?
-            do { record = try job.run() } catch { fatal = error }
+            do {
+                try job.checkAutomationApproval?()
+                for url in urls { try job.shareCheck?("queued", url, folder ?? url) }
+                if (kind == .copy || kind == .move), let folder {
+                    self.preflight(job, activity: activity, folder: folder, probe: probe, window: window)
+                }
+                record = try job.run()
+            } catch {
+                job.control.finish()
+                fatal = error
+            }
             TrashService.shared.flush()
             DispatchQueue.main.async {
                 Self.notifyChanged(urls + (folder.map { [$0] } ?? []) + job.results)
-                let backgroundRetry = (kind == .trash || kind == .delete) && !job.denied.isEmpty && !job.isCancelled
+                let backgroundRetry = !activity.reviewedTrash && (kind == .trash || kind == .delete) && !job.denied.isEmpty && !job.isCancelled
+                if !activity.transferNotices.isEmpty && !job.isCancelled { activity.notice = nil }
                 if !backgroundRetry { self.ui?.jobFinished(activity) }
-                if let r = record { self.pushUndo(r) }
-                // The administrator fallback runs plain cp/mv rather than this controlled job. It
-                // cannot silently bypass bandwidth or exclusion rules when direct access is denied.
-                let rulesPreventElevation =
-                    (kind == .copy || kind == .move)
-                    && (job.control.policy.bytesPerSecond > 0 || !job.control.policy.exclusions.isEmpty)
-                let ruleErrors =
-                    rulesPreventElevation && !job.denied.isEmpty
-                    ? ["Items requiring administrator access were kept because the helper cannot apply this job's transfer rules."] : []
+                if let r = record {
+                    if let reviewedTrash { self.reviewedReceipts[self.undoStack.count] = reviewedTrash.receipts(for: r) }
+                    self.pushUndo(r)
+                }
+                let transfer = kind == .copy || kind == .move
                 let automationErrors =
-                    !activity.allowsAuthorization && !job.denied.isEmpty ? ["Automation transfers never use administrator access."] : []
+                    !transfer && !activity.allowsAuthorization && !job.denied.isEmpty ? [activity.reviewedTrash ? "Reviewed items cannot be moved with administrator access." : "Automation transfers never use administrator access."] : []
                 let errs =
                     automationErrors + job.errors + (fatal.map { [($0 as? LocalizedError)?.errorDescription ?? $0.localizedDescription] } ?? [])
-                    + ruleErrors
                 self.ended(activity, errors: errs, cause: job.firstError ?? fatal)
                 // Quitting: nothing more to say or do now; the journal resumes it next time.
+                if activity.reviewedTrash {
+                    if case .trashed(let pairs) = record { done?(pairs.map(\.original)) }
+                    else { done?([]) }
+                }
                 if job.isInterrupted { return }
                 // One sound per action: now, or once the items needing authentication are done too.
-                let deniedLeft = !job.denied.isEmpty && !job.isCancelled
+                let deniedLeft = !activity.reviewedTrash && !transfer && !job.denied.isEmpty && !job.isCancelled
                 if record != nil && !deniedLeft { sound?.play() }
                 if !errs.isEmpty && !job.isCancelled { self.ui?.showTransferErrors(activity, window: window) }
                 if !job.untrashable.isEmpty && !job.isCancelled {
@@ -257,29 +309,18 @@ public final class FileOperationsController {
                             ["These items could not be moved to Trash: " + job.untrashable.map(\.path).joined(separator: ", ")], window: window)
                     }
                 }
-                if !job.denied.isEmpty && !job.isCancelled && !rulesPreventElevation {
+                if deniedLeft {
                     self.retryDenied(
                         kind, job.denied, targets: job.deniedTargets, to: folder, window: window, allowAuthorization: activity.allowsAuthorization
                     ) { more in
                         if backgroundRetry { self.ui?.jobFinished(activity) }
                         if record != nil || !more.isEmpty { sound?.play() }
-                        var movedItems = job.movedItems
-                        if kind == .move {
-                            let placed = Set(more), submitted = Set(urls)
-                            for source in job.denied where submitted.contains(source) {
-                                if let target = job.deniedTargets[source] ?? folder?.appendingPathComponent(source.lastPathComponent),
-                                    placed.contains(target)
-                                {
-                                    movedItems[source] = target
-                                }
-                            }
-                        }
-                        moved?(movedItems)
+                        moved?(job.movedItems)
                         done?(job.results + more)
                     }
                 } else {
                     moved?(job.movedItems)
-                    done?(job.results)
+                    if !activity.reviewedTrash { done?(job.results) }
                 }
             }
         }
@@ -291,6 +332,11 @@ public final class FileOperationsController {
     /// reviews related Library files.
     public func trash(_ urls: [URL], window: AnyObject?, sound: FinderSound = .moveToTrash, reviewingLeftovers: Bool = false) {
         guard !urls.isEmpty else { return }
+        let reviewsApps = reviewingLeftovers || (Settings.shared.reviewAppLeftovers && urls.contains(where: Self.isApplication))
+        if reviewsApps, !urls.allSatisfy(\.isFileURL) || !urls.contains(where: Self.isApplication) {
+            showErrors(["Select local applications and files for Application Cleanup."], window: window)
+            return
+        }
         let cloud = urls.filter(PlacesModel.isCloud)
         if !cloud.isEmpty { ui?.trashCloud(cloud, window: window) }
         let remote = urls.filter { !$0.isFileURL && !PlacesModel.isCloud($0) }
@@ -316,14 +362,35 @@ public final class FileOperationsController {
         }
         let local = urls.filter { $0.isFileURL && !AppLibrary.isBuiltIn($0) }
         guard !local.isEmpty else { return }
-        if reviewingLeftovers || Settings.shared.reviewAppLeftovers, local.contains(where: Self.isApplication), let ui, ui.reviewsAppCleanup {
-            ui.reviewAppCleanup(local, window: window) { related in
-                guard let related else { return }
-                self.trashLocal(Array(Set(local + related)), window: window, sound: sound, allowDeleteFallback: false, confirmed: true)
+        if reviewsApps {
+            guard let ui, ui.reviewsAppCleanup else {
+                showErrors(["Application cleanup needs a review window."], window: window)
+                return
+            }
+            let initial = local.map(JobJournal.Fingerprint.root)
+            ui.reviewAppCleanup(local, window: window) { review in
+                guard let review else { return }
+                guard Set(local).isSubset(of: review.urls),
+                      zip(initial, local).allSatisfy({ $0.0?.matchesRoot($0.1) == true }) else {
+                    self.showErrors(["The selected items changed. Review them again."], window: window)
+                    return
+                }
+                self.runWithMoveReceipts(.trash, review.urls, window: window, sound: sound,
+                    allowDeleteFallback: false, allowAuthorization: false, reviewedTrash: review, moved: nil)
             }
             return
         }
         trashLocal(local, window: window, sound: sound, allowDeleteFallback: true)
+    }
+
+    public func trashDuplicates(_ review: ReviewedTrash, window: AnyObject?, done: @escaping ([URL]) -> Void) {
+        let question = Confirmation(
+            message: "Move \(review.urls.count) marked copies to Trash?",
+            detail: "Porpoise will check each copy and its keeper again. If anything changes, the operation stops.",
+            confirmTitle: "Move to Trash")
+        guard confirm(question, window: window) else { done([]); return }
+        runWithMoveReceipts(.trash, review.urls, window: window, sound: .moveToTrash,
+            allowDeleteFallback: false, allowAuthorization: false, reviewedTrash: review, moved: nil, done: done)
     }
 
     /// A local app whose leftovers Remove App and Leftovers… can review (not one of macOS's own).
@@ -417,7 +484,7 @@ public final class FileOperationsController {
 
 extension FileOperationsController {
     func awaitDiskSpace(_ bytes: Int64, activity: Activity?, job: JobControl, window: AnyObject?) -> Bool {
-        let reply = ConflictReply()
+        let reply = WorkerReply<ConflictAnswer>()
         job.pause()
         DispatchQueue.main.async { [weak self, weak activity] in
             guard let self, let ui = self.ui, !job.isCancelled, !job.isInterrupted else { reply.finish(.init(.cancel)); return }
@@ -444,7 +511,7 @@ extension FileOperationsController {
 
     /// Only the worker waits. Sheets and unrelated jobs keep servicing the main run loop.
     func awaitConflict(_ info: ConflictInfo, kind: FileOperationKind, activity: Activity?, job: JobControl, window: AnyObject?) -> ConflictAnswer {
-        let reply = ConflictReply()
+        let reply = WorkerReply<ConflictAnswer>()
         DispatchQueue.main.async { [weak self, weak activity] in
             guard let self, let ui = self.ui, !job.isCancelled, !job.isInterrupted else { reply.finish(.init(.cancel)); return }
             activity?.state = .waiting
@@ -466,16 +533,16 @@ extension FileOperationsController {
     }
 }
 
-private final class ConflictReply: @unchecked Sendable {
+final class WorkerReply<Answer>: @unchecked Sendable {
     private let condition = NSCondition()
-    private var answer: ConflictAnswer?
-    func finish(_ answer: ConflictAnswer) {
+    private var answer: Answer?
+    func finish(_ answer: Answer) {
         condition.lock(); defer { condition.unlock() }
         guard self.answer == nil else { return }
         self.answer = answer
         condition.signal()
     }
-    func wait() -> ConflictAnswer? {
+    func wait() -> Answer? {
         condition.lock(); defer { condition.unlock() }
         if answer == nil { _ = condition.wait(until: Date().addingTimeInterval(0.1)) }
         return answer

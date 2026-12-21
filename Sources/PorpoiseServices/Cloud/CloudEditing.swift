@@ -181,7 +181,8 @@ extension CloudAccounts {
     public func requestWriteAccess(_ id: String, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<Void, CloudConnectError>) -> Void)
         -> () -> Void
     {
-        guard let backend else { done(.failure(.failed("Not connected."))); return {} }
+        guard let account = accounts.first(where: { $0.id == id }), account.provider.descriptor.canConnectInProduction,
+            let backend else { done(.failure(.failed("Not connected."))); return {} }
         return backend.requestWriteAccess(id, openBrowser: openBrowser, done: done)
     }
 

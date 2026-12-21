@@ -44,11 +44,18 @@ extension MainWindowController {
     }
 
     func container(_ c: ViewContainer, open items: [FileItem], inNewTab: Bool) {
-        // Finder aliases open their original (a folder alias browses into it).
-        let items = items.map { it -> FileItem in
-            guard Self.isAlias(it), let t = Self.resolvedTarget(of: it), let r = FileItem.load(t) else { return it }
-            return r
+        guard items.allSatisfy({ FileOperationsController.allowsShareRead($0.url) }) else {
+            c.messageBar.show("Reconnect the original network share to open these items.", error: true)
+            c.needsLayout = true
+            return
         }
+        // Finder aliases open their original (a folder alias browses into it).
+        let items = items.compactMap { it -> FileItem? in
+            guard Self.isAlias(it), let target = Self.resolvedTarget(of: it) else { return it }
+            guard FileOperationsController.allowsShareRead(target) else { return nil }
+            return FileItem.load(target) ?? it
+        }
+        guard !items.isEmpty else { return }
         // Finder Smart Folders open as live Spotlight results.
         if items.count == 1, items[0].url.pathExtension == "savedSearch",
             let u = URL(string: "smart://" + (items[0].url.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""))
@@ -56,7 +63,7 @@ extension MainWindowController {
             if inNewTab { addTab(url: u) } else { c.setURL(u) }
             return
         }
-        // Local archives list without extraction; uncommon formats use the safe whole-archive fallback.
+        // Never open the writable extraction cache as a browser destination.
         if Settings.shared.browseArchives, items.count == 1, items[0].url.isFileURL, ArchiveBrowser.isArchive(items[0]) {
             let archive = items[0]
             if let location = ArchiveBrowser.location(for: archive) {
@@ -67,11 +74,11 @@ extension MainWindowController {
                 return
             }
             if inNewTab { openFiles(items); return }  // Preserve the existing fallback for uncommon formats.
-            c.statusBar.showMessage("Opening “\(archive.name)”…")
-            let asked = c.navigations
-            ArchiveBrowser.extractedFolder(for: archive) { [weak c] result in
-                if let c { Self.extracted(result, archive: archive.name, in: c, asked: asked) }
-            }
+            // The archive provider uses the same libarchive reader as the legacy fallback.
+            // It lists off-main, cancels on navigation and refuses all mutations.
+            c.setURL(ArchiveLocation(archive: archive.url).url)
+            c.messageBar.show("Browsing “\(archive.name)” read-only. Extract files to edit them.", error: false)
+            c.needsLayout = true
             return
         }
         let folders = items.filter(\.isBrowsableFolder)

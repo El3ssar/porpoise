@@ -640,7 +640,8 @@ import Testing
         model.selection = [first]
         let drag = FakeDrag(
             [first], mask: [.move, .generic], at: grid.convert(NSPoint(x: target.midX, y: target.midY), to: nil), source: grid)
-        #expect(grid.draggingEntered(drag) == .move && grid.dropOnBackground)
+        // Rearranging moves the icons themselves; the desktop isn't highlighted as a drop target meanwhile.
+        #expect(grid.draggingEntered(drag) == .move && !grid.dropOnBackground)
         #expect(grid.performDragOperation(drag) && !grid.dropOnBackground)
         let saved = try #require(controller.gridPreferences.positions[grid.scope])
         #expect(saved[first.absoluteString] == 1 && saved[second.absoluteString] == 0)
@@ -694,7 +695,9 @@ import Testing
         let rect = grid.iconRect(index)
         let selfDrop = FakeDrag([folder], mask: .move, at: grid.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), source: grid)
         DropTargetPolicy.heldModifiers = { [] }
-        #expect(grid.draggingUpdated(selfDrop).isEmpty)
+        // A folder dragged over its own place is only being repositioned, never dropped into itself.
+        #expect(grid.draggingUpdated(selfDrop) == .move && grid.dropTargetIndex == nil)
+        grid.draggingExited(selfDrop)
         let empty = grid.geometry.frame(for: 2)
         let external = FakeDrag([incoming], mask: .copy, at: grid.convert(NSPoint(x: empty.midX, y: empty.midY), to: nil))
         #expect(grid.draggingUpdated(external) == .copy && grid.dropOnBackground)

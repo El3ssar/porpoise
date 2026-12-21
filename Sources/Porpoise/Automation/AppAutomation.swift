@@ -70,9 +70,19 @@ import PorpoiseServices
     func handle(_ request: AutomationRequest, deadline: Date = .distantFuture, commandLine: Bool = false) async -> AutomationResponse {
         do {
             guard !commandLine || Settings.shared.allowCommandLineControl else { throw AutomationError.unavailable }
+            let consentGeneration = generation
             try await Task.detached { try request.validate() }.value
             guard request.action != .runTool else { throw AutomationError.invalidRequest }
-            let selected = request.action == .selection || request.useSelection ? await selectionContext() : nil
+            let transfer = request.action == .copy || request.action == .move
+            if transfer, request.paths.count > AutomationTransferSnapshot.sourceLimit {
+                return AutomationResponse(id: request.id, error: AutomationTransferSnapshot.limitMessage)
+            }
+            let browser = transfer || request.action == .selection ? window : nil
+            let needsSelection = request.action == .selection || request.useSelection
+            let selected = needsSelection ? await selectionContext(in: browser) : nil
+            if needsSelection, browser != nil, selected == nil {
+                return AutomationResponse(id: request.id, error: "The complete selection is unavailable. Wait for the folder to load, then select the items again.")
+            }
             let selection = await Task.detached { selected?.items.map(\.url) ?? [] }.value
             let urls = try await Task.detached {
                 try AutomationLocations.localURLs(request.paths, folders: request.action == .open || request.action == .split)
@@ -132,28 +142,39 @@ import PorpoiseServices
                     return AutomationResponse(
                         id: request.id, error: "Nothing is selected. Select items in Porpoise or supply source paths, then retry.")
                 }
+                guard sources.count <= AutomationTransferSnapshot.sourceLimit else {
+                    return AutomationResponse(id: request.id, error: AutomationTransferSnapshot.limitMessage)
+                }
                 guard let destination else { throw AutomationError.invalidRequest }
+                guard sources.allSatisfy(\.isFileURL) else {
+                    return AutomationResponse(id: request.id, error: "Automation transfers require local files or folders. Transfer remote or virtual items in Porpoise instead.")
+                }
+                guard let snapshot = await AutomationTransferSnapshot.capture(sources: sources, destination: destination) else {
+                    return AutomationResponse(id: request.id, error: "Porpoise couldn’t verify that all items and the destination are available on local disks. Check the paths and try again.")
+                }
+                guard deadline > Date(), !Task.isCancelled,
+                      !commandLine || (consentGeneration == generation && Settings.shared.allowCommandLineControl)
+                else { throw AutomationError.timedOut }
                 guard pendingApprovals == 0 else {
                     return AutomationResponse(
                         id: request.id,
                         error: "Porpoise is waiting for approval of another transfer. Approve or cancel that request in Porpoise, then retry.")
                 }
-                if window == nil { AppDelegate.shared.newWindow(at: destination) }
-                guard window?.window?.attachedSheet == nil else {
+                if browser == nil { AppDelegate.shared.newWindow(at: destination) }
+                guard let parent = (browser ?? window)?.window, parent.attachedSheet == nil else {
                     return AutomationResponse(id: request.id, error: "Finish the open dialog in Porpoise before requesting a transfer.")
                 }
                 pendingApprovals += 1
                 let operations = FileOperationsController.shared
                 let pending = operations.queueAutomation(
-                    request.action == .copy ? .copy : .move, sources: sources, destination: destination, window: window?.window)
+                    request.action == .copy ? .copy : .move, sources: sources, destination: destination, window: parent)
                 let approvalDeadline = Date().addingTimeInterval(120)
                 Task {
                     defer { pendingApprovals -= 1 }
-                    let approved = await approveTransfer(sources, destination, request.action, window?.window, approvalDeadline)
-                    let allowed =
-                        approved && approvalDeadline > Date() && !Task.isCancelled
-                        && (!commandLine || Settings.shared.allowCommandLineControl)
-                    operations.finishAutomationApproval(pending, approved: allowed)
+                    let approved = await approveTransfer(sources, destination, request.action, parent, approvalDeadline)
+                    await operations.finishAutomationApproval(pending, approved: approved, snapshot: snapshot) {
+                        approvalDeadline > Date() && (!commandLine || (consentGeneration == self.generation && Settings.shared.allowCommandLineControl))
+                    }
                 }
                 ActivityWindowController.shared.show()
                 return AutomationResponse(id: request.id, message: "Queued in Transfers; awaiting approval in Porpoise.", state: .awaitingApproval)
@@ -171,7 +192,8 @@ import PorpoiseServices
 
     static func confirmTransfer(_ sources: [URL], destination: URL, action: AutomationRequest.Action, window: NSWindow?, deadline: Date) async -> Bool
     {
-        guard let window, window.attachedSheet == nil, deadline > Date() else { return false }
+        guard !sources.isEmpty, sources.count <= AutomationTransferSnapshot.sourceLimit,
+              let window, window.attachedSheet == nil, deadline > Date() else { return false }
         let alert = NSAlert()
         alert.messageText = "Allow an automation request to \(action.rawValue) \(sources.count) items?"
         alert.informativeText =
@@ -180,12 +202,8 @@ import PorpoiseServices
         alert.buttons[0].keyEquivalent = ""
         alert.buttons[1].keyEquivalent = "\r"
         alert.window.defaultButtonCell = alert.buttons[1].cell as? NSButtonCell
-        let detail =
-            "Sources" + (sources.count > 10 ? " (first 10 shown)" : "") + "\n"
-            + sources.prefix(10).map { AutomationDisplay.quotedPath($0.isFileURL ? $0.path : RemoteFS.withoutPassword($0).absoluteString) }.joined(
-                separator: "\n")
-            + "\n\nDestination\n" + AutomationDisplay.quotedPath(destination.path)
-        alert.accessoryView = AutomationTransferDetails(text: detail) { [weak panel = alert.window] in
+        let review = AutomationTransferReview(sources: sources, destination: destination)
+        alert.accessoryView = AutomationTransferDetails(review: review) { [weak panel = alert.window] in
             guard let panel else { return }
             panel.sheetParent?.endSheet(panel, returnCode: .alertSecondButtonReturn)
         }
@@ -204,26 +222,53 @@ import PorpoiseServices
     }
 
     func selectionContext() async -> CustomToolContext? {
+        await selectionContext(in: window)
+    }
+
+    private func selectionContext(in window: MainWindowController?) async -> CustomToolContext? {
         guard let window else { return nil }
         let rows = window.view.model.rows, selection = window.view.model.selection
         let folder = window.view.url, other = window.tab.inactive?.url
-        return await Task.detached(priority: .userInitiated) {
-            CustomToolContext(folder: folder, otherFolder: other, items: rows.compactMap { selection.contains($0.item.url) ? $0.item : nil })
+        return await Task.detached(priority: .userInitiated) { () -> CustomToolContext? in
+            let items = rows.compactMap { selection.contains($0.item.url) ? $0.item : nil }
+            guard items.count == selection.count, Set(items.map(\.url)) == selection else { return nil }
+            return CustomToolContext(folder: folder, otherFolder: other, items: items)
         }.value
     }
 
 }
 
 /// Keeps long paths reviewable within the sheet and gives its Cancel action both native keyboard bindings.
-private final class AutomationTransferDetails: NSScrollView {
+private final class AutomationTransferDetails: NSView {
     private let cancel: () -> Void
-    init(text: String, cancel: @escaping () -> Void) {
+    private let review: AutomationTransferReview
+    private let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 160))
+    private let pages = NSSegmentedControl(labels: ["First", "Previous", "Next", "Last"],
+                                          trackingMode: .momentary, target: nil, action: nil)
+    private let indicator = NSTextField(labelWithString: "")
+    private var page = 0
+
+    init(review: AutomationTransferReview, cancel: @escaping () -> Void) {
+        self.review = review
         self.cancel = cancel
-        super.init(frame: NSRect(x: 0, y: 0, width: 500, height: 160))
-        hasVerticalScroller = true
-        autohidesScrollers = true
-        borderType = .bezelBorder
-        let field = NSTextView(frame: bounds)
+        let offset: CGFloat = review.pageCount > 1 ? 34 : 0
+        super.init(frame: NSRect(x: 0, y: 0, width: 500, height: 160 + offset))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: offset, width: 500, height: 160))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
+        addSubview(scroll)
+        if review.pageCount > 1 {
+            pages.target = self
+            pages.action = #selector(changePage)
+            pages.sizeToFit()
+            pages.setFrameOrigin(NSPoint(x: 0, y: 2))
+            pages.setAccessibilityLabel("Review source paths")
+            addSubview(pages)
+            indicator.frame = NSRect(x: pages.frame.maxX + 8, y: 5, width: 490 - pages.frame.maxX, height: 20)
+            indicator.alignment = .right
+            addSubview(indicator)
+        }
         field.isEditable = false
         field.isRichText = false
         field.font = Tokens.font(.mono)
@@ -232,9 +277,30 @@ private final class AutomationTransferDetails: NSScrollView {
         field.isHorizontallyResizable = false
         field.autoresizingMask = [.width]
         field.textContainer?.widthTracksTextView = true
-        field.string = text
         field.setAccessibilityLabel("Requested source paths and destination")
-        documentView = field
+        scroll.documentView = field
+        renderPage()
+    }
+
+    @objc private func changePage() {
+        switch pages.selectedSegment {
+        case 0: page = 0
+        case 1: page = max(0, page - 1)
+        case 2: page = min(review.pageCount - 1, page + 1)
+        case 3: page = review.pageCount - 1
+        default: return
+        }
+        renderPage()
+    }
+
+    private func renderPage() {
+        guard let text = review.text(page: page) else { return }
+        field.string = text
+        field.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        indicator.stringValue = "Page \(page + 1) of \(review.pageCount)"
+        for index in 0..<4 {
+            pages.setEnabled(index < 2 ? page > 0 : page + 1 < review.pageCount, forSegment: index)
+        }
     }
     required init?(coder: NSCoder) { return nil }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

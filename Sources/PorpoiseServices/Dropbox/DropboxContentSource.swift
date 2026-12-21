@@ -69,14 +69,25 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
     ) async throws {
         guard let client, item.ref.account == accountID else { throw CloudContentError.unsupported }
         let fresh = try await client.metadata(item.ref.item)
-        guard fresh.rev == item.revision else { throw CloudContentError.changed }
+        guard fresh.tag == "file", fresh.rev == item.revision, fresh.size == item.size, fresh.contentHash.map(CloudChecksum.dropbox) == item.checksum else { throw CloudContentError.changed }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.appendingPathExtension("dropbox-operation"), item: item)
         if try await CloudStagedDownload.reuseVerified(item, partial: partial, refresh: { self.remoteItem(try await client.metadata(fresh.id)) }) {
             try sidecar.remove(); progress(item.size ?? 0, item.size); return
         }
         let operation = try sidecar.operation()
-        let staging = try await client.download(fresh, operationID: operation, context: .init(checkpoint: checkpoint, progress: { progress($0, $1) }))
+        let staging: URL
+        do {
+            staging = try await client.download(fresh, operationID: operation, context: .init(checkpoint: checkpoint, progress: { progress($0, $1) }))
+        } catch {
+            // A completed range may have failed verification. Never resume unverified bytes as a new preview.
+            if !(error is CancellationError),
+                !CloudStagedDownload.canResume(operation, journal: client.journal, total: item.size, after: error)
+            {
+                try? await discardPartial(at: partial)
+            }
+            throw error
+        }
         try await checkpoint()
         let fm = FileManager.default
         if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }

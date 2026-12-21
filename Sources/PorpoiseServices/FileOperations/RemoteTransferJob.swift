@@ -19,6 +19,12 @@ final class RemoteTransferJob {
     var disposeReplacedItem: ((URL, URL) throws -> Void)?
     var onNoSpace: ((Int64) -> Bool)?
     /// Private consumer copies (sharing) are discarded, never offered as resumable user transfers.
+    var originalShares: [ShareBinding] = []
+    var shareCheck: ((String, URL, URL) throws -> Void)?
+    #if DEBUG
+    var beforeCloudRecovery: ((CloudTransferRecord) -> Void)?
+    #endif
+    var publicationUncertain = false
     var temporaryCopy = false
     var cloudBatchID = UUID()
     var cloudOperations: [URL: UUID] = [:]
@@ -87,9 +93,31 @@ final class RemoteTransferJob {
             if ownsControl { control.finish() }
             if ownsAccounts { CloudTransferJournal.shared.release(cloudBatchID) }
         }
+        do {
+            for source in sources { try shareCheck?(ownsControl ? "queued" : "child", source, destination ?? source) }
+        } catch {
+            firstError = error; errors.append(error.localizedDescription); failedSources = remaining
+            failures.append(TransferFailure(source: nil, message: error.localizedDescription))
+            return
+        }
+        var rejected = Set<URL>()
+        if kind == .move || kind == .copy, let destination {
+            for source in remaining {
+                do { _ = try retainedTransfer(source, folder: destination) }
+                catch {
+                    rejected.insert(source)
+                    firstError = firstError ?? error
+                    let message = source.lastPathComponent + ": " + error.localizedDescription
+                    errors.append(message)
+                    failedSources.append(source)
+                    failures.append(TransferFailure(source: source, message: message))
+                }
+            }
+            if rejected.count == sources.count { return }
+        }
         if ownsControl {
             do {
-                let accounts = try (sources + [destination].compactMap { $0 }).compactMap { url in
+                let accounts = try (sources.filter { !rejected.contains($0) } + [destination].compactMap { $0 }).compactMap { url in
                     try (RemoteFS.provider(for: url) as? CloudTransferProvider)?.transferAccount(url)
                 }
                 if !accounts.isEmpty {
@@ -106,9 +134,9 @@ final class RemoteTransferJob {
         let transport = control.asTransferControl(onBytes: { self.advance(bytes: $0) }, onStatus: { self.onNotice($0) })
         transport.onNonTransferredBytes = { self.creditActive(bytes: $0) }
         Shell.withTransferControl(transport) {
-            if runSmallCloudCopies() { return }
+            if rejected.isEmpty && runSmallCloudCopies() { return }
             do {
-                for source in sources {
+                for source in sources where !rejected.contains(source) && cloudOperations[source] == nil {
                     try control.checkpoint()
                     if kind == .copy || kind == .move { _ = try inventory(source) }
                 }
@@ -119,7 +147,7 @@ final class RemoteTransferJob {
             }
             progressLock.withLock { progress.phase = .transferring }
             publish(force: true)
-            for source in sources {
+            for source in sources where !rejected.contains(source) {
                 do {
                     try control.checkpoint()
                     switch kind {
@@ -127,6 +155,7 @@ final class RemoteTransferJob {
                         guard let destination else { continue }
                         if let result = try transfer(source, into: destination) { results.append(result) }
                     case .delete, .trash:
+                        try shareCheck?("removal", source, source)
                         if let provider = RemoteFS.provider(for: source) {
                             try provider.delete([source])
                         } else {
@@ -151,12 +180,6 @@ final class RemoteTransferJob {
             }
         }
         publish(force: true)
-    }
-
-    static func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("porpoise-transfer-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
     }
 
     func children(_ folder: URL, fresh: Bool = false) throws -> [FileItem] {
@@ -230,6 +253,12 @@ final class RemoteTransferJob {
 
     func transfer(_ source: URL, into folder: URL) throws -> URL? {
         if isExcluded(source) { control.recordExcluded(source); return nil }
+        let retained = try retainedTransfer(source, folder: folder)
+        if let retained, RemoteFS.provider(for: folder) is DropboxProvider,
+           retained.phase == .transferring || retained.phase == .committed {
+            if kind == .move, source.isFileURL { moveRemovals[source] = try captureRemoval(source) }
+            return try transferCloud(source, into: folder)
+        }
         if kind == .move, let incoming = try item(source), !incoming.isDirectory {
             moveRemovals[source] = try captureRemoval(source)
         }
@@ -269,6 +298,7 @@ final class RemoteTransferJob {
         if incoming.isDirectory && !incoming.isSymlink {
             try CopyNamePreflight.validateDestination(target, source: source)
             guard !replace else { throw RemoteError.unsupported("A folder cannot replace a file across these locations. Keep Both instead.") }
+            try shareCheck?("publication", source, target)
             if let provider = RemoteFS.provider(for: target) {
                 try provider.makeFolder(target)
             } else {
@@ -327,6 +357,7 @@ final class RemoteTransferJob {
 
     private func stagingFolder(for target: URL) throws -> URL {
         let folder = target.deletingLastPathComponent()
+        try shareCheck?("validate", target, folder)
         if let stage = stageFolders[folder] { return stage }
         let stage = folder.appendingPathComponent(".porpoise-transfer-" + UUID().uuidString)
         if let provider = RemoteFS.provider(for: target) {
@@ -349,6 +380,7 @@ final class RemoteTransferJob {
                     try? provider.delete([stage])
                 } else {
                     do {
+                        try shareCheck?("validate", stage, stage)
                         try FileManager.default.removeItem(at: stage)
                         try stageJournal?.finish(stage)
                     } catch { stageJournal?.release(stage) }
@@ -411,12 +443,14 @@ final class RemoteTransferJob {
         // Never recursively delete a moved source folder: it may contain skipped or newly created items.
         if kind == .move && control.excludedCount == excludedBefore {
             if source.isFileURL {
+                try shareCheck?("removal", source, target)
                 try directoryRemoval?.local?.removeEmptyDirectory()
             } else {
                 guard try children(source, fresh: true).isEmpty, let receipt = directoryRemoval?.remote else {
                     throw RemoteError.failed(
                         "Copy published; source folder retained because it changed or safe generation-bound removal is unavailable.")
                 }
+                try shareCheck?("removal", source, target)
                 try Shell.withoutTransferControl { try receipt.removeSource() }
             }
             movedItems[source] = target
@@ -483,6 +517,7 @@ final class RemoteTransferJob {
         let destinationStaging = target.isFileURL && !source.isFileURL
         let scratch = destinationStaging ? try stagingFolder(for: target) : try Self.temporaryFolder()
         defer { if !destinationStaging { try? FileManager.default.removeItem(at: scratch) } }
+        try shareCheck?("transfer", source, target)
         var downloaded: URL
         if let cloud = RemoteFS.provider(for: source) as? CloudTransferProvider, let operationID = sourceDownloadOperationID {
             downloaded = try retryDownload {
@@ -521,12 +556,15 @@ final class RemoteTransferJob {
             try control.checkpoint()
             // Publication and removing a moved original form a short non-cancellable commit section. A Stop
             // arriving here leaves this completed item intact and prevents the next item from starting.
+            let previousUncertainty = publicationUncertain
             try Shell.withoutTransferControl {
+                try shareCheck?("publication", source, target)
                 if replacing {
                     guard let publishing = provider as? RemoteTransferPublishing else {
                         throw RemoteError.unsupported("This server cannot safely replace a file. Keep Both instead.")
                     }
                     do {
+                        publicationUncertain = true
                         try publishing.publishTransferFile(staged, to: target, modified: options.method == .sizeAndDate ? modified : nil)
                     } catch is TransferConnectionError {
                         // A rename may have committed before its reply was lost. Never repeat publication.
@@ -543,9 +581,11 @@ final class RemoteTransferJob {
                         exists = try children(target.deletingLastPathComponent(), fresh: true).contains { $0.name == target.lastPathComponent }
                     }
                     guard !exists else { throw RemoteError.exists(target.lastPathComponent) }
+                    publicationUncertain = true
                     try provider.move([staged], into: target.deletingLastPathComponent())
                 }
                 published = true
+                publicationUncertain = previousUncertainty
             }
             try beforeSourceRemoval?()
             if let removal {
@@ -553,6 +593,7 @@ final class RemoteTransferJob {
                 guard let copiedDigest, try digest(target) == copiedDigest else {
                     throw RemoteError.failed("Copy published; source retained because destination verification failed.")
                 }
+                try shareCheck?("removal", source, target)
                 if let local = removal.local {
                     do { try local.removeSource(afterVerifyingDigest: copiedDigest, target: target) } catch {
                         throw RemoteError.failed("Copy published; source retained. \(error.localizedDescription)")
@@ -570,7 +611,14 @@ final class RemoteTransferJob {
             let staged =
                 downloaded.deletingLastPathComponent() == stageFolder || scratch == stageFolder
                 ? downloaded : stageFolder.appendingPathComponent(downloaded.lastPathComponent)
-            defer { if removeStage { try? FileManager.default.removeItem(at: staged) } }
+            defer {
+                if removeStage {
+                    do {
+                        try shareCheck?("validate", staged, staged)
+                        try FileManager.default.removeItem(at: staged)
+                    } catch { stageJournal?.release(stageFolder) }
+                }
+            }
             if staged != downloaded {
                 let copy = FileJob(kind: .copy, sources: [downloaded], destinationFolder: stageFolder)
                 var previous: Int64 = 0
@@ -590,6 +638,8 @@ final class RemoteTransferJob {
                 }
             }
             try control.checkpoint()
+            do { try shareCheck?("publication", source, target) }
+            catch { removeStage = false; stageFolders[target.deletingLastPathComponent()] = nil; stageJournal?.release(stageFolder); throw error }
             if replacing {
                 var info = stat()
                 guard lstat(target.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else {
@@ -629,6 +679,7 @@ final class RemoteTransferJob {
                 guard try digest(target) == copiedDigest else {
                     throw RemoteError.failed("Copy published; source retained because destination verification failed.")
                 }
+                try shareCheck?("removal", source, target)
                 try Shell.withoutTransferControl { try removal.remove(afterVerifying: target) }
                 movedItems[source] = target
             }

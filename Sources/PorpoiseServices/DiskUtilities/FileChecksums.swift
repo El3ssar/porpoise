@@ -16,6 +16,54 @@ public enum FileChecksumError: Error, LocalizedError {
     }
 }
 public enum FileChecksums {
+    /// Resolve paths on a worker and publish only after validating the entire selection.
+    @discardableResult public static func exportManifest(
+        _ snapshot: [(url: URL, entry: ChecksumEntry)], to url: URL, cancellation token: DiskCancellation
+    ) throws -> Int {
+        try token.check()
+        let parent = url.deletingLastPathComponent()
+        let base = parent.resolvingSymlinksInPath().path
+        let folder = open(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(folder) }
+        var bound = stat()
+        guard fstat(folder, &bound) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        let destination = url.resolvingSymlinksInPath().path
+        let existing = try? PhysicalTreeScanner.entry(url)
+        let entries = try snapshot.map { value -> ChecksumEntry in
+            try token.check()
+            let path = value.url.resolvingSymlinksInPath().path
+            let source = try PhysicalTreeScanner.entry(value.url)
+            guard !source.symlink, !source.directory, path != destination, source.identity != existing?.identity else {
+                throw ChecksumManifest.Invalid(line: 0, reason: "choose a different name to avoid replacing a file you checked")
+            }
+            guard FilePath.contains(path: path, in: base) else {
+                throw ChecksumManifest.Invalid(line: 0, reason: "save the manifest in a folder containing all selected files")
+            }
+            return ChecksumEntry(
+                path: String(path.dropFirst(base == "/" ? 1 : base.count + 1)), algorithm: value.entry.algorithm, digest: value.entry.digest)
+        }
+        let text = ChecksumManifest.export(entries)
+        try token.check()
+        let staged = ".porpoise-manifest-" + UUID().uuidString
+        let fd = openat(folder, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { unlinkat(folder, staged, 0) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try output.write(contentsOf: Data(text.utf8))
+        try output.close()
+        try token.check()
+        var live = stat()
+        guard stat(parent.path, &live) == 0, live.st_dev == bound.st_dev, live.st_ino == bound.st_ino,
+              (try? PhysicalTreeScanner.entry(url)) == existing, existing?.symlink != true, existing?.directory != true
+        else { throw FileChecksumError.changed(url.lastPathComponent) }
+        let flags = existing == nil ? UInt32(RENAME_EXCL) : 0
+        guard renameatx_np(folder, staged, folder, url.lastPathComponent, flags) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return entries.count
+    }
+
     public static func digest(
         _ url: URL, algorithm: ChecksumAlgorithm = .sha256, partial: Bool = false,
         expected: DiskEntry? = nil, cancellation: DiskCancellation = DiskCancellation(),

@@ -1,0 +1,34 @@
+--- a/misc/fuse2fs.c
++++ b/misc/fuse2fs.c
+@@ -2460,2 +2460,3 @@
+-		       size_t len)
+-{
++		       size_t len, uint32_t position)
++{
++	if (position) return -ENOTSUP;
+@@ -2642,2 +2643,3 @@
+-		       size_t len, int flags EXT2FS_ATTR((unused)))
+-{
++		       size_t len, int flags EXT2FS_ATTR((unused)), uint32_t position)
++{
++	if (position) return -ENOTSUP;
+@@ -3866 +3868,6 @@
+-	if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
++	if (!fctx.ro && (ext2fs_has_feature_journal_needs_recovery(global_fs->super) ||
++            !(global_fs->super->s_state & EXT2_VALID_FS) || global_fs->super->s_last_orphan)) {
++                fprintf(stderr, "Refusing an unclean volume or pending journal replay.\n");
++                goto out;
++        }
++        if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
+@@ -3957 +3964 @@
+-	fuse_main(args.argc, args.argv, &fs_ops, &fctx);
++	ret = fuse_main(args.argc, args.argv, &fs_ops, &fctx);
+@@ -3959,2 +3965,0 @@
+-
+-	ret = 0;
+@@ -3964 +3969 @@
+-		if (err)
++		if (err) {
+@@ -3965,0 +3971,2 @@
++			ret = 1;
++		}

@@ -31,11 +31,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// How long after its windows appear a reopened session counts as restored: its folders have listed by then.
     static let restoreSettleTime: TimeInterval = 5
 
+    struct StartupEffects {
+        let terminate: () -> Void
+        let startDesktop: () -> Void
+        let interactive: () -> Void
+        let activate: () -> Void
+        let showLayout: (WindowLayout) -> Void
+        var startDrives: () -> Bool = { false }
+    }
+    private let startupEffects: StartupEffects?
+
     init(
+        startupEffects: StartupEffects? = nil,
         desktopMode: DesktopModeController? = nil,
         activationPolicy: @escaping () -> NSApplication.ActivationPolicy = { NSApp.activationPolicy() },
         setActivationPolicy: @escaping (NSApplication.ActivationPolicy) -> Bool = { NSApp.setActivationPolicy($0) }
     ) {
+        self.startupEffects = startupEffects
         desktopModeOverride = desktopMode
         self.activationPolicy = activationPolicy
         self.setActivationPolicy = setActivationPolicy
@@ -50,50 +62,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if PORPOISE_TEST_HOOKS
         FocusGuard.install()
         #endif
-        connectServices()
         // "Show in Finder" requests from other apps, when Porpoise is the default file browser.
         SystemIntegration.installRevealHandlers()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let loginLaunch = DesktopLoginItem.wasLaunchedAtLogin(NSAppleEventManager.shared().currentAppleEvent)
-        var args = Self.folderArguments()
+        routeStartup(login: loginLaunch, arguments: Self.folderArguments())
+    }
+
+    @MainActor func routeStartup(login loginLaunch: Bool, arguments: [(folder: URL, select: URL?)]) {
+        var args = arguments
         desktopOnlyLaunch = loginLaunch && args.isEmpty && windows.isEmpty
-        if desktopOnlyLaunch && !Settings.shared.desktopModeEnabled { NSApp.terminate(nil); return }
-        Diagnostics.launched()
-        followLook()
-        NSApp.mainMenu = buildMainMenu()
-        MenuCommandRegistry.shared.start()
-        NSApp.registerServicesMenuSendTypes([.fileURL], returnTypes: [])
-        VideoPreview.shared.cleanUp()
-        // Test hook only in test launches of test and local builds (never in normal use, never in a release).
-        #if PORPOISE_TEST_HOOKS
-        if Settings.isTesting { DebugBridge.shared.start() }
-        #endif
-        // Launched by Archive Utility to reveal what it unpacked: macOS doesn't say what (see RevealInference).
-        if !desktopOnlyLaunch, args.isEmpty, windows.isEmpty, SystemIntegration.isDefaultBrowser,
-            NSAppleEventManager.shared().currentAppleEvent?.eventID == AEEventID(kAEOpenApplication),
-            let item = RevealInference.launchItem(folders: RevealInference.folders(shown: savedSessionFolders))
-        {
-            args = [(item.deletingLastPathComponent(), item)]
+        let drivesActive: Bool
+        if let startupEffects { drivesActive = startupEffects.startDrives() }
+        else {
+            DriveMenu.shared.start()
+            drivesActive = DriveMenu.shared.keepsRunning
+        }
+        if desktopOnlyLaunch && !Settings.shared.desktopModeEnabled && !drivesActive {
+            if let startupEffects { startupEffects.terminate() }
+            else { desktopMode.start(); NSApp.terminate(nil) }
+            return
+        }
+        if startupEffects == nil {
+            if desktopOnlyLaunch {
+                // Desktop file operations need conflict dialogs and the native clipboard
+                // even while indexing, network monitoring and cloud services are deferred.
+                _ = WorkspaceServiceEvents.shared
+                FileOperationsController.shared.ui = FileOperationsDialogs()
+                FileOperationsController.shared.clipboard = SystemClipboard()
+            } else {
+                prepareBrowser()
+            }
+            Diagnostics.launched()
+            followLook()
+            NSApp.mainMenu = buildMainMenu()
+            MenuCommandRegistry.shared.start()
+            NSApp.registerServicesMenuSendTypes([.fileURL], returnTypes: [])
+            VideoPreview.shared.cleanUp()
+            // Test hook only in test launches of test and local builds (never in normal use, never in a release).
+            #if PORPOISE_TEST_HOOKS
+            if Settings.isTesting { DebugBridge.shared.start() }
+            #endif
+            // Launched by Archive Utility to reveal what it unpacked: macOS doesn't say what (see RevealInference).
+            if !desktopOnlyLaunch, args.isEmpty, windows.isEmpty, SystemIntegration.isDefaultBrowser,
+                NSAppleEventManager.shared().currentAppleEvent?.eventID == AEEventID(kAEOpenApplication),
+                let item = RevealInference.launchItem(folders: RevealInference.folders(shown: savedSessionFolders))
+            {
+                args = [(item.deletingLastPathComponent(), item)]
+            }
         }
         // First launch: the browser window at once, with the welcome as a sheet on it (only when launched plainly).
-        let welcome = !desktopOnlyLaunch && args.isEmpty && windows.isEmpty && OnboardingWindowController.shouldShow
+        let welcome = startupEffects == nil && !desktopOnlyLaunch && args.isEmpty && windows.isEmpty && OnboardingWindowController.shouldShow
         openInitialWindows(args, desktopOnly: desktopOnlyLaunch)
-        // Generic test hosts must not start watching the real Desktop: a test instance has a desktop only when it is
-        // given a folder to stand in for it (PORPOISE_DESKTOP_DIR). The isolated prototype is an attended app.
-        if !Settings.isTesting || TestEnvironment.desktopDirectory.isSet || Bundle.main.bundleIdentifier == "app.porpoise.DesktopPrototype" {
-            desktopMode.start()
+        if let startupEffects {
+            startupEffects.startDesktop()
+        } else {
+            // Generic test hosts must not start watching the real Desktop: a test instance has a desktop only when it is
+            // given a folder to stand in for it (PORPOISE_DESKTOP_DIR). The isolated prototype is an attended app.
+            if !Settings.isTesting || TestEnvironment.desktopDirectory.isSet || Bundle.main.bundleIdentifier == "app.porpoise.DesktopPrototype" {
+                desktopMode.start()
+            }
+            startDesktopWindowLifecycle(windows: NSApp.windows)
         }
-        startDesktopWindowLifecycle(windows: NSApp.windows)
-        DispatchQueue.main.async { AppAutomation.shared.start() }
         if welcome { OnboardingWindowController.show(on: windows.first?.window) }
         if !desktopOnlyLaunch { startInteractiveServices() }
+    }
+
+    private var browserPrepared = false
+
+    private func prepareBrowser() {
+        guard startupEffects == nil, !browserPrepared else { return }
+        browserPrepared = true
+        MainActor.assumeIsolated { connectServices() }
     }
 
     private func startInteractiveServices() {
         guard !interactiveServicesStarted else { return }
         interactiveServicesStarted = true
+        if let startupEffects { startupEffects.interactive(); return }
+        prepareBrowser()
+        DispatchQueue.main.async { AppAutomation.shared.start() }
         Updates.shared.start()
         PrivilegedHelper.migrateFromLoginItems()
         // After the windows are up, so the question has something behind it.
@@ -125,20 +175,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !desktopOnly else { return }
         if !args.isEmpty {
             // A file argument opens its folder with the file selected (Dolphin's --select).
-            newWindow(urls: args.map(\.folder))
+            if let startupEffects {
+                startupEffects.showLayout(WindowLayout(tabs: args.map { TabLayout(primary: PaneLayout(url: $0.folder)) }))
+            } else { newWindow(urls: args.map(\.folder)) }
             if let file = args.first?.select { windows.last?.view.pendingSelect = file }
         } else if !windows.isEmpty {
             // Launched to open folders or reveal files ("Show in Finder" from another app): those windows only.
         } else if Settings.shared.startup == .lastSession, restoreSession() {
             // Restored.
         } else {
-            newWindow(at: Settings.shared.homeURL)
+            if let startupEffects {
+                startupEffects.showLayout(WindowLayout(tabs: [TabLayout(primary: PaneLayout(url: Settings.shared.homeURL))]))
+            } else { newWindow(at: Settings.shared.homeURL) }
             if skippedRestore {
                 windows.last?.view.messageBar.show(
                     "Porpoise quit while reopening your last windows, so it opened your home folder instead.", error: false)
             }
         }
-        NSApp.activate()
+        if let startupEffects { startupEffects.activate() } else { NSApp.activate() }
     }
 
     /// Path arguments: folders open; files open their folder, selected (the first one). Skips "-Key value"
@@ -172,7 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !session.windows.isEmpty else { return false }
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
-            if let wc = MainWindowController(layout: layout) { show(add(wc, cascading: layout.frame == nil)) }
+            if let startupEffects { startupEffects.showLayout(layout) }
+            else if let wc = MainWindowController(layout: layout) { show(add(wc, cascading: layout.frame == nil)) }
         }
         if let message = SessionState.missingMessage(missing) { windows.last?.view.messageBar.show(message, error: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restoreSettleTime) { store.removeObject(forKey: Self.restoringKey) }
@@ -184,14 +239,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         SessionState(stored: Settings.store.object(forKey: SessionState.key)).windows.flatMap { $0.tabs.map(\.primary.url) }
     }
 
+    func reopenDeferredSession() -> Bool {
+        guard desktopOnlyLaunch && !drewInitialWindow else { return false }
+        prepareBrowser()
+        openInitialWindows([])
+        startInteractiveServices()
+        return true
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // Archive Utility revealing what it unpacked arrives as a bare reopen (see RevealInference).
         if revealUnpacked(after: NSAppleEventManager.shared().currentAppleEvent) { return false }
-        if desktopOnlyLaunch && !drewInitialWindow {
-            openInitialWindows([])
-            startInteractiveServices()
-            return false
-        }
+        if reopenDeferredSession() { return false }
         // Minimized windows are brought back by AppKit; a new one only when there is none.
         if windows.isEmpty && (!flag || desktopMode.isEnabled) { newWindow(at: Settings.shared.homeURL) }
         return true
@@ -257,7 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // AppKit can ask when a drag-image window disappears after hiding. Hidden or ordered-out browser
         // windows still belong to this session. A selected desktop also keeps setup/retry available while paused.
-        !sender.isHidden && windows.isEmpty && !desktopMode.keepsAppRunning
+        !sender.isHidden && windows.isEmpty && !desktopMode.keepsAppRunning && !DriveMenu.shared.keepsRunning
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -419,12 +478,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func newWindow(at url: URL, split: URL? = nil) { newWindow(urls: [url], split: [split]) }
 
-    func newWindow(urls: [URL], split: [URL?] = []) { show(add(MainWindowController(urls: urls, split: split))) }
+    func newWindow(urls: [URL], split: [URL?] = []) {
+        if desktopOnlyLaunch || NSApp?.delegate === self { prepareBrowser() }
+        show(add(MainWindowController(urls: urls, split: split)))
+    }
 
     /// Desktop-specific opening policy; ordinary browser opens and the global single-window setting are unchanged.
     @discardableResult
     func openDesktopFolders(_ urls: [URL], inTabs: Bool, maximized: Bool, screen: NSScreen? = nil) -> [MainWindowController] {
         guard !urls.isEmpty else { return [] }
+        if desktopOnlyLaunch { prepareBrowser() }
         defer { NSApp.activate() }
         if inTabs, let existing = windows.first(where: { $0.window === NSApp.mainWindow }) ?? windows.last {
             for url in urls { existing.addTab(url: url) }
@@ -449,6 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A window showing `layout` where a new window goes (its saved frame aside); false when it can't be applied.
     func newWindow(layout: WindowLayout) -> Bool {
+        if desktopOnlyLaunch { prepareBrowser() }
         var layout = layout
         layout.frame = nil
         guard let wc = MainWindowController(layout: layout) else { return false }
@@ -528,56 +592,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showActivity(_ sender: Any?) { ActivityWindowController.shared.show() }
 
-    /// Jobs left unfinished last time (a quit, a crash, a power cut): offers to resume each, after checking that
-    /// its items haven't changed. Deleting is never resumed without asking.
-    func offerRecovery() {
-        FileOperationsController.shared.transferStages.recover { retained in
-            if !retained.isEmpty {
-                let alert = NSAlert()
-                alert.messageText = "Files kept after \(retained.count == 1 ? "an interrupted transfer" : "\(retained.count) interrupted transfers")"
-                alert.informativeText = retained.map(\.message).joined(separator: "\n\n")
-                alert.addButton(withTitle: "Open in Porpoise")
-                alert.addButton(withTitle: "Later")
-                if alert.runModal() == .alertFirstButtonReturn { self.application(NSApp, open: retained.map(\.url)) }
-            }
-            self.offerJobRecovery()
-        }
-    }
+    private var recoverySummary: RecoverySummary?
 
-    private func offerJobRecovery() {
-        let c = FileOperationsController.shared
-        for plan in c.recoveryPlans() {
-            let a = NSAlert()
-            a.messageText = plan.isEmpty ? "\(plan.kind.verb) was interrupted last time" : plan.summary
-            var info = plan.notes
-            if plan.isDestructive && !plan.isEmpty {
-                a.alertStyle = .warning
-                info.append(
-                    "Resuming deletes the remaining items: \(plan.sources.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(plan.sources.count > 3 ? "…" : "")."
-                )
-            } else if !plan.isEmpty {
-                info.append("Items already finished are not done again; a large file continues from where it stopped.")
+    func offerRecovery() {
+        let controller = FileOperationsController.shared
+        controller.transferStages.recover { retained in
+            let plans = controller.recoveryPlans()
+            guard !plans.isEmpty || !retained.isEmpty else { return }
+            let summary = RecoverySummary(controller: controller, plans: plans, retained: retained) { [weak self] urls in
+                self?.application(NSApp, open: urls)
             }
-            a.informativeText = info.joined(separator: "\n")
-            if plan.isEmpty {
-                a.addButton(withTitle: "OK")
-                a.runModal()
-                c.discard(plan)
-                continue
-            }
-            a.addButton(withTitle: plan.isDestructive ? "Delete Remaining" : "Resume")
-            a.addButton(withTitle: "Discard")
-            a.addButton(withTitle: "Later")
-            if plan.isDestructive { a.buttons[0].hasDestructiveAction = true }
-            switch a.runModal() {
-            case .alertFirstButtonReturn: c.recover(plan, window: nil)
-            case .alertSecondButtonReturn: c.discard(plan)
-            default: break  // asked again next launch
-            }
+            self.recoverySummary = summary
+            summary.window.center()
+            summary.window.makeKeyAndOrderFront(nil)
         }
     }
 
     @objc func showSettings(_ sender: Any?) {
+        if desktopOnlyLaunch { prepareBrowser() }
         if settingsWindow == nil { settingsWindow = SettingsWindowController() }
         settingsWindow?.showWindow(nil)
         NSApp.activate()

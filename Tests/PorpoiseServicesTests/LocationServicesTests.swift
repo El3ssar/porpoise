@@ -155,15 +155,15 @@ import Testing
         #expect(again.path == first.path)
         #expect(FileManager.default.fileExists(atPath: first.appendingPathComponent("marker").path))
 
-        // A changed archive is extracted again, and the copy of the old one goes.
+        // A changed archive is extracted again, preserving user edits in the earlier copy.
         try "two".write(to: s.path("src/a.txt"), atomically: true, encoding: .utf8)
         try run("/usr/bin/tar", ["-cf", archive.path, "-C", s.path("src").path, "a.txt"])
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: archive.path)
         let second = try await extract(archive, cache: cache).get()
         #expect(second.path != first.path)
         #expect(try String(contentsOf: second.appendingPathComponent("a.txt"), encoding: .utf8) == "two")
-        #expect(!FileManager.default.fileExists(atPath: first.path))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 1)
+        #expect(try String(contentsOf: first.appendingPathComponent("marker"), encoding: .utf8) == "marker")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cache.path).count == 2)
     }
 
     /// Two requests for the same archive at once (two views opening it): both get the one finished copy.

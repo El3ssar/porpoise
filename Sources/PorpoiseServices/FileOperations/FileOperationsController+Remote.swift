@@ -5,7 +5,7 @@ extension FileOperationsController {
     func runRemote(
         _ kind: FileOperationKind, _ urls: [URL], to folder: URL?, window: AnyObject?, done: (([URL]) -> Void)?,
         completed: [URL: URL] = [:], cloudOperations: [URL: UUID] = [:], cloudBatchID: UUID? = nil, rule: TransferConflictRule? = nil,
-        options: TransferCompareOptions? = nil, moved: (([URL: URL]) -> Void)? = nil
+        options: TransferCompareOptions? = nil, originalShares: [ShareBinding]? = nil, moved: (([URL: URL]) -> Void)? = nil
     ) {
         let control = JobControl(policy: Settings.shared.transferPolicy)
         let runtime = RemoteTransferJob(
@@ -13,9 +13,12 @@ extension FileOperationsController {
             rule: rule ?? Settings.shared.transferConflictRule,
             options: options ?? TransferCompareOptions(method: Settings.shared.transferCompareMethod), completed: completed)
         runtime.disposeReplacedItem = replacementDisposal
+        runtime.originalShares = originalShares ?? shareBindings(urls + [folder].compactMap { $0 })
+        runtime.shareCheck = transferGuard(urls, folder, preserving: runtime.originalShares)
         runtime.stageJournal = transferStages
         runtime.cloudOperations = cloudOperations
         let activity = Activity(kind: kind, sources: urls, destination: folder, job: nil, control: control)
+        activity.originalShares = runtime.originalShares
         runtime.cloudBatchID = cloudBatchID ?? activity.id
         activity.originWindow = window
         activity.remoteRemaining = urls
@@ -50,7 +53,7 @@ extension FileOperationsController {
             self.runRemote(
                 kind, remaining, to: folder, window: window, done: done,
                 completed: runtime.completed, cloudOperations: runtime.cloudOperations, cloudBatchID: runtime.cloudBatchID, rule: runtime.rule,
-                options: runtime.options, moved: moved)
+                options: runtime.options, originalShares: runtime.originalShares, moved: moved)
         }
         activity.start = { [weak self, weak activity] in
             guard let self, let activity, activity.state == .queued else { return }
@@ -66,6 +69,7 @@ extension FileOperationsController {
                     activity.remoteComparisonMethod = runtime.options.method
                     activity.remoteRemaining = runtime.remaining
                     activity.remoteResults = runtime.results
+                    activity.retryUnsafe = runtime.publicationUncertain
                     activity.failedSources = runtime.failedSources
                     self.ui?.jobFinished(activity)
                     self.ended(activity, errors: runtime.errors, cause: runtime.firstError, failures: runtime.failures)

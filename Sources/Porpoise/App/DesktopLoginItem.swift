@@ -35,7 +35,7 @@ import ServiceManagement
         if let error { return (false, "Couldn’t change login startup: \(error)") }
         if isChanging { return (nil, "Updating login startup…") }
         switch status {
-        case .enabled: return (true, "Desktop Mode starts at login without opening a browser window.")
+        case .enabled: return (true, "Login startup is on for enabled features (Drives and Desktop Mode).")
         case .requiresApproval: return (false, "Allow Porpoise in System Settings → Login Items.")
         case .notRegistered: return (nil, "Login startup is off.")
         case .notFound: return (false, "macOS couldn’t find this app. Install Porpoise in Applications.")

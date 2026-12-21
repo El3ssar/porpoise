@@ -1,6 +1,17 @@
 import Foundation
 import PorpoiseCore
 
+extension Activity {
+    /// Local Undo and recovery checks have their own records. Replaying their
+    /// source URLs as a fresh transfer would bypass those records.
+    public var requiresReviewBeforeRetry: Bool {
+        if retryUnsafe { return true }
+        guard sources.allSatisfy(\.isFileURL), destination?.isFileURL != false, retryTransfer == nil else { return false }
+        return kind == .delete || kind == .trash || (job == nil && cloudTitle != nil && openingName == nil)
+            || (job != nil && state == .interrupted)
+    }
+}
+
 /// A transfer's shared text and actions; AppKit surfaces only render this snapshot.
 public struct ActivityPresentation {
     public let title: String
@@ -57,7 +68,45 @@ public struct ActivityPresentation {
         return "\(kind.verb) \(n)\(dest)"
     }
 
+    /// Count selected sources separately from recursive file progress. Placement
+    /// precedes verification and source removal, so it cannot establish a move.
+    private static func localOutcome(_ a: Activity) -> String? {
+        guard a.state.isEnded, let job = a.job, a.kind == .move || a.kind == .copy else { return nil }
+        let reused = zip(a.sources, a.transferNotices).filter { source, notice in
+            notice.alreadyCompleted && job.completedSources.contains(source)
+        }.count
+        let results = job.results.count
+        let skipped = max(0, job.completedSources.count - results)
+        let failed = job.failedSources.count
+        let remaining = max(0, a.sources.count - job.completedSources.count - failed)
+        var parts: [String] = []
+        if a.state != .completed { parts.append(a.state.rawValue.capitalized) }
+        if a.kind == .move {
+            parts.append("Moved \(FileFormat.itemCount(job.movedItems.count))")
+            let incomplete = a.placed.keys.filter { a.sources.indices.contains($0) && job.movedItems[a.sources[$0]] == nil }.count
+            if incomplete > 0 { parts.append("\(incomplete) placed without a confirmed move") }
+            let partial = max(0, results - job.movedItems.count - reused)
+            if partial > 0 { parts.append("\(partial) \(partial == 1 ? "source" : "sources") still in place") }
+        } else {
+            parts.append("Copied \(FileFormat.itemCount(max(0, results - reused)))")
+        }
+        if reused > 0 { parts.append("\(reused) already completed") }
+        if skipped > 0 { parts.append("\(skipped) skipped") }
+        if failed > 0 { parts.append("\(failed) failed") }
+        if remaining > 0 { parts.append("\(remaining) unfinished") }
+        if let p = a.progress {
+            if p.retainedCopies > 0 { parts.append("\(p.retainedCopies) copies retained with originals") }
+            if p.replacedItems > 0 { parts.append("Replaced \(p.replacedItems) · Undo cannot restore replaced items") }
+            if p.skippedIdenticalItems > 0 { parts.append("Skipped \(p.skippedIdenticalItems) identical (\(a.comparisonMethodTitle))") }
+        }
+        if a.control.excludedCount > 0 { parts.append("Excluded \(a.control.excludedCount) items") }
+        if let first = a.errors.first { parts.append(first) }
+        if let verification = a.verification { parts.append(verification.summary) }
+        return parts.joined(separator: " · ")
+    }
+
     static func status(of a: Activity) -> String {
+        if a.state != .completed, let outcome = localOutcome(a) { return outcome }
         let progress = a.progress, state = a.state, rate = a.rate, notice = a.environmentNotice ?? a.notice, errors = a.errors
         let verification = a.verification, comparisonMethodTitle = a.comparisonMethodTitle
         let p = progress
@@ -97,11 +146,15 @@ public struct ActivityPresentation {
         case .failed: return errors.first ?? "Failed"
         case .cancelled:
             return errors.first ?? ((p?.retainedCopies ?? 0) > 0 ? "Cancelled — copy complete; original kept" : "Cancelled")
-        case .interrupted: return "Interrupted: it can be resumed next time Porpoise starts"
+        case .interrupted: return "Interrupted. Review remaining work before retrying."
         }
     }
 
     public static func summary(_ activity: Activity) -> String {
+        if let outcome = localOutcome(activity) { return outcome }
+        if activity.job == nil && activity.cloudTitle != nil && activity.requiresReviewBeforeRetry {
+            return activity.errors.isEmpty ? status(of: activity) : activity.errors.joined(separator: "\n")
+        }
         // Opening a cloud file downloads it: nothing was copied anywhere the person chose.
         if activity.state == .completed, activity.openingName != nil, activity.errors.isEmpty {
             let bytes = activity.progress?.doneBytes ?? 0
@@ -134,6 +187,9 @@ public struct ActivityPresentation {
     }
 
     private static func actions(for a: Activity) -> [ActivityAction] {
+        if a.state.isEnded && a.requiresReviewBeforeRetry {
+            return a.errors.isEmpty ? [] : [.failures]
+        }
         let actions: [ActivityAction]
         switch a.state {
         case .queued: actions = [.earlier, .later, .cancel]

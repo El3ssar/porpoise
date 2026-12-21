@@ -61,30 +61,17 @@ extension ViewContainer {
     }
 
     /// After the pane went to its new folder (`lender`: the column that lent it its rows).
-    func columnsDidNavigate(lender: BrowserColumn?, selecting: URL?) {
+    func columnsDidNavigate(lender: BrowserColumn?) {
         guard let browser = columnBrowser else { return }
         // Its listing was taken as it is (current: read and watched there), or shows while the folder is read again.
         if let lender, model.items.isEmpty { model.showListing(of: lender.model) }
         if model.props.mode == .columns { model.browsesColumns = true }
-        // The item to select is in the rows already: selected now, so the next column shows without waiting.
-        if let s = selecting, let i = model.index(of: s) {
-            list.select(model.rows[i].item.url)
-            pendingSelect = nil
+        // Revealing the child and resizing its column can both move the clip.
+        withoutScrollInput {
+            restoreBorrowedChild()
+            browser.didNavigate()
         }
-        browser.didNavigate()
         needsLayout = true
-    }
-
-    /// The columns at the history entry the pane leaves, for Back and Forward to put back.
-    func keepColumns() {
-        columnSnapshots[history.index] = columnBrowser?.snapshot()
-    }
-
-    /// A new history entry after `from`: the entries that were after it are gone, and the oldest may have gone too.
-    func columnsVisited(from: Int) {
-        let dropped = from + 1 - history.index
-        columnSnapshots = Dictionary(
-            uniqueKeysWithValues: columnSnapshots.compactMap { i, s in i <= from && i - dropped >= 0 ? (i - dropped, s) : nil })
     }
 
     /// Back or Forward (`go`) to an entry: its columns as they were.

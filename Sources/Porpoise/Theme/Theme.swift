@@ -266,6 +266,7 @@ enum Theme {
 extension NSView {
     /// Marks this view and everything inside it for redrawing.
     func redrawAll() {
+        (self as? ThinProgressView)?.refreshAppearance()
         needsDisplay = true
         subviews.forEach { $0.redrawAll() }
     }

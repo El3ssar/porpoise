@@ -1,0 +1,13 @@
+#!/bin/sh
+# A machine-wide preference. Never interrupt a running driver.
+set -eu
+[ "$(/usr/bin/id -u)" = 0 ] || exit 1
+marker=/private/var/db/app.porpoise.drives.paused
+case "${1:-}" in
+    ext4-read-only)
+        [ "$#" = 2 ] || exit 2
+        exec /Library/PrivilegedHelperTools/app.porpoise.drives/ext4-control "$2" ;;
+    pause) /usr/bin/touch "$marker" ;;
+    resume) /bin/rm -f "$marker" ;;
+    *) exit 2 ;;
+esac

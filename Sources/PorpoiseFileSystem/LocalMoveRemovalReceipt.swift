@@ -38,14 +38,16 @@ public struct LocalMoveRemovalReceipt {
     }
     private let source: URL
     private let entries: [String: Entry]
+    private let replaying: Bool
     private let cancellation: DiskCancellation
     private let onRead: (Int64) -> Void
     private let onCheckpoint: (Checkpoint) throws -> Void
 
     public init(
-        source: URL, directoryOnly: Bool = false, cancellation: DiskCancellation = DiskCancellation(),
+        source: URL, directoryOnly: Bool = false, replaying: Bool = false, cancellation: DiskCancellation = DiskCancellation(),
         onRead: @escaping (Int64) -> Void = { _ in }, onCheckpoint: @escaping (Checkpoint) throws -> Void = { _ in }
     ) throws {
+        self.replaying = replaying
         self.source = source; self.cancellation = cancellation; self.onRead = onRead; self.onCheckpoint = onCheckpoint
         entries = try Self.scan(source, recursive: !directoryOnly, hashing: false, cancellation: cancellation, onRead: onRead)
     }
@@ -90,14 +92,19 @@ public struct LocalMoveRemovalReceipt {
         defer { _ = rmdir(holding.path) }
         let claimed = holding.appendingPathComponent(source.lastPathComponent)
         try onCheckpoint(.claimed(holding: holding, source: source, target: target, verified: false))
-        do { try FilePublication.renameExclusively(source, to: claimed) } catch {
+        do {
+            try cancellation.check()
+            guard let root = current[""], root.sameGeneration(as: try Self.entry(at: source)) else { throw failure }
+            try FilePublication.renameExclusively(source, to: claimed)
+        } catch {
             if rmdir(holding.path) == 0 {
                 try? onCheckpoint(.finished(holding: holding))
                 throw error
             }
             throw Retained(at: holding, detail: error.localizedDescription)
         }
-        var deleting = false
+        var removedEntry = false
+        var verifiedManifest: (() throws -> Void)?
         do {
             try onCheckpoint(.claimed(holding: holding, source: source, target: target, verified: false))
             let captured = try scan(claimed)
@@ -105,16 +112,44 @@ public struct LocalMoveRemovalReceipt {
             let checkTarget = try validate(captured)
             // No bytes have been removed at any cancellable checkpoint. Stop here restores the
             // complete source. Once unlink starts, finish this item before observing a late Stop.
+            // Both journal writes can block. Until the first unlink we can still
+            // restore the complete original, even if the deletion intent was saved.
+            func validateManifest() throws {
+                for (path, expected) in captured {
+                    guard expected.sameGeneration(as: try Self.entry(at: Self.url(claimed, path))) else { throw failure }
+                    try checkTarget(path)
+                }
+            }
+            verifiedManifest = validateManifest
             try onCheckpoint(.claimed(holding: holding, source: source, target: target, verified: true))
+            try validateManifest()
             try cancellation.check()
             try onCheckpoint(.deleting(holding: holding))
-            deleting = true
+            try validateManifest()
             var linkedGenerations: [DiskIdentity: Entry] = [:]
-            try deleteClaimed(claimed, path: "", entries: captured, holding: holding, linkedGenerations: &linkedGenerations, checkTarget: checkTarget)
+            try deleteClaimed(
+                claimed, path: "", entries: captured, holding: holding,
+                linkedGenerations: &linkedGenerations, removedEntry: &removedEntry, checkTarget: checkTarget)
         } catch {
-            if deleting {
+            if removedEntry || error is Retained {
+                // A failed rollback may have left another child under a private name.
                 throw Retained(at: holding, remaining: true, detail: error.localizedDescription)
             }
+            if replaying, let verifiedManifest {
+                // A paused JobControl wakes with a FileOperationError. A stop only
+                // permits rollback if neither copy changed while we were waiting.
+                switch error {
+                case is CancellationError, FileOperationError.cancelled, FileOperationError.interrupted:
+                    do { try verifiedManifest() } catch {
+                        throw Retained(at: claimed, detail: error.localizedDescription)
+                    }
+                default:
+                    throw Retained(at: claimed, detail: error.localizedDescription)
+                }
+            }
+            guard let root = current[""], let held = try? Self.entry(at: claimed),
+                root.info.st_dev == held.info.st_dev, root.info.st_ino == held.info.st_ino
+            else { throw Retained(at: claimed, detail: error.localizedDescription) }
             do { try FilePublication.renameExclusively(claimed, to: source) } catch {
                 throw Retained(at: claimed, detail: error.localizedDescription)
             }
@@ -129,7 +164,7 @@ public struct LocalMoveRemovalReceipt {
 
     private func deleteClaimed(
         _ url: URL, path: String, entries captured: [String: Entry], holding: URL, renamedEntry: Entry? = nil,
-        linkedGenerations: inout [DiskIdentity: Entry],
+        linkedGenerations: inout [DiskIdentity: Entry], removedEntry: inout Bool,
         checkTarget: (String) throws -> Void
     ) throws {
         guard let expected = renamedEntry ?? captured[path], let actual = try? Self.entry(at: url),
@@ -156,7 +191,7 @@ public struct LocalMoveRemovalReceipt {
                     try deleteClaimed(
                         owned, path: childPath, entries: captured, holding: holding,
                         renamedEntry: Entry(info: renamed.info, contents: capturedChild.contents),
-                        linkedGenerations: &linkedGenerations, checkTarget: checkTarget)
+                        linkedGenerations: &linkedGenerations, removedEntry: &removedEntry, checkTarget: checkTarget)
                 } catch {
                     do { try FilePublication.renameExclusively(owned, to: child) } catch {
                         throw Retained(at: owned, detail: error.localizedDescription)
@@ -165,6 +200,7 @@ public struct LocalMoveRemovalReceipt {
                 }
             }
             guard rmdir(url.path) == 0 else { throw failure }
+            removedEntry = true
         } else {
             // Renaming/unlinking one hard link changes the inode's ctime through every alias.
             // Keep that descriptor's post-unlink generation for the remaining captured links.
@@ -177,7 +213,11 @@ public struct LocalMoveRemovalReceipt {
                 }
             }
             try onCheckpoint(.deletingEntry(holding: holding))
+            // The checkpoint can block on storage. Recheck both names at the actual unlink boundary.
+            guard expected.sameGeneration(as: try Self.entry(at: url)) else { throw failure }
+            try checkTarget(path)
             guard unlink(url.path) == 0 else { throw Self.posix() }
+            removedEntry = true
             if descriptor >= 0 {
                 var held = stat()
                 guard fstat(descriptor, &held) == 0, held.st_nlink + 1 == expected.info.st_nlink,

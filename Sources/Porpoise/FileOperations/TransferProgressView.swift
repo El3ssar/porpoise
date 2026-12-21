@@ -11,6 +11,7 @@ final class TransferProgressView: NSView {
     private let amount = NSTextField(labelWithString: "")
     private let percentage = NSTextField(labelWithString: "")
     private let remaining = NSTextField(labelWithString: "")
+    private let safety = FileOperationsDialogs.detailsView("", label: "Transfer details")
     private let controls = NSStackView()
     private let disclosure = NSButton(title: "Details", target: nil, action: nil)
     let speedHistory = SpeedHistoryView(frame: .zero)
@@ -21,7 +22,7 @@ final class TransferProgressView: NSView {
     private(set) var isExpanded = false
     var onHeightChanged: (() -> Void)?
     var onDismiss: (() -> Void)?
-    var preferredHeight: CGFloat { isExpanded ? 268 : 164 }
+    var preferredHeight: CGFloat { (isExpanded ? 268 : 164) + (safety.isHidden ? 0 : 80) }
     override var isFlipped: Bool { true }
 
     init(window: NSWindow?) {
@@ -38,6 +39,8 @@ final class TransferProgressView: NSView {
             label.lineBreakMode = .byTruncatingMiddle
             addSubview(label)
         }
+        safety.isHidden = true
+        addSubview(safety)
         percentage.alignment = .right
         remaining.alignment = .right
         controls.orientation = .horizontal
@@ -84,6 +87,8 @@ final class TransferProgressView: NSView {
         let metricsY: CGFloat = isExpanded ? 208 : 104
         amount.frame = CGRect(x: 0, y: metricsY, width: width * 0.42, height: 18)
         remaining.frame = CGRect(x: width * 0.42, y: metricsY, width: width * 0.58, height: 18)
+        safety.frame = CGRect(x: 0, y: metricsY + 62, width: width, height: safety.isHidden ? 0 : 76)
+        safety.documentView?.frame.size.width = safety.contentSize.width
         let controlsSize = controls.fittingSize
         controls.frame = CGRect(x: max(0, width - controlsSize.width), y: metricsY + 32, width: controlsSize.width, height: 24)
         disclosure.sizeToFit()
@@ -128,11 +133,40 @@ final class TransferProgressView: NSView {
             counts.stringValue =
                 "Found \(FileFormat.count(files)) \(files == 1 ? "file" : "files") · \(FileFormat.count(folders)) \(folders == 1 ? "folder" : "folders")"
         }
-        if activity.kind == .move, activity.state == .completed, !knownCounts { counts.stringValue = "Moved · contents not counted" }
+        if activity.kind == .move, activity.state == .completed, !knownCounts {
+            let allMoved = activity.job.map { $0.movedItems.count == activity.sources.count } ?? true
+            counts.stringValue = allMoved && !hasFailures ? "Moved · contents not counted" : "Contents not counted"
+        }
+        let details: String?
+        if activity.requiresReviewBeforeRetry && !activity.errors.isEmpty {
+            details = activity.errors.joined(separator: "\n\n")
+        } else if activity.state.isEnded, activity.job != nil, activity.kind == .move || activity.kind == .copy {
+            var lines = [presentation.detailLine] + activity.errors.dropFirst()
+            if let notice = activity.notice, activity.state == .cancelled, notice != activity.transferNoticeText {
+                lines.append(notice)
+            }
+            if let preflight = activity.transferNoticeText { lines.append("Before transfer\n" + preflight) }
+            details = lines.joined(separator: "\n")
+        } else {
+            details = activity.transferNoticeText ?? (activity.requiresReviewBeforeRetry ? activity.notice : nil)
+        }
+        safety.isHidden = details == nil
+        if let text = safety.documentView as? NSTextView, text.string != (details ?? "") {
+            text.string = details ?? ""
+            text.scrollToBeginningOfDocument(nil)
+        }
+        safety.toolTip = details
         counts.toolTip = counts.stringValue
         current.stringValue =
             activity.state.isEnded ? presentation.detailLine : summary.currentName.isEmpty ? activity.statusText : summary.currentName
-        current.toolTip = activity.state.isEnded ? activity.statusText : summary.currentName
+        if activity.state == .failed, let pending = activity.failedSources.first,
+           activity.failedSources.count < activity.sources.count {
+            let left = activity.failedSources.count
+            counts.stringValue = "\(activity.sources.count - left) completed, \(left) remaining"
+            counts.toolTip = counts.stringValue
+            current.stringValue = pending.lastPathComponent
+        }
+        current.toolTip = activity.state.isEnded ? presentation.detailLine : summary.currentName
         current.textColor = presentation.hasFailures ? Theme.transferDanger : Theme.viewText
         progress.fraction = activity.state == .completed && !presentation.hasFailures ? 1 : summary.fraction
         progress.isPaused = presentation.isPaused
@@ -151,7 +185,7 @@ final class TransferProgressView: NSView {
         case .verifying: remaining.stringValue = "Verifying…"
         case .completed where presentation.hasFailures: remaining.stringValue = "Completed with errors"
         case .running:
-            if let notice = presentation.notice {
+            if let notice = presentation.notice, notice != activity.transferNoticeText {
                 remaining.stringValue = notice
             } else if activity.progress?.phase == .preparing {
                 remaining.stringValue = "Preparing…"
@@ -181,9 +215,13 @@ final class TransferProgressView: NSView {
         }
         var actions =
             presentation.hasFailures && !presentation.actions.contains(.failures) ? [.failures] + presentation.actions : presentation.actions
-        if activity.state == .interrupted, !actions.contains(.retry) { actions.insert(.retry, at: 0) }
+        if activity.requiresReviewBeforeRetry {
+            actions.removeAll { $0 == .retry }
+        } else if activity.state == .interrupted, !actions.contains(.retry) {
+            actions.insert(.retry, at: 0)
+        }
         setActions(actions, allowsDismissal: activity.state.isEnded)
-        setAccessibilityLabel(activity.title + ". " + counts.stringValue + ". " + current.stringValue)
+        setAccessibilityLabel(activity.title + ". " + counts.stringValue + ". " + current.stringValue + (details.map { ". " + $0 } ?? ""))
         setAccessibilityValueDescription(
             (presentation.isIndeterminate ? "" : percentage.stringValue + ". ") + remaining.stringValue)
         needsLayout = true
@@ -236,16 +274,20 @@ final class TransferProgressView: NSView {
         run(ActivityAction.allCases[item.tag])
     }
 
-    private func run(_ action: ActivityAction) {
+    var operations = FileOperationsController.shared
+
+    func run(_ action: ActivityAction) {
         guard let activity else { return }
-        let controller = FileOperationsController.shared
+        let controller = operations
         switch action {
         case .pause: controller.pause(activity)
         case .resume: controller.resume(activity)
         case .cancel: controller.cancel(activity)
         case .earlier: controller.move(activity, by: -1)
         case .later: controller.move(activity, by: 1)
-        case .retry: controller.retry(activity, window: parentWindow)
+        case .retry:
+            guard !activity.requiresReviewBeforeRetry else { return }
+            controller.retry(activity, window: parentWindow)
         case .failures: controller.ui?.showTransferErrors(activity, window: parentWindow)
         case .reveal: if let destination = activity.destination { (NSApp.delegate as? AppDelegate)?.newWindow(at: destination) }
         }

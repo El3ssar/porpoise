@@ -28,6 +28,44 @@ public final class FileJob: @unchecked Sendable {
     public var resumePoints: [URL: ResumePoint] = [:]
     /// Clone files where the volume can (APFS). Off in tests that need real byte copies on one volume.
     public var allowsClone = true
+    /// Use the same volume decision for inventory and placement, including simulated volumes.
+    package var transferPlan: [(crossVolume: Bool, acceptsMetadataLoss: Bool, canUndo: Bool)] = []
+    private func recordsUndo(replacing: Bool = false) -> Bool {
+        transferPlan.isEmpty || (!replacing && transferPlan[currentIndex].canUndo)
+    }
+    private var acceptsMetadataLoss: Bool { !transferPlan.isEmpty && transferPlan[currentIndex].acceptsMetadataLoss }
+    package var confirmMetadataLoss: ((Int) -> Bool)?
+    package var onResolvedTarget: ((Int, URL, Bool) -> Void)?
+
+    /// Even a volume with full metadata support may reject a particular attribute.
+    private func allowMetadataFailure() -> Bool {
+        if acceptsMetadataLoss { return true }
+        guard !isInterrupted, !isCancelled, confirmMetadataLoss?(currentIndex) == true else { return false }
+        transferPlan[currentIndex].acceptsMetadataLoss = true
+        if kind == .move && transferPlan[currentIndex].crossVolume {
+            // Earlier children of this merge belong to the same top-level notice.
+            transferPlan[currentIndex].canUndo = false
+            moved.removeSubrange(moveRecordStart..<moved.count)
+        }
+        return !isInterrupted && !isCancelled
+    }
+
+    package var copyMetadata: (URL, URL) -> Bool = { source, destination in
+        copyfile(source.path, destination.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_STAT)) == 0
+    }
+    /// Revalidate the approved batch after waiting for a worker, risk review,
+    /// or inventory. No callback is installed for ordinary interactive jobs.
+    package var checkAutomationApproval: (() throws -> Void)?
+    package var checkAutomationItem: ((Int, Bool) throws -> Void)?
+    package var shareCheck: ((String, URL, URL) throws -> Void)?
+    package private(set) var lostShare = false
+    private func checkShare(_ point: String, _ source: URL, _ target: URL) throws {
+        do { try shareCheck?(point, source, target) }
+        catch { lostShare = true; throw error }
+    }
+    /// Recheck the resolved path on the worker. Returns whether to use the cross-volume path.
+    package var validateTransfer: ((_ index: Int, _ source: URL, _ target: URL, _ replacing: Bool) throws -> Bool)?
+
     /// Upfront name-clash policy; nil asks through resolveConflict.
     public var conflictRule: TransferConflictRule = .ask
     public var comparisonOptions = TransferCompareOptions()
@@ -79,6 +117,7 @@ public final class FileJob: @unchecked Sendable {
     private var created: [URL] = []
     /// The top-level item being processed (for events), and how deep in a folder merge the job is.
     private var currentIndex = 0
+    private var placedCurrentItem = false
     private var pendingIncoming: (source: URL, target: URL, began: Date, base: Int64, emitted: Bool)?
     private var knownConflicts: Set<URL> = []
     private var inventoryMethod: TransferCompareMethod = .sizeAndDate
@@ -87,12 +126,48 @@ public final class FileJob: @unchecked Sendable {
     private var identicalItems = 0
     private var directorySources: Set<URL> = []
     private var depth = 0
+    private var mergeParents: [(url: URL, identity: stat)] = []
+
+    /// A conflict sheet can outlive a folder. Check every enclosing pair, since
+    /// checking only the selected roots misses replacement of an inner folder.
+    private func validateTransferParents() throws {
+        try checkAutomationItem?(currentIndex, depth > 0)
+        for parent in mergeParents {
+            var current = stat()
+            guard lstat(parent.url.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
+                  current.st_dev == parent.identity.st_dev, current.st_ino == parent.identity.st_ino,
+                  current.st_birthtimespec.tv_sec == parent.identity.st_birthtimespec.tv_sec,
+                  current.st_birthtimespec.tv_nsec == parent.identity.st_birthtimespec.tv_nsec
+            else { throw FileOperationError.failed("A folder changed during the merge. Review the files before continuing.") }
+        }
+    }
+    private var moveRecordStart = 0
     private var moved: [(URL, URL)] = []
     private var trashed: [(URL, URL)] = []
     /// Byte counters for the file copyfile() is working on.
     private var currentFileBase: Int64 = 0
     private var currentFileCopied: Int64 = 0
     private var copyRootPath = ""
+    // copyfile callbacks are synchronous. Remember the top-level output before yielding to a pause or progress observer.
+    private var copyingTo: URL?
+    private var createdOutput: stat?
+
+    private func rememberOutput(_ dest: URL) throws {
+        if createdOutput == nil {
+            var value = stat()
+            guard lstat(dest.path, &value) == 0 else { throw POSIXError(.ESTALE) }
+            createdOutput = value
+        }
+        try checkOutput(dest)
+    }
+
+    private func checkOutput(_ dest: URL) throws {
+        var current = stat()
+        guard let value = createdOutput, lstat(dest.path, &current) == 0,
+            value.st_dev == current.st_dev, value.st_ino == current.st_ino,
+            value.st_mode & S_IFMT == current.st_mode & S_IFMT
+        else { throw POSIXError(.ESTALE) }
+    }
     /// First error copyfile() reported through its callback during a recursive copy.
     fileprivate var copyFailure: (code: Int32, path: String?)?
 
@@ -119,16 +194,17 @@ public final class FileJob: @unchecked Sendable {
     /// Runs synchronously. Returns the undo record (nil if nothing happened).
     public func run() throws -> UndoRecord? {
         defer { control.finish() }
+        try checkAutomationApproval?()
         progress.phase = .preparing
         inventoryMethod = comparisonOptions.method
         publish(force: true)
         var completeCounts = kind == .copy || kind == .move
         if kind == .copy || kind == .move {
-            for source in sources {
+            for (index, source) in sources.enumerated() {
                 do {
                     let target = destinationFolder?.appendingPathComponent(source.lastPathComponent)
-                    if kind == .move, control.policy.exclusions.isEmpty, let target, !Self.itemExists(at: target),
-                        Self.sameVolume(source, target.deletingLastPathComponent())
+                    if kind == .move, shareCheck == nil, control.policy.exclusions.isEmpty, let target, !Self.itemExists(at: target),
+                        (transferPlan.isEmpty ? Self.sameVolume(source, target.deletingLastPathComponent()) : !transferPlan[index].crossVolume)
                     {
                         // A rename has no byte-transfer work. Count the selected item without opening its tree.
                         try checkpoint()
@@ -155,6 +231,7 @@ public final class FileJob: @unchecked Sendable {
                 }
             }
         }
+        try checkAutomationApproval?()
         progress.phase = .transferring
         progress.countsAreComplete = completeCounts && inventoryCountsComplete
         publish(force: true)
@@ -162,6 +239,7 @@ public final class FileJob: @unchecked Sendable {
             if (try? checkpoint()) == nil { break }
             progress.currentName = src.lastPathComponent
             currentIndex = index
+            moveRecordStart = moved.count
             let filesBefore = progress.doneFiles
             let foldersBefore = progress.doneFolders
             let errorsBefore = errors.count + denied.count
@@ -182,6 +260,7 @@ public final class FileJob: @unchecked Sendable {
                 record(CancellationError(), for: src, target: nil)
             } catch {
                 record(error, for: src, target: nil)
+                if lostShare { failedSources.append(src); break }
             }
             let failed = errors.count + denied.count > errorsBefore
             if failed { failedSources.append(src) }
@@ -228,25 +307,31 @@ public final class FileJob: @unchecked Sendable {
             }
         case .trash:
             do {
+                try checkShare("removal", src, src)
                 if let out = try trashItem(src) { trashed.append((src, out)) }
             } catch  where Self.isTrashUnsupportedError(error) {
                 untrashable.append(src)
             }
         case .delete:
+            try checkShare("removal", src, src)
             try fm.removeItem(at: src)
         }
     }
 
-    /// Files permission problems separately so the app can offer to authenticate.
+    /// Keep denied items for reporting. Queued local transfers have no administrator fallback.
     private func record(_ error: Error, for src: URL, target: URL?) {
         if !(error is LocalMoveRemovalReceipt.Retained || error is FilePublication.Retained), FileErrorKind.classify(error) == .permission {
             denied.append(src)
             if let t = target { deniedTargets[src] = t }
-        } else {
-            firstError = firstError ?? error
-            errors.append(Self.describe(error))
-            failures.append(TransferFailure(source: src, message: Self.describe(error)))
+            guard validateTransfer != nil else { return }
         }
+        firstError = firstError ?? error
+        var message = Self.describe(error)
+        if let target, deniedTargets[src] == target, Self.itemExists(at: target), !placedCurrentItem {
+            message += " The transfer was denied and the existing item was left unchanged."
+        }
+        errors.append(message)
+        failures.append(TransferFailure(source: src, message: message))
     }
 
     static func describe(_ error: Error) -> String {
@@ -283,10 +368,52 @@ public final class FileJob: @unchecked Sendable {
 
     private enum Placement { case new, replace, merge }
 
+    /// Capture the actual directory entry, including a leaf link, before waiting for a decision.
+    private struct EntryStamp {
+        let url: URL
+        private var value = stat()
+
+        init(_ url: URL) throws {
+            self.url = url
+            guard lstat(url.path, &value) == 0 else { throw POSIXError(.ESTALE) }
+        }
+
+        func validate() throws {
+            var now = stat()
+            guard lstat(url.path, &now) == 0 else { throw POSIXError(.ESTALE) }
+            try validate(now)
+        }
+
+        func validate(_ now: stat) throws {
+            guard now.st_dev == value.st_dev, now.st_ino == value.st_ino,
+                now.st_mode == value.st_mode, now.st_size == value.st_size,
+                now.st_ctimespec.tv_sec == value.st_ctimespec.tv_sec,
+                now.st_ctimespec.tv_nsec == value.st_ctimespec.tv_nsec
+            else { throw FileOperationError.failed("An item changed while waiting. Review the files and try again.") }
+        }
+    }
+
+    /// Keep the reviewed route fixed across conflict dialogs, staging, retries and removal.
+    private func checkTransfer(_ source: URL, _ target: URL, replacing: Bool, expected: Bool? = nil) throws -> Bool {
+        try checkShare("validate", source, target)
+        guard let validateTransfer else {
+            return expected ?? (kind == .move && !Self.sameVolume(source, target.deletingLastPathComponent()))
+        }
+        try checkpoint()
+        let crossing = try validateTransfer(currentIndex, source, target, replacing)
+        if let expected, crossing != expected {
+            throw FileOperationError.failed("The transfer volume changed. Review the destination and retry.")
+        }
+        try checkpoint()
+        return crossing
+    }
+
     /// Copies/moves/links one item into `folder`, asking about conflicts. Returns the resulting URL
     /// (nil when skipped or denied).
     private func transfer(_ src: URL, into folder: URL) throws -> URL? {
         try checkpoint()
+        try validateTransferParents()
+        placedCurrentItem = false
         if (kind == .copy || kind == .move), control.policy.excludes(src, sources: sources) {
             control.recordExcluded(src); return nil
         }
@@ -302,7 +429,7 @@ public final class FileJob: @unchecked Sendable {
             return src
         }
         if renameOnly.remove(src) != nil,
-            Self.itemExists(at: folder.appendingPathComponent(src.lastPathComponent)) || !Self.sameVolume(src, folder)
+            Self.itemExists(at: folder.appendingPathComponent(src.lastPathComponent)) || (transferPlan.isEmpty ? !Self.sameVolume(src, folder) : transferPlan[currentIndex].crossVolume)
         {
             // A target or mount may have changed since preparation; recover the full conflict/copy inventory.
             sizes[src] = nil
@@ -311,7 +438,13 @@ public final class FileJob: @unchecked Sendable {
             fileCounts[src] = nil; folderCounts[src] = nil
             _ = try inventory(src, target: folder.appendingPathComponent(src.lastPathComponent))
         }
-        guard let (target, placement) = try resolveTarget(for: src, in: folder) else { return nil }
+        // Avoid offering overwrite or merge when even a fresh destination would be denied.
+        if validateTransfer != nil {
+            _ = try checkTransfer(src, folder.appendingPathComponent(src.lastPathComponent), replacing: false)
+        }
+        var reviewed: [EntryStamp] = []
+        guard let (target, placement) = try resolveTarget(for: src, in: folder, reviewed: &reviewed) else { return nil }
+        if depth == 0 { onResolvedTarget?(currentIndex, target, placement == .replace) }
         let tracksIncoming = depth == 0 && onIncoming != nil && (kind == .copy || kind == .move)
         if tracksIncoming { pendingIncoming = (src, target, Date(), progress.doneBytes, false) }
         defer {
@@ -322,37 +455,42 @@ public final class FileJob: @unchecked Sendable {
             }
         }
         do {
-            if kind == .copy || (kind == .move && !Self.sameVolume(src, folder)) {
+            let crossing = try checkTransfer(src, target, replacing: placement == .replace)
+            if kind == .copy || (kind == .move && crossing) {
                 try CopyNamePreflight.validateCopy(
                     src, to: target, siblings: sources, cancellation: control.asDiskCancellation(),
                     excluded: { self.control.policy.excludes($0, sources: self.sources) })
             }
-            if !control.policy.exclusions.isEmpty, placement == .new, let item = FileItem.load(src), item.isDirectory, !item.isSymlink {
+            if !control.policy.exclusions.isEmpty, placement == .new, let item = Self.transferItem(src), item.isDirectory, !item.isSymlink {
                 // A filtered move can remove the empty source folder during merge. Keep its complete
                 // metadata separately, so ACLs, xattrs, modes and dates survive even in that case.
                 // Keep it next to the destination, outside the source even when the source is /tmp.
                 let metadata = folder.appendingPathComponent(".porpoise-folder-metadata-" + UUID().uuidString)
+                _ = try checkTransfer(src, target, replacing: false, expected: crossing)
+                try validateTransferParents()
                 try fm.createDirectory(at: metadata, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 defer { try? fm.removeItem(at: metadata) }
-                guard copyfile(src.path, metadata.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_STAT)) == 0 else {
+                let savedMetadata = copyMetadata(src, metadata)
+                guard savedMetadata || allowMetadataFailure() else {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
+                _ = try checkTransfer(src, target, replacing: false, expected: crossing)
+                try validateTransferParents()
                 try fm.createDirectory(at: target, withIntermediateDirectories: false)
                 let createdStart = created.count
-                try merge(src, into: target)
-                guard copyfile(metadata.path, target.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_STAT)) == 0 else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-                if kind == .copy {
+                try merge(src, into: target, folderMetadata: savedMetadata ? metadata : nil)
+                if kind == .copy && recordsUndo() {
                     created.removeSubrange(createdStart..<created.count); created.append(target)
                 }
                 return target
             }
             if placement == .merge {
+                try reviewed.forEach { try $0.validate() }
+                try validateTransferParents()
                 try merge(src, into: target)
                 return target
             }
-            let result = try place(src, at: target, replacing: placement == .replace)
+            let result = try place(src, at: target, replacing: placement == .replace, crossing: crossing, reviewed: reviewed)
             completedTransfers[src] = result
             folderNames[folder]?.insert(result.lastPathComponent)
             return result
@@ -368,8 +506,19 @@ public final class FileJob: @unchecked Sendable {
         }
     }
 
+    /// Launch Services can be unavailable even when the entry is accessible.
+    /// A missing content type must not silently skip a conflict or change link handling.
+    private static func transferItem(_ url: URL) -> FileItem? {
+        if let item = FileItem.load(url) { return item }
+        let keys = FileItem.resourceKeySet.subtracting([.contentTypeKey])
+        guard let values = try? url.resourceValues(forKeys: keys),
+            values.isSymbolicLink != nil, values.isDirectory != nil
+        else { return nil }
+        return FileItem.load(url, values: values)
+    }
+
     /// Picks the target URL, asking the user while it exists. nil = skip.
-    private func resolveTarget(for src: URL, in folder: URL) throws -> (URL, Placement)? {
+    private func resolveTarget(for src: URL, in folder: URL, reviewed: inout [EntryStamp]) throws -> (URL, Placement)? {
         var target = folder.appendingPathComponent(src.lastPathComponent)
         // Copying onto itself (paste in the same folder) → automatic "copy" name, like Dolphin's Duplicate.
         if FilePath.sameItem(target, src) {
@@ -378,13 +527,18 @@ public final class FileJob: @unchecked Sendable {
         while Self.itemExists(at: target) {
             folderNames[folder]?.insert(target.lastPathComponent)
             if isCancelled { throw FileOperationError.cancelled }
-            let srcItem = FileItem.load(src)
-            let dstItem = FileItem.load(target)
+            let entries = try [EntryStamp(src), EntryStamp(target)]
+            let srcItem = Self.transferItem(src)
+            let dstItem = Self.transferItem(target)
             guard let source = srcItem, let destination = dstItem else { return skipped(src) }
             let policy = ConflictPolicy(source: source, destination: destination, mergePackages: false)
             // Only worked out when needed: listing the folder for every conflict of a big merge is quadratic.
             let suggestion = { FileFormat.suggestedName(for: src.lastPathComponent, existing: self.names(in: folder)) }
             let answer = conflictAnswer(source, destination, policy: policy, suggestion: suggestion)
+            if answer != .cancel {
+                try validateTransferParents()
+                try entries.forEach { try $0.validate() }
+            }
             var decision = policy.decision(for: answer, suggestedName: suggestion, options: comparisonOptions)
             if decision == .compareContents {
                 decision = try identical(source, destination) ? .skip(identical: true) : .replace
@@ -397,8 +551,8 @@ public final class FileJob: @unchecked Sendable {
             case .rename(let name):
                 guard FileActions.isValidName(name) else { throw FileOperationError.failed("“\(name)” is not a valid name.") }
                 target = folder.appendingPathComponent(name)  // loop: the new name may exist too
-            case .merge: return (target, .merge)
-            case .replace: return try replaceable(target, by: src)
+            case .merge: reviewed = entries; return (target, .merge)
+            case .replace: reviewed = entries; return try replaceable(target, by: src)
             case .compareContents: preconditionFailure("Content comparison must be resolved before placement")
             }
         }
@@ -439,11 +593,28 @@ public final class FileJob: @unchecked Sendable {
         return (target, .replace)
     }
 
+    /// Undo has an exact destination, including when a conflict changed the original name.
+    /// Reuse normal staging and verified removal without conflict renaming or replacement.
+    package func placeForUndo(at target: URL) throws {
+        guard kind == .move, sources.count == 1, let source = sources.first, validateTransfer != nil,
+            !Self.itemExists(at: target)
+        else { throw CocoaError(.fileWriteFileExists) }
+        guard !FilePath(entry: source).contains(FilePath(canonical: target.deletingLastPathComponent())) else {
+            throw FileOperationError.intoItself(source.lastPathComponent)
+        }
+        let crossing = try checkTransfer(source, target, replacing: false)
+        if crossing {
+            try CopyNamePreflight.validateCopy(source, to: target, siblings: sources, cancellation: control.asDiskCancellation())
+        }
+        _ = try place(source, at: target, replacing: false, crossing: crossing)
+    }
+
     /// Writes `src` to `target`. A copy is written under a hidden name next to the target and takes the target's
     /// name only once complete, so neither a failed nor an interrupted copy ever sits at the target (and a replaced
     /// item is removed only then). Links and moves within a volume are a single step.
-    private func place(_ src: URL, at target: URL, replacing: Bool) throws -> URL {
-        let sameVolumeMove = kind == .move && Self.sameVolume(src, target.deletingLastPathComponent())
+    private func place(_ src: URL, at target: URL, replacing: Bool, crossing: Bool, reviewed: [EntryStamp] = []) throws -> URL {
+        try checkShare("transfer", src, target)
+        let sameVolumeMove = kind == .move && !crossing && shareCheck == nil
         let copying = kind != .link && !sameVolumeMove
         let removal =
             kind == .move && copying
@@ -460,12 +631,20 @@ public final class FileJob: @unchecked Sendable {
             : replacing
                 ? Self.stagingURL(for: target)
                 : copying ? Self.copyStagingURL(for: target, of: src, insideLength: longestInsidePaths[src]) ?? target : target
+        if shareCheck != nil && copying && dest == target {
+            throw FileOperationError.failed("A network transfer needs a private staging name.")
+        }
         var resumeFrom: Int64 = 0
         if copying, top, let point = resumePoints[src], Self.itemExists(at: point.staging) {
             dest = point.staging
             resumeFrom = point.offset
         }
+        let resumed = resumeFrom > 0 ? try EntryStamp(dest) : nil
         if top { onEvent(.started(index: currentIndex, staging: copying ? dest : nil)) }
+        _ = try checkTransfer(src, target, replacing: replacing, expected: crossing)
+        try validateTransferParents()
+        try reviewed.forEach { try $0.validate() }
+        let staging = shareCheck != nil && copying && resumeFrom == 0 ? ShareStaging(dest) : nil
         var renamed = false
         switch kind {
         case .link:
@@ -480,24 +659,51 @@ public final class FileJob: @unchecked Sendable {
             let creditsBefore = progress.nonTransferredBytes
             while true {
                 do {
-                    try copyItem(src, to: dest, resumeFrom: resumeFrom, report: top)
+                    createdOutput = nil
+                    try copyItem(src, to: dest, resumeFrom: resumeFrom, report: top, resumed: resumeFrom > 0 ? resumed : nil)
+                    try checkOutput(dest)
                     break
                 } catch FileOperationError.interrupted {
                     throw FileOperationError.interrupted
                 } catch {
-                    try? fm.removeItem(at: dest)
+                    // A long path may force an in-place copy. Preserve a competing
+                    // target on EEXIST, but clean up our private staging path.
+                    let failure = error as NSError
+                    if dest == target && failure.domain == NSPOSIXErrorDomain && failure.code == Int(EEXIST) { throw error }
+                    if (try? checkOutput(dest)) != nil { try? fm.removeItem(at: dest) }
                     guard FileErrorKind.classify(error) == .noSpace, let onNoSpace else { throw error }
                     progress.doneBytes = bytesBefore
                     progress.nonTransferredBytes = creditsBefore
                     publish(force: true)
                     guard onNoSpace(size(of: src)) else { cancel(); throw FileOperationError.cancelled }
+                    _ = try checkTransfer(src, target, replacing: replacing, expected: crossing)
                     resumeFrom = 0
                     try checkpoint()
+                    try validateTransferParents()
+                    try reviewed.forEach { try $0.validate() }
                 }
             }
         }
+        let staged = dest != target ? try EntryStamp(dest) : nil
+        func validatePublication() throws {
+            try validateTransferParents()
+            try reviewed.forEach { try $0.validate() }
+            try staged?.validate()
+        }
+        func discardStaging() {
+            guard dest != src, let staged, (try? staged.validate()) != nil else { return }
+            try? fm.removeItem(at: dest)
+        }
+        try staging?.pin()
+        do { try checkShare("publication", src, target) }
+        catch {
+            staging?.discardIfUnchanged()
+            throw error
+        }
         if replacing {
             do {
+                _ = try checkTransfer(src, target, replacing: true, expected: crossing)
+                try validatePublication()
                 try FilePublication.replace(
                     dest, at: target,
                     dispose: { previous in
@@ -508,14 +714,21 @@ public final class FileJob: @unchecked Sendable {
                 if renamed {
                     if dest != src { try? FilePublication.renameExclusively(dest, to: src) }
                 } else {
-                    try? fm.removeItem(at: dest)
+                    discardStaging()
                 }
                 throw error
             }
         } else if dest != target {
+            do {
+                _ = try checkTransfer(src, target, replacing: false, expected: crossing)
+                try validatePublication()
+            } catch {
+                discardStaging()
+                throw error
+            }
             do { try FilePublication.renameExclusively(dest, to: target) } catch {
                 let code = (error as? POSIXError)?.code.rawValue ?? EIO
-                try? fm.removeItem(at: dest)
+                discardStaging()
                 throw NSError(
                     domain: NSPOSIXErrorDomain, code: Int(code),
                     userInfo: [NSLocalizedDescriptionKey: "Could not copy “\(src.lastPathComponent)”: \(String(cString: strerror(code)))"])
@@ -523,6 +736,7 @@ public final class FileJob: @unchecked Sendable {
         }
         progress.copiedItems += max(1, fileCounts[src] ?? 1)
         if replacing { progress.replacedItems += fileCounts[src] ?? 1 }
+        placedCurrentItem = true
         if top { onEvent(.placed(index: currentIndex, target: target)) }
         if kind == .move {
             // A published copy does not authorize deleting a newer source generation.
@@ -531,7 +745,11 @@ public final class FileJob: @unchecked Sendable {
                 progress.verifiedBytes = 0
                 publish(force: true)
                 defer { progress.phase = .transferring }
-                do { try removal.removeSource(afterVerifying: target) } catch is CancellationError {
+                do {
+                    _ = try checkTransfer(src, target, replacing: false, expected: crossing)
+                    try checkShare("removal", src, target)
+                    try removal.removeSource(afterVerifying: target)
+                } catch is CancellationError {
                     progress.retainedCopies += 1
                     publish(force: true)
                     try checkpoint()
@@ -542,8 +760,8 @@ public final class FileJob: @unchecked Sendable {
                     throw FileOperationError.cancelled
                 }
             }
-            moved.append((src, target))
-        } else {
+            if recordsUndo(replacing: replacing) { moved.append((src, target)) }
+        } else if recordsUndo(replacing: replacing) {
             created.append(target)
         }
         return target
@@ -551,25 +769,26 @@ public final class FileJob: @unchecked Sendable {
 
     /// Copies one item to `dest`. Large files are cloned where the volume can, else copied in chunks that can
     /// pause and resume (`resumeFrom` bytes already there); everything else goes through copyfile().
-    private func copyItem(_ src: URL, to dest: URL, resumeFrom: Int64, report: Bool) throws {
+    private func copyItem(_ src: URL, to dest: URL, resumeFrom: Int64, report: Bool, resumed: EntryStamp?) throws {
         var st = stat()
         guard lstat(src.path, &st) == 0 else { return try copyRecursively(src, to: dest) }
         let size = Int64(st.st_size)
-        guard st.st_mode & S_IFMT == S_IFREG, size >= resumableSize || control.policy.bytesPerSecond > 0 else {
+        guard st.st_mode & S_IFMT == S_IFREG, acceptsMetadataLoss || size >= resumableSize || control.policy.bytesPerSecond > 0 else {
             return try copyRecursively(src, to: dest)
         }
         if resumeFrom == 0, allowsClone, control.policy.bytesPerSecond == 0, clonefile(src.path, dest.path, UInt32(CLONE_NOFOLLOW)) == 0 {
+            try rememberOutput(dest)
             progress.doneBytes += size
             progress.nonTransferredBytes += size
             publish()
             return
         }
-        try copyInChunks(src, to: dest, from: resumeFrom, report: report)
+        try copyInChunks(src, to: dest, from: resumeFrom, report: report, resumed: resumed)
     }
 
     /// A regular file copied a chunk at a time, stopping between chunks while paused. Interrupted, the bytes
     /// written so far stay (flushed, and reported with `.copied`) for a later job to continue from.
-    private func copyInChunks(_ src: URL, to dest: URL, from start: Int64, report: Bool) throws {
+    private func copyInChunks(_ src: URL, to dest: URL, from start: Int64, report: Bool, resumed: EntryStamp?) throws {
         func posix(_ what: String) -> NSError {
             let code = errno
             return NSError(
@@ -582,10 +801,15 @@ public final class FileJob: @unchecked Sendable {
         var offset: Int64 = 0
         let output: Int32
         if start > 0 {
-            output = open(dest.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+            output = open(dest.path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
             guard output >= 0 else { throw posix("open") }
             var ds = stat()
-            fstat(output, &ds)
+            guard let resumed, fstat(output, &ds) == 0, ds.st_mode & S_IFMT == S_IFREG, ds.st_nlink == 1,
+                (try? resumed.validate(ds)) != nil
+            else {
+                close(output)
+                throw POSIXError(.ESTALE)
+            }
             // Only what was written before (and flushed) counts.
             offset = min(start, Int64(ds.st_size))
             guard ftruncate(output, off_t(offset)) == 0, lseek(input, off_t(offset), SEEK_SET) == off_t(offset),
@@ -599,6 +823,10 @@ public final class FileJob: @unchecked Sendable {
             guard output >= 0 else { throw posix("create") }
         }
         defer { close(output) }
+        var opened = stat()
+        guard fstat(output, &opened) == 0 else { throw posix("stat") }
+        createdOutput = opened
+        try checkOutput(dest)
         progress.doneBytes += offset
         progress.nonTransferredBytes += offset
         publish()
@@ -635,17 +863,30 @@ public final class FileJob: @unchecked Sendable {
             if chunkDelay > 0 { Thread.sleep(forTimeInterval: chunkDelay) }
         }
         // Permissions, dates, extended attributes and ACLs, as copyfile() would have copied them.
-        copyfile(src.path, dest.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_STAT))
+        try checkOutput(dest)
+        if !copyMetadata(src, dest), validateTransfer != nil, !allowMetadataFailure() {
+            throw FileOperationError.failed("Could not preserve metadata for “\(src.lastPathComponent)”. The original was kept.")
+        }
     }
 
     /// "Write Into": transfers the children one by one; a failing child doesn't stop the others.
-    private func merge(_ src: URL, into target: URL) throws {
+    private func merge(_ src: URL, into target: URL, folderMetadata: URL? = nil) throws {
+        var destination = stat()
+        guard lstat(target.path, &destination) == 0, destination.st_mode & S_IFMT == S_IFDIR else {
+            throw FileOperationError.failed("The destination folder changed before the merge.")
+        }
         let removal =
             kind == .move
             ? try LocalMoveRemovalReceipt(
                 source: src, directoryOnly: true, cancellation: control.asDiskCancellation(), onCheckpoint: removalCheckpoint) : nil
+        var source = stat()
+        guard lstat(src.path, &source) == 0, source.st_mode & S_IFMT == S_IFDIR else {
+            throw FileOperationError.failed("The source folder changed before the merge.")
+        }
+        mergeParents.append((src, source))
+        mergeParents.append((target, destination))
         depth += 1
-        defer { depth -= 1 }
+        defer { depth -= 1; mergeParents.removeLast(2) }
         let children = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil).sorted { $0.lastPathComponent < $1.lastPathComponent }
         var transferred: Set<URL> = []
         for child in children {
@@ -663,11 +904,27 @@ public final class FileJob: @unchecked Sendable {
                 failures.append(TransferFailure(source: child, message: Self.describe(error)))
             }
         }
+        try validateTransferParents()
+        if let folderMetadata {
+            _ = try checkTransfer(src, target, replacing: false)
+            var current = stat()
+            guard lstat(target.path, &current) == 0, current.st_dev == destination.st_dev, current.st_ino == destination.st_ino else {
+                throw FileOperationError.failed("The destination folder changed before metadata could be applied.")
+            }
+            if !copyMetadata(folderMetadata, target), !allowMetadataFailure() {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
         // A merged move leaves the source folder empty; rmdir() refuses if anything is left behind.
         if kind == .move {
             try removal?.verifyDirectoryIdentity()
             let remaining = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)
             if remaining.isEmpty {
+                _ = try checkTransfer(src, target, replacing: false)
+                var current = stat()
+                guard lstat(target.path, &current) == 0, current.st_dev == destination.st_dev, current.st_ino == destination.st_ino else {
+                    throw FileOperationError.failed("The destination folder changed. The source folder was kept.")
+                }
                 try removal?.removeEmptyDirectory()
             } else if remaining.contains(where: { !children.contains($0) || transferred.contains($0) }) {
                 throw FileOperationError.failed("Copy published; source retained because new items appeared in the source folder.")
@@ -685,17 +942,24 @@ public final class FileJob: @unchecked Sendable {
         let cb: copyfile_callback_t = { what, stage, state, src, _, ctx in
             guard let ctx else { return COPYFILE_CONTINUE }
             let job = Unmanaged<FileJob>.fromOpaque(ctx).takeUnretainedValue()
+            // A recursive copy creates the destination root before walking children.
+            if let output = job.copyingTo, job.createdOutput == nil,
+                stage == COPYFILE_PROGRESS || stage == COPYFILE_FINISH
+                    || (stage == COPYFILE_START && src.map { String(cString: $0) != job.copyRootPath } == true)
+            {
+                try? job.rememberOutput(output)
+            }
             if stage == COPYFILE_PROGRESS { job.control.waitWhilePaused() }
             if job.isCancelled { return COPYFILE_QUIT }
             if stage == COPYFILE_ERR {
                 // In recursive mode errors arrive here. Continuing after a content error would silently
                 // skip the item and report an incomplete copy as done (a cross-volume move would then
-                // delete the source). Metadata errors (xattrs, folder attributes on FAT/SMB) are tolerated.
-                guard
-                    what == COPYFILE_RECURSE_FILE || what == COPYFILE_RECURSE_DIR || what == COPYFILE_RECURSE_ERROR
-                        || what == COPYFILE_COPY_DATA
-                else { return COPYFILE_CONTINUE }
-                job.copyFailure = (errno, src.map { String(cString: $0) })
+                // delete the source). Queued transfers also need consent to tolerate metadata errors.
+                let code = errno
+                if what == COPYFILE_COPY_XATTR || what == COPYFILE_RECURSE_DIR_CLEANUP {
+                    if job.validateTransfer == nil || job.allowMetadataFailure() { return COPYFILE_CONTINUE }
+                }
+                job.copyFailure = (code, src.map { String(cString: $0) })
                 return COPYFILE_QUIT
             }
             if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
@@ -730,12 +994,13 @@ public final class FileJob: @unchecked Sendable {
         currentFileCopied = 0
         copyFailure = nil
         copyRootPath = src.path
+        copyingTo = dst
+        defer { copyingTo = nil }
         if copyfile(src.path, dst.path, state, flags) != 0 || copyFailure != nil {
             let code = copyFailure?.code ?? errno
             let failed = copyFailure?.path.map { ($0 as NSString).lastPathComponent } ?? src.lastPathComponent
-            // "Already exists" at the top: someone else's item (another job pasting the same name) — never remove it.
-            let topExists = code == EEXIST && (copyFailure?.path == nil || copyFailure?.path == src.path)
-            if !topExists { try? fm.removeItem(at: dst) }
+            // Only the owner of a verified partial output may clean it up.
+            if isInterrupted, (try? checkOutput(dst)) != nil { try? fm.removeItem(at: dst) }
             if isInterrupted { throw FileOperationError.interrupted }
             if isCancelled { throw FileOperationError.cancelled }
             throw NSError(
@@ -744,6 +1009,7 @@ public final class FileJob: @unchecked Sendable {
                     NSLocalizedDescriptionKey: "Could not copy “\(failed)”: \(String(cString: strerror(code)))"
                 ])
         }
+        try rememberOutput(dst)
         // Clones report no data progress; account for the bytes anyway.
         let expected = size(of: src)
         if progress.doneBytes < currentFileBase + expected {
@@ -851,7 +1117,7 @@ public final class FileJob: @unchecked Sendable {
         guard lstat(url.path, &st) == 0 else { inventoryCountsComplete = false; return 0 }
         if let target, Self.itemExists(at: target), !FilePath.sameItem(url, target) {
             knownConflicts.insert(url)
-            if st.st_mode & S_IFMT != S_IFDIR, inventoryMethod != .content, let source = FileItem.load(url), let destination = FileItem.load(target) {
+            if st.st_mode & S_IFMT != S_IFDIR, inventoryMethod != .content, let source = Self.transferItem(url), let destination = Self.transferItem(target) {
                 let status = TransferComparator.statusOf(
                     TransferComparison.entry(source), TransferComparison.entry(destination), options: comparisonOptions)
                 if status == .same { identicalItems += 1 } else { differentItems += 1 }
@@ -894,4 +1160,51 @@ public final class FileJob: @unchecked Sendable {
         return s
     }
 
+}
+
+extension FileActions {
+    /// Apply the same checked move to forward steps and rollback, preserving partial-history accounting.
+    package static func checkedUndo(
+        _ record: UndoRecord, trash: ([URL]) throws -> [(original: URL, inTrash: URL)],
+        move: (URL, URL) throws -> Void
+    ) throws -> UndoRecord? {
+        try undo(record, trash: trash, move: move)
+    }
+}
+
+
+/// Cleanup must not follow the original path after the export disappears.
+/// Pin the directory before copying and the private file before publication.
+private final class ShareStaging {
+    private let folder: Int32
+    private let name: String
+    private var descriptor: Int32 = -1
+    private var pinned = stat()
+
+    init?(_ file: URL) {
+        name = file.lastPathComponent
+        folder = open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return nil }
+    }
+
+    deinit {
+        if descriptor >= 0 { close(descriptor) }
+        if folder >= 0 { close(folder) }
+    }
+
+    func pin() throws {
+        descriptor = openat(folder, name, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0, fstat(descriptor, &pinned) == 0 else { throw POSIXError(.ESTALE) }
+    }
+
+    func discardIfUnchanged() {
+        var current = stat()
+        guard descriptor >= 0, pinned.st_mode & S_IFMT == S_IFREG, pinned.st_nlink == 1,
+              fstatat(folder, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == pinned.st_dev, current.st_ino == pinned.st_ino,
+              current.st_size == pinned.st_size, current.st_mode == pinned.st_mode, current.st_nlink == 1,
+              current.st_ctimespec.tv_sec == pinned.st_ctimespec.tv_sec,
+              current.st_ctimespec.tv_nsec == pinned.st_ctimespec.tv_nsec else { return }
+        _ = unlinkat(folder, name, 0)
+    }
 }

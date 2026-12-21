@@ -24,12 +24,13 @@ final class AdministratorTransferBatch: @unchecked Sendable {
     let kind: FileOperationKind
     private let commands: [[String]]
     private let elevate: Elevate
+    private let probe: TransferProbe
     private let lock = NSLock()
     private var finished = Completion()
     var completion: Completion { lock.withLock { finished } }
 
-    init(kind: FileOperationKind, commands: [[String]], elevate: @escaping Elevate) {
-        self.kind = kind; self.commands = commands; self.elevate = elevate
+    init(kind: FileOperationKind, commands: [[String]], probe: TransferProbe = TransferProbe(), elevate: @escaping Elevate) {
+        self.kind = kind; self.commands = commands; self.probe = probe; self.elevate = elevate
     }
 
     static func occupied(_ target: URL) -> String {
@@ -43,6 +44,35 @@ final class AdministratorTransferBatch: @unchecked Sendable {
         return true
     }
 
+    private func checkedNotice(_ source: URL, _ target: URL) throws -> TransferNotice {
+        guard try Self.absent(target) else { throw TransferFailure(Self.occupied(target)) }
+        let notice = probe.inspect(kind, source, target, scan: DiskCancellation())
+        guard notice.canProceed, !notice.needsConfirmation, notice.verificationAvailable,
+            kind == .copy || !notice.crossVolume
+        else { throw TransferFailure("Administrator access cannot bypass local transfer checks.") }
+        return notice
+    }
+
+    private func operands(_ command: [String]) throws -> (URL, URL) {
+        let prefix = Array(command.dropLast(2))
+        guard (kind == .copy && (prefix == ["/bin/cp", "-pR", "--"] || prefix == ["/bin/cp", "--"]))
+            || (kind == .move && (prefix == ["/bin/mv", "--"] || prefix == ["/bin/mv", "-n", "--"])),
+            command.suffix(2).allSatisfy({ $0.hasPrefix("/") })
+        else { throw TransferFailure("The administrator transfer could not be verified.") }
+        return (URL(fileURLWithPath: command[command.count - 2]), URL(fileURLWithPath: command[command.count - 1]))
+    }
+
+    /// Check the whole explicit request before dispatching any part of it.
+    func runExplicit(viaHelper: Bool) -> FileOperationsController.ElevatedOutcome {
+        do {
+            for command in commands {
+                let (source, target) = try operands(command)
+                _ = try checkedNotice(source, target)
+            }
+            return run(viaHelper: viaHelper)
+        } catch { return .failed(error.localizedDescription) }
+    }
+
     /// Worker-only; the main-thread completion reads only receipts that were verified after publication.
     func run(viaHelper: Bool) -> FileOperationsController.ElevatedOutcome {
         var result = Completion(), cancelled = false
@@ -52,16 +82,17 @@ final class AdministratorTransferBatch: @unchecked Sendable {
             return .failed(result.errors[0])
         }
         for command in commands {
-            guard command.count >= 4, (kind == .copy && command.first == "/bin/cp") || (kind == .move && command.first == "/bin/mv") else {
-                result.errors.append("The administrator transfer could not be verified."); continue
+            let source: URL, target: URL
+            do { (source, target) = try operands(command) } catch {
+                result.errors.append(error.localizedDescription)
+                continue
             }
-            let source = URL(fileURLWithPath: command[command.count - 2]), target = URL(fileURLWithPath: command[command.count - 1])
             var staged: URL?
             var publicationSource: URL?
             var publicationIdentity: Identity?
             do {
                 // Re-check on the worker immediately before the first request, not just while building the plan.
-                guard try Self.absent(target) else { result.errors.append(Self.occupied(target)); continue }
+                let notice = try checkedNotice(source, target)
                 let published: URL
                 let identity: Identity
                 if kind == .copy {
@@ -80,6 +111,9 @@ final class AdministratorTransferBatch: @unchecked Sendable {
                 publicationSource = published; publicationIdentity = identity
                 // A copy may have taken a long time. Never let the final request replace what arrived meanwhile.
                 guard try Self.absent(target) else { throw TransferFailure(Self.occupied(target)) }
+                guard probe.inspect(kind, source, target) == notice,
+                    probe.crossVolume(published, target.deletingLastPathComponent()) == false
+                else { throw TransferFailure("Transfer conditions changed before publication.") }
                 switch elevate([["/bin/mv", "-n", "--", published.path, target.path]], true, []) {
                 case .done: break
                 case .cancelled: cancelled = true; throw CancellationError()

@@ -20,14 +20,21 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     private let tool: String?
     private var adbPath: String? { tool ?? Self.adbPath }
 
-    init(serial: String, adb: String? = nil) {
+    typealias Execute = ([String]) throws -> (Int32, Data, String)
+    private let execute: Execute?
+    init(serial: String, adb: String? = nil, execute: Execute? = nil) {
+        self.execute = execute
         self.serial = serial
         tool = adb
     }
 
     static var adbPath: String? { AndroidTools.adbPath }
 
-    static func devices(timeout: TimeInterval = 0, adb: String? = nil) -> [(serial: String, model: String)] {
+    static func devices(timeout: TimeInterval = 0, adb: String? = nil, execute: Execute? = nil) -> [(serial: String, model: String)] {
+        if let execute {
+            guard let (status, data, _) = try? execute(["devices", "-l"]), status == 0 else { return [] }
+            return RemoteParsing.parseADBDevices(String(decoding: data, as: UTF8.self))
+        }
         guard let adb = adb ?? adbPath else { return [] }
         AndroidTools.willUseServer()
         guard let r = try? Shell.run(adb, ["devices", "-l"], timeout: timeout) else { return [] }
@@ -48,6 +55,7 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     /// The phone's name; its serial number until adb has given it. Breadcrumbs ask on the main thread on every redraw:
     /// adb is asked on another one, and `RemoteFS.titlesChanged` is posted once the name is there.
     func rootTitle(_ url: URL) -> String {
+        if execute != nil { return serial }
         if let m = model { return m }
         let due = modelLock.withLock {
             guard askedAt.map({ Date().timeIntervalSince($0) > Self.titleRetry }) ?? true else { return false }
@@ -66,6 +74,11 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     }
 
     private func adb(_ args: [String]) throws -> Data {
+        if let execute {
+            let (status, data, error) = try execute(["-s", serial] + args)
+            guard status == 0 else { throw RemoteError.failed(error.isEmpty ? "adb failed (\(status))" : error) }
+            return data
+        }
         guard let adb = adbPath else {
             throw RemoteError.unsupported(
                 "Android support needs adb. Install it with: brew install android-platform-tools — then enable USB debugging on the phone.")

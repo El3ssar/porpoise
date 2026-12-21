@@ -30,6 +30,9 @@ import PorpoiseCore
         defaults: UserDefaults = Settings.store, credentials: any CloudCredentialStore = CredentialStores.cloud(providerID: "box"),
         configuration: BoxConfiguration? = nil, directory: URL, http: CloudHTTPTransport = .init()
     ) {
+        #if DEBUG
+        CloudProviderDescriptor.observeBlockedAccess?("boxStore")
+        #endif
         self.defaults = defaults; self.credentials = credentials; self.directory = directory; self.http = http
         records = CloudAccountRecords(defaults: defaults, key: "boxAccounts", clientField: "clientID")
         if configuration == nil, Settings.isTesting, let raw = TestEnvironment.boxFake.value(), let fake = URL(string: raw), fake.scheme == "http",
