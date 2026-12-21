@@ -20,7 +20,7 @@ fetch() {
     tar -xf "$file" --strip-components=1 -C "$1"
 }
 fetch darwin https://codeload.github.com/marcelcotta/DarwinFUSE/tar.gz/93a74b6c3e42be2c735ac87f481f262d4fcf2095 7ba2c7ae06a56c665f5cd3b560bd60f257075a8a08cb8c8f0870813af69017a8
-fetch ntfs https://tuxera.com/opensource/ntfs-3g_ntfsprogs-2022.10.3.tgz f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c
+fetch ntfs https://distfiles.macports.org/ntfs-3g/ntfs-3g_ntfsprogs-2022.10.3.tgz f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c
 fetch ext https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.2/e2fsprogs-1.47.2.tar.gz 7a959221c1b1cc6e28b7d7a4e204a2ffd8ec6d8a2de4461c482b64c5f4463cca
 
 (cd darwin && patch -p1 < "$root/scripts/filesystems/darwinfuse.patch")

@@ -69,8 +69,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
-          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
       - name: Restore content-checked source timestamps
         run: python3 scripts/cache-source-times.py restore
       - name: Bundled tool cache integrity
@@ -126,8 +126,8 @@ jobs:
       - name: Record verified source timestamps
         if: ${{ !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         run: python3 scripts/cache-source-times.py save
-      - name: Save test compiler state even after a failed check
-        if: ${{ !cancelled() && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
+      - name: Save successful test compiler state
+        if: ${{ success() && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
