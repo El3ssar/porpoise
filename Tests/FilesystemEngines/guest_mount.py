@@ -5,6 +5,8 @@ Disposable VM teardown owns leftovers on failure. Never force or recursively cle
 """
 import os
 from pathlib import Path
+import plistlib
+import re
 import select
 import shutil
 import stat
@@ -70,6 +72,69 @@ os._exit(73)
 """
     result = sp.run([sys.executable, "-I", "-c", child], cwd=folder, stdin=sp.DEVNULL, timeout=15)
     require(result.returncode == 73, "Interrupted save did not reach the flush")
+
+
+def disk_arrival(root, image, fs, source):
+    guest()
+    # DiskImages owns the read-only representation. The observer waits for
+    # a successful eject AND disappearance before opening the regular file.
+    observer = sp.Popen([BASE / "guest-arrival", root, fs], cwd=BASE, stdin=sp.PIPE,
+                        stdout=sp.PIPE, text=True, env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                        "RUNNER_ENVIRONMENT": os.environ["RUNNER_ENVIRONMENT"],
+                        "GITHUB_ACTIONS": os.environ["GITHUB_ACTIONS"]})
+
+    def receive():
+        require(select.select([observer.stdout], [], [], 30)[0], "Disk Arbitration timeout")
+        line = observer.stdout.readline().strip()
+        require(line, "Disk Arbitration observer failed")
+        return line
+
+    point = None
+    try:
+        require(receive() == "ready", "Observer did not start")
+        receipt = sp.check_output(["/usr/bin/hdiutil", "attach", "-nomount", "-readonly",
+                                   "-imagekey", "diskimage-class=CRawDiskImage", "-plist", image],
+                                  timeout=25, stdin=sp.DEVNULL)
+        entities = plistlib.loads(receipt)["system-entities"]
+        require(len(entities) == 1 and not entities[0].get("mount-point"), "Unexpected disk layout")
+        device = entities[0]["dev-entry"]
+        require(re.fullmatch(r"/dev/disk[0-9]+", device) and device == "/dev/" + receive(),
+                "Arrival did not match the generated image")
+        print(fs, "Disk Arbitration observed the attached image", flush=True)
+        observer.stdin.write("Y")
+        observer.stdin.flush()
+        target = Path(receive())
+        label = "NTFS" if fs == "ntfs" else "ext4"
+        require(target.parent == root and re.fullmatch("Porpoise-" + label + "-guest-[0-9a-f]+", target.name),
+                "Unexpected mount destination")
+        for _ in range(150):
+            require(observer.poll() is None, "Arrival worker exited")
+            if mounted(target):
+                break
+            time.sleep(0.1)
+        require(mounted(target), "Automatic image mount failed")
+        point = target
+        run(BASE / "visible-volume", point, source)
+        saved = point / "Foundation document.bin"
+        run("/usr/bin/cmp", source, saved)
+        run("/bin/mv", saved, point / "renamed.bin")
+        run("/bin/rm", point / "renamed.bin")
+        run("/usr/bin/cmp", source, point / "folder" / matching_name(os.listdir(point / "folder")))
+        run("/sbin/umount", point)
+        require(not mounted(point), "Automatic volume remained mounted")
+        point = None
+        require(observer.wait(timeout=15) == 0, "Arrival worker did not exit cleanly")
+        print(fs, "automatic virtual image handoff, client save and clean eject passed", flush=True)
+    finally:
+        observer.stdin.close()
+        if point and mounted(point):
+            sp.run(["/sbin/umount", point], timeout=15, check=False)
+        try:
+            status = observer.wait(timeout=10)
+        except sp.TimeoutExpired:
+            raise RuntimeError("Observer release unconfirmed. Leave cleanup to disposable VM teardown")
+        if status:
+            print("Guest handoff failed at observer exit", status, file=sys.stderr)
 
 
 def exercise(fs):
@@ -182,6 +247,8 @@ def exercise(fs):
             sp.run(["/sbin/umount", point], timeout=15, check=False)
         service.stdin.close()
         require(service.wait(timeout=10) == 0, "Event service failed")
+    if seeded or fs == "ext4":
+        disk_arrival(root, image, fs, source)
     if fs == "ext4":
         run(BASE / "test-tools/e2fsck", "-fn", image)
     handoff(image, fs)
