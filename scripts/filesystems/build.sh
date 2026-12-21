@@ -57,29 +57,64 @@ clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
 # into these probes except option parsing and the test callbacks.
 mkdir empty
 dd if=/dev/urandom of=data bs=8193 count=1 2>/dev/null
-for fs in ntfs ext4; do
-    image="$tmp/$fs.img"
+for profile in ntfs ext4 handoff; do
+    fs=$profile
+    if [ "$profile" = handoff ]; then
+        fs=ext4
+        python3 -c 'import sys; sys.stdout.buffer.write(bytes(range(256)) * 32 + bytes(1))' > data
+    fi
+    image="$tmp/$profile.img"
     mkfile -n 64m "$image"
     if [ "$fs" = ntfs ]; then
         ntfs/ntfsprogs/mkntfs -FQ "$image"
         opts=(-o no_detach,no_def_opts,norecover)
         readonly_opts=(-o ro,no_detach,no_def_opts,norecover)
     else
-        ext/misc/mke2fs -q -F -t ext4 "$image"
+        if [ "$profile" = handoff ]; then
+            features=none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_super,large_file,huge_file,dir_nlink,extra_isize
+            ext/misc/mke2fs -q -F -t ext4 -O "$features" -I 256 -b 4096 "$image"
+        else
+            ext/misc/mke2fs -q -F -t ext4 "$image"
+        fi
         opts=(-f -s -o fakeroot)
         readonly_opts=(-f -s -o ro,fakeroot)
     fi
     PROBE_MODE=write ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}" < data
-    PROBE_MODE=read PROBE_RESULT="$tmp/$fs.out" ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
-    cmp data "$fs.out"
+    PROBE_MODE=read PROBE_RESULT="$tmp/$profile.out" ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
+    cmp data "$profile.out"
     PROBE_MODE=rename ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
-    shasum -a 256 "$image" > "$fs.before"
-    PROBE_MODE=verify PROBE_RESULT="$tmp/$fs.moved" ./check-"$fs" "$image" "$tmp/empty" "${readonly_opts[@]}"
-    cmp data "$fs.moved"
-    shasum -a 256 -c "$fs.before"
+    shasum -a 256 "$image" > "$profile.before"
+    PROBE_MODE=verify PROBE_RESULT="$tmp/$profile.moved" ./check-"$fs" "$image" "$tmp/empty" "${readonly_opts[@]}"
+    cmp data "$profile.moved"
+    shasum -a 256 -c "$profile.before"
     if [ "$fs" = ext4 ]; then ext/e2fsck/e2fsck -fn "$image"; fi
-    echo "$fs callback write, sync, close, reopen, read, rename and read-only verification passed"
+    echo "$profile callback write, sync, close, reopen, read, rename and read-only verification passed"
 done
+if [ "${PORPOISE_CI_HANDOFF:-0}" = 1 ]; then
+    [[ "$GITHUB_ACTIONS" = true && "$RUNNER_ENVIRONMENT" = github-hosted && "$RUNNER_OS" = macOS && $EUID -ne 0 ]]
+    # No source paths, machine names or app data should occur on generated media.
+    python3 - "$tmp/handoff.img" <<'PYTHON'
+from pathlib import Path
+import sys
+import stat
+import os
+image = Path(sys.argv[1])
+info = image.lstat()
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != 64 * 1024 * 1024:
+    raise SystemExit("Unexpected handoff format")
+raw = image.read_bytes()
+private_paths = [Path.home(), Path.cwd(), image.parent, Path(os.environ["RUNNER_TEMP"])]
+if "GITHUB_WORKSPACE" in os.environ:
+    private_paths.append(Path(os.environ["GITHUB_WORKSPACE"]))
+if (raw[1080:1082] != b"\x53\xef" or b"renamed-\xc3\xa4.txt" not in raw
+        or any(os.fsencode(path) in raw for path in private_paths)):
+    raise SystemExit("Unexpected handoff contents")
+PYTHON
+    mkdir "$RUNNER_TEMP/handoff"
+    cp "$tmp/handoff.img" "$RUNNER_TEMP/handoff/callback.ext4"
+    cmp "$tmp/handoff.img" "$RUNNER_TEMP/handoff/callback.ext4"
+    echo "digest=$(shasum -a 256 "$tmp/handoff.img" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+fi
 for binary in ntfs/src/ntfs-3g fuse2fs; do
     strip -S "$binary"
     codesign --force --sign - "$binary"

@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 
-# Fresh hosted VMs only. No secrets, caches, artifacts, devices or elevated operations.
+# Fresh hosted VMs only. No credentials in the checkout, caches, devices or elevated operations.
 # These check reference behavior independently. They do not qualify a Mac driver.
 jobs:
   linux:
@@ -35,6 +35,9 @@ jobs:
         run: python -B Tests/FilesystemEngines/reference_guest.py
   mac-callbacks:
     runs-on: macos-26
+    outputs:
+      digest: ${{ steps.engines.outputs.digest }}
+      image: ${{ steps.engines.outputs.image }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -45,6 +48,9 @@ jobs:
           scripts/filesystems/test-virtual.sh --offline
           python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
       - name: Exercise pinned engines through callbacks on ordinary temporary files
+        id: engines
+        env:
+          PORPOISE_CI_HANDOFF: '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -53,4 +59,28 @@ jobs:
           # Probe executables link the test callbacks instead of the mount transport.
           # The driver binaries are built but never launched or installed.
           scripts/filesystems/build.sh
+          echo "image=ext4-callback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "Detached callback checks only. No mount or cross-guest qualification."
+      - name: Transfer only the synthetic ext4 image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.engines.outputs.image }}
+          path: ${{ runner.temp }}/handoff/callback.ext4
+          if-no-files-found: error
+          retention-days: 1
+  linux-mac-image:
+    needs: mac-callbacks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-callbacks.outputs.image }}
+          path: ${{ runner.temp }}/handoff
+      - name: Check the Mac image independently on Linux
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-callbacks.outputs.digest }}
+        run: python3 -B Tests/FilesystemEngines/verify_ext4_handoff.py
