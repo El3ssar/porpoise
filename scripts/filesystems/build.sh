@@ -28,6 +28,9 @@ fetch ext https://mirrors.edge.kernel.org/pub/linux/kernel/people/tytso/e2fsprog
 sed -i '' 's/soft,intr,retrycnt=0/soft,intr,retrycnt=0,nodev,nosuid,noexec/g' darwin/src/darwinfuse.c
 clang -std=c11 -O2 -D_FILE_OFFSET_BITS=64 -DDFUSE_TCP_FALLBACK=0 -Idarwin/include -Idarwin/src -c darwin/src/*.c
 ar rcs libdarwinfuse.a ./*.o
+clang -std=c11 -O2 -D_FILE_OFFSET_BITS=64 -DDFUSE_TCP_FALLBACK=0 -Idarwin/include -Idarwin/src \
+    -Wl,-dead_strip "$root/Tests/FilesystemEngines/sync_probe.c" inode_table.o nfs4_xdr.o -o check-sync
+./check-sync
 clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
 
 (

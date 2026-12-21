@@ -46,6 +46,8 @@ int fuse_loop(struct fuse *f) {
         EXPECT(driver->create(path, S_IFREG | 0600, &fi), 0);
         EXPECT(driver->write(path, buf, sizeof(buf), 0, &fi), sizeof(buf));
         EXPECT(driver->fsync(path, 0, &fi), 0);
+        struct fuse_file_info volume = {0};
+        EXPECT(driver->fsync("/", 0, &volume), 0);
     } else if (mode && !strcmp(mode, "rename")) {
         EXPECT(driver->mkdir("/folder", 0700), 0);
         EXPECT(driver->rename(path, moved), 0);

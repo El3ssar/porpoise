@@ -24,6 +24,23 @@
 +	if (ff->ro && ((fp->flags & O_ACCMODE) != O_RDONLY || (fp->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
 @@ -2271,0 +2283 @@ op_write
 +	if (ff->ro) return -EROFS;
+@@ -2327 +2339 @@ op_write
+-	return got ? (int) got : ret;
++	return ret ? (ret > 0 ? -ret : ret) : (int)got;
+@@ -2372,2 +2384,3 @@ op_fsync
+-	FUSE2FS_CHECK_MAGIC(fs, fh, FUSE2FS_FILE_MAGIC);
+-	dbg_printf("%s: ino=%d\n", __func__, fh->ino);
++	/* NFS COMMIT has no file handle. Flush the entire volume. */
++	if (fh)
++		FUSE2FS_CHECK_MAGIC(fs, fh, FUSE2FS_FILE_MAGIC);
+@@ -2376 +2389,3 @@ op_fsync
+-	if (fs_writeable(fs) && fh->open_flags & EXT2_FILE_WRITE) {
++	if (!ff->ro && !fs_writeable(fs)) {
++		ret = -EIO;
++	} else if (fs_writeable(fs) && (!fh || (fh->open_flags & EXT2_FILE_WRITE))) {
+@@ -2379 +2392 @@ op_fsync
+-			ret = translate_error(fs, fh->ino, err);
++			ret = translate_error(fs, fh ? fh->ino : 0, err);
 @@ -2460,2 +2472,3 @@
 -		       size_t len)
 -{

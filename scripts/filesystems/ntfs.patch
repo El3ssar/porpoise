@@ -17,6 +17,11 @@
 +	if (ctx->ro && ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
 @@ -1649,0 +1654 @@ ntfs_fuse_write
 +	if (ctx->ro) return -EROFS;
+@@ -1713,2 +1718,2 @@ ntfs_fuse_write
+-	if (ntfs_inode_close(ni))
+-		set_fuse_error(&res);
++	if (ntfs_inode_close(ni) && res >= 0)
++		res = errno ? -errno : -EIO;
 @@ -1903,0 +1909 @@ ntfs_fuse_truncate
 +	if (ctx->ro) return -EROFS;
 @@ -1909,0 +1916 @@ ntfs_fuse_ftruncate
