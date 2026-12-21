@@ -1,4 +1,4 @@
-"""Inspect a single generated Mac callback image without mounting or extracting it."""
+"""Inspect a single generated Mac image without mounting or extracting it."""
 import os
 from pathlib import Path
 import re
@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from check_handoff import NAME, PAYLOAD, digest, require
+from check_handoff import PAYLOAD, digest, fixture, matching_name, require
 
 
 def inspect(image, expected, scratch):
@@ -44,11 +44,12 @@ def inspect(image, expected, scratch):
     root = listing("/")
     require(set(root) == {".", "..", "lost+found", "folder"})
     folder = listing("/folder")
-    require(set(folder) == {".", "..", NAME})
+    name = matching_name(folder)
+    require(set(folder) == {".", "..", name})
     require(root["folder"][0] == folder["."][0] and root["."][0] == folder[".."][0])
     require(root["folder"][1] == stat.S_IFDIR | 0o700)
-    require(folder[NAME][1:] == (stat.S_IFREG | 0o600, str(len(PAYLOAD)).encode()))
-    require(debug("cat /folder/" + NAME) == PAYLOAD)
+    require(folder[name][1:] == (stat.S_IFREG | 0o600, str(len(PAYLOAD)).encode()))
+    require(debug("cat /folder/" + name) == PAYLOAD)
     require(digest(image) == expected)
 
 
@@ -57,5 +58,5 @@ if __name__ == "__main__":
             and os.getenv("GITHUB_ACTIONS") == "true" and os.geteuid() != 0)
     root = Path(os.environ["RUNNER_TEMP"]).resolve()
     with tempfile.TemporaryDirectory(dir=root) as work:
-        inspect(root / "handoff" / "callback.ext4", os.environ["IMAGE_DIGEST"], Path(work))
-    print("Linux verified the exact detached Mac callback image. No mount or release qualification.")
+        inspect(fixture(root, "ext4"), os.environ["IMAGE_DIGEST"], Path(work))
+    print("Linux verified the exact detached Mac image. No mount or release qualification.")

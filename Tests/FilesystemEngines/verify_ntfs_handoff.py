@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from check_handoff import NAME, PAYLOAD, digest, require
+from check_handoff import PAYLOAD, digest, fixture, matching_name, require
 
 
 def inspect(image, expected, reader):
@@ -29,10 +29,11 @@ def inspect(image, expected, reader):
             continue
         require(name not in members and fields["Deleted"] == "-" and fields["Alternate Stream"] == "-")
         members[name] = fields
-    target = "folder/" + NAME
+    name = matching_name(n[7:] for n in members if n.startswith("folder/"))
+    target = "folder/" + name
     require(set(members) == {"folder", target} and members["folder"]["Folder"] == "+")
     require(members[target]["Folder"] == "-" and members[target]["Size"] == str(len(PAYLOAD)))
-    require(read("x", "-so", "-tNTFS", "-spd", image, os.path.join("folder", NAME)) == PAYLOAD)
+    require(read("x", "-so", "-tNTFS", "-spd", image, os.path.join("folder", name)) == PAYLOAD)
     require(digest(image) == expected)
 
 
@@ -41,5 +42,5 @@ if __name__ == "__main__":
             and os.getenv("GITHUB_ACTIONS") == "true")
     root = Path(os.environ["RUNNER_TEMP"]).resolve()
     reader = Path(os.environ["ProgramFiles"]) / "7-Zip" / "7z.exe"
-    inspect(root / "handoff" / "callback.ntfs", os.environ["IMAGE_DIGEST"], reader)
+    inspect(fixture(root, "ntfs"), os.environ["IMAGE_DIGEST"], reader)
     print("Windows verified detached Mac NTFS bytes using 7-Zip. No native mount or release qualification.")

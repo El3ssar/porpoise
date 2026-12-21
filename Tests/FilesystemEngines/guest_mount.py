@@ -6,13 +6,14 @@ Disposable VM teardown owns leftovers on failure. Never force or recursively cle
 import os
 from pathlib import Path
 import select
+import shutil
 import stat
 import subprocess as sp
 import sys
 import tempfile
 import time
 
-from check_handoff import NAME, PAYLOAD
+from check_handoff import NAME, PAYLOAD, check_export, digest, matching_name
 
 BASE = Path(__file__).resolve().parents[2] / "build/filesystems"
 
@@ -41,6 +42,36 @@ def mounted(point):
     return any(f" on {point} (nfs," in row and "/darwinfuse." in row for row in table.splitlines())
 
 
+def handoff(image, fs):
+    detached = image.with_name(f"handoff-{fs}.img")
+    image.rename(detached)
+    check_export(detached, fs)
+    expected = digest(detached)
+    directory = Path(os.environ["RUNNER_TEMP"]).resolve() / "mounted"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_mode & 0o077 == 0, "Unsafe handoff directory")
+    target = directory / f"guest.{fs}"
+    with detached.open("rb") as source, target.open("xb") as output:
+        shutil.copyfileobj(source, output)
+    require(digest(target) == expected, "Detached image changed")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"digest={expected}", file=output)
+
+
+def interrupt_save(folder):
+    # Abrupt client exit after flushing a partial replacement, before atomic rename.
+    child = """import os
+fd = os.open("unfinished", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+assert os.write(fd, b"partial") == 7
+os.fsync(fd)
+os._exit(73)
+"""
+    result = sp.run([sys.executable, "-I", "-c", child], cwd=folder, stdin=sp.DEVNULL, timeout=15)
+    require(result.returncode == 73, "Interrupted save did not reach the flush")
+
+
 def exercise(fs):
     guest()
     require(fs in ("ntfs", "ext4"), "Unknown format")
@@ -50,7 +81,7 @@ def exercise(fs):
     with image.open("xb") as file:
         file.truncate(64 * 1024 * 1024)
     if fs == "ntfs":
-        run(BASE / "test-tools/mkntfs", "-FQ", image)
+        run(BASE / "test-tools/mkntfs", "-FQ", "-p", "2048", "-H", "4", "-S", "17", image)
     else:
         features = "none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_super,large_file,huge_file,dir_nlink,extra_isize"
         run(BASE / "test-tools/mke2fs", "-q", "-F", "-t", "ext4", "-O", features, "-I", "256", "-b", "4096", image)
@@ -90,11 +121,23 @@ def exercise(fs):
                 run(BASE / "visible-volume", point, source)
                 run("/bin/mkdir", folder)
                 run("/bin/mv", saved, item)
+                if fs == "ext4":
+                    run("/bin/chmod", "0700", folder)
+                    run("/bin/chmod", "0600", item)
+                interrupt_save(folder)
                 run("/bin/cp", "-X", source, point / "temporary")
                 run("/bin/rm", point / "temporary")
                 require(not (point / "temporary").exists(), "Delete failed")
             else:
                 run(BASE / "visible-volume", point)
+                unfinished = folder / "unfinished"
+                require(unfinished.read_bytes() == b"partial", "Interrupted write was lost")
+                run("/bin/rm", unfinished)
+                roots = {"folder", "lost+found"} if fs == "ext4" else {"folder"}
+                require(set(os.listdir(point)) == roots, "Unexpected volume contents")
+                names = os.listdir(folder)
+                require(len(names) == 1, "Unexpected folder contents")
+                item = folder / matching_name(names)
             run("/usr/bin/cmp", source, item)
             with item.open("rb") as held:
                 require(held.read() == PAYLOAD, "Payload mismatch")
@@ -125,6 +168,7 @@ def exercise(fs):
         require(service.wait(timeout=10) == 0, "Event service failed")
     if fs == "ext4":
         run(BASE / "test-tools/e2fsck", "-fn", image)
+    handoff(image, fs)
     print(fs, "guest mount and remount passed with simulated arrival. Not USB qualification.")
 
 
