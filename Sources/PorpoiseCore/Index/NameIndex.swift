@@ -149,12 +149,10 @@ public struct NameIndex: @unchecked Sendable {
         return id
     }
 
-    @inline(never)
+    @inline(__always)
     private mutating func appendShared(_ value: [UInt8]) {
         // Defer expansion accounting until a decoded snapshot is mutated.
-        if slots.isEmpty {
-            for ordinal in foldedIDs { expandedBytes += ordinalRange(Int(ordinal)).count + 1 }
-        }
+        if slots.isEmpty { countExpandedBytes() }
         value.withUnsafeBufferPointer { bytes in
             intern(bytes)
             expandedBytes += bytes.count + 1
@@ -162,6 +160,11 @@ public struct NameIndex: @unchecked Sendable {
         if count.isMultiple(of: 4096) && folded.count + 4 * (slots.count + foldedStarts.count) >= expandedBytes {
             restoreFlatLayout()
         }
+    }
+
+    @inline(never)
+    private mutating func countExpandedBytes() {
+        for ordinal in foldedIDs { expandedBytes += ordinalRange(Int(ordinal)).count + 1 }
     }
 
     /// Try bounded prefixes so unique crawls pay no per-name hashing cost after sampling.

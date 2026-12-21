@@ -132,8 +132,8 @@ import SwiftTerm
     func permissionsCommand(_ arg: String) {
         let words = arg.split(separator: " ").map(String.init)
         let step = OnboardingWindowController.Step.allCases.first { "\($0)" == words.first } ?? .welcome
-        if words.contains("granted") { OnboardingWindowController.fullDiskGranted = { true } }
-        if words.contains("waiting") { OnboardingWindowController.fullDiskGranted = { false } }
+        if words.contains("granted") { OnboardingWindowController.diskAccess = { .ready } }
+        if words.contains("waiting") { OnboardingWindowController.diskAccess = { .off } }
         if words.contains("skip") { OnboardingWindowController.shared?.finish(); return }
         OnboardingWindowController.show(at: step, on: wc?.window)
     }

@@ -12,15 +12,15 @@ import Testing
 /// take the shared settings turn as well as serializing this suite's own tests.
 @MainActor @Suite(.serialized, .isolatedSettings) struct OnboardingTests {
     private func withWelcome(granted: Bool, _ body: (OnboardingWindowController, NSWindow) throws -> Void) throws {
-        let saved = (OnboardingWindowController.fullDiskGranted, Settings.store.object(forKey: OnboardingWindowController.doneKey))
+        let saved = (OnboardingWindowController.diskAccess, Settings.store.object(forKey: OnboardingWindowController.doneKey))
         let browser = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         browser.isReleasedWhenClosed = false
-        OnboardingWindowController.fullDiskGranted = { granted }
+        OnboardingWindowController.diskAccess = { granted ? .ready : .off }
         defer {
             // The sheet first, then the window it's on.
             OnboardingWindowController.shared?.finish()
             browser.orderOut(nil)  // not close(): the last window closed would quit the test host
-            OnboardingWindowController.fullDiskGranted = saved.0
+            OnboardingWindowController.diskAccess = saved.0
             Settings.store.set(saved.1, forKey: OnboardingWindowController.doneKey)
         }
         Settings.store.removeObject(forKey: OnboardingWindowController.doneKey)
@@ -80,6 +80,64 @@ import Testing
             #expect(!shown.contains { $0.contains("Settings › System") })
         }
         Settings.shared.shortcutKeySet = .mac
+    }
+
+    @Test func fileBrowserActionsIdentifyTheirRoleWhenReadIndividually() throws {
+        _ = NSApplication.shared
+        var readable = false
+        let browser = BrowserIntegration(
+            store: .init(read: { nil }, write: { _ in Issue.record("Unexpected write") }, synchronize: { true }),
+            bundleID: "test.invalid", app: URL(fileURLWithPath: "/Test.app"),
+            read: { _ in
+                guard readable else { throw CocoaError(.fileReadUnknown) }
+                return .unset
+            }, write: { _, _ in Issue.record("Unexpected change") }, confirm: { _, _, _ in false }, coordinator: .init())
+        let rows = BrowserIntegration.Role.allCases.map { BrowserIntegration.Row(browser, $0) }
+        let labels = rows.compactMap { $0.button.accessibilityLabel() }
+        #expect(Set(labels).count == 3 && labels.allSatisfy { $0.contains("Retry") })
+        readable = true
+        for row in rows {
+            click(row.button)
+            #expect(row.button.accessibilityLabel()?.contains("Use Porpoise") == true)
+            #expect(row.button.accessibilityHelp() == row.label.stringValue)
+        }
+    }
+
+    @Test func accessChangesKeepAnAccurateChoiceWithoutBlockingSetup() throws {
+        try withWelcome(granted: false) { welcome, browser in
+            let content = try #require(welcome.window?.contentView)
+            #expect(content.bounds.height <= browser.frame.height)
+            content.layoutSubtreeIfNeeded()
+            func actions(_ view: NSView) -> [NSView] {
+                if view.identifier?.rawValue.hasPrefix("browser-action-") == true { return [view] }
+                return view.subviews.flatMap(actions)
+            }
+            let buttons = actions(content)
+            #expect(buttons.count == 3)
+            for button in buttons {
+                let frame = button.convert(button.bounds, to: content)
+                #expect(frame.minY >= OnboardingWindowController.pagesBottom && frame.height > 0)
+                #expect(content.bounds.contains(frame))
+            }
+            welcome.go(to: .fullDisk)
+            #expect(texts(in: content).contains("Full Disk Access is off."))
+            #expect(welcome.secondary.title == "Not Now" && !welcome.secondary.isHidden)
+            OnboardingWindowController.diskAccess = { .helperOff }
+            welcome.checkAccess()
+            #expect(texts(in: content).contains("Porpoise has access. Porpoise Helper is off."))
+            #expect(welcome.primary.title == "Open System Settings" && !welcome.secondary.isHidden)
+            OnboardingWindowController.diskAccess = { .helperUnknown }
+            welcome.checkAccess()
+            #expect(texts(in: content).contains("Porpoise has access. Helper access is unknown."))
+            OnboardingWindowController.diskAccess = { .ready }
+            welcome.checkAccess()
+            #expect(texts(in: content).contains("Full Disk Access is on."))
+            #expect(welcome.secondary.isHidden)
+            OnboardingWindowController.diskAccess = { .off }
+            welcome.checkAccess()
+            #expect(texts(in: content).contains("Full Disk Access is off."))
+            #expect(welcome.primary.title == "Open System Settings" && !welcome.secondary.isHidden)
+        }
     }
 
     @Test func grantedFullDiskAccessCollapsesToOneLine() throws {
@@ -167,8 +225,8 @@ import Testing
         #expect(checks == 1 && explained == 1)
     }
 
-    /// Connect (DS-9): tiles fit every name, six across, and unavailable services share one line.
-    @Test func connectTilesFitTheirNamesAndAvailabilityIsOneLine() throws {
+    /// Connect (DS-9): tiles fit every name, six across, and each missing service has one explanation.
+    @Test func connectTilesFitTheirNamesAndExplainMissingServices() throws {
         let titles = ConnectSheet.ServerKind.allCases.map(\.title) + CloudProvider.allCases.map(\.title)
         for t in titles {
             let width = (t as NSString).size(withAttributes: [.font: ConnectTile.titleFont]).width
@@ -186,10 +244,13 @@ import Testing
         let content = try #require(sheet.window?.contentView)
         func tiles(_ v: NSView) -> [ConnectTile] { ((v as? ConnectTile).map { [$0] } ?? []) + v.subviews.flatMap(tiles) }
         let ids = Set(tiles(content).compactMap { $0.identifier?.rawValue })
-        for p in CloudProvider.allCases { #expect(ids.contains("tile-" + p.rawValue) == p.isAvailable, "\(p)") }
-        let later = CloudProvider.allCases.filter { !$0.isAvailable }
-        let line = texts(in: content).first { $0.hasPrefix("Unavailable in this build") }
-        #expect(later.allSatisfy { line?.contains($0.title) == true })
+        let labels = texts(in: content)
+        for provider in CloudProvider.allCases {
+            let enabled = provider.descriptor.canConnectInProduction
+            #expect(ids.contains("tile-" + provider.rawValue) == enabled)
+            let reason = provider == .dropbox ? "Dropbox requires an app key in Settings." : "\(provider.title) is unavailable in this build."
+            #expect(labels.filter { $0 == reason }.count == (enabled ? 0 : 1))
+        }
         #expect(content.frame.width >= ConnectTile.rowWidth(ConnectSheet.ServerKind.allCases.count) + 2 * Tokens.Space.xl)
         // UI-5: the page sits on the sheet's 20-pt margins.
         content.layoutSubtreeIfNeeded()

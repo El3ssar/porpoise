@@ -215,7 +215,16 @@ import PorpoiseServices
             label.toolTip = choice?.description
             restoring = owned
             unavailable = choice == nil
-            button.title = recovering ? "Recover…" : owned ? "Restore…" : choice == nil ? "Retry" : "Use Porpoise…"
+            button.title = unavailable ? "Retry" : recovering ? "Recover…" : owned ? "Restore…" : "Use Porpoise…"
+            let subject: String
+            switch role {
+            case .reveal: subject = "Reveal in file browser"
+            case .folder: subject = "Open folders"
+            case .volume: subject = "Open volumes"
+            }
+            button.setAccessibilityLabel(subject + ", " + button.title)
+            button.setAccessibilityHelp(label.stringValue)
+            button.toolTip = unavailable ? "Check the current file browser again" : subject
             button.isEnabled = state.pending == nil && (!selected || owned || recovering)
         }
         @objc private func performChange() {

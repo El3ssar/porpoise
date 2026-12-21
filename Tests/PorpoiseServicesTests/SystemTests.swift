@@ -91,6 +91,16 @@ import Testing
 
     // MARK: The helper's own Full Disk Access
 
+    @Test func helperDoesNotInferDenialFromUnreadableRecords() throws {
+        for value in ["'unreadable'", "99"] {
+            try Self.sql(db, "UPDATE access SET auth_value = \(value)")
+            #expect(PrivilegedHelper.hasFullDiskAccess == nil)
+        }
+        try Self.sql(db, "DROP TABLE access")
+        #expect(PrivacyAccess.hasFullDiskAccess)
+        #expect(PrivilegedHelper.hasFullDiskAccess == nil)
+    }
+
     @Test func helperFullDiskAccessByIdentifierOrPath() throws {
         #expect(PrivilegedHelper.hasFullDiskAccess == false)  // listed, switched off
         try Self.sql(db, "UPDATE access SET auth_value = 2 WHERE client = 'app.porpoise.Porpoise.helper'")

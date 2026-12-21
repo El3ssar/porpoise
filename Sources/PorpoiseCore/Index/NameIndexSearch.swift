@@ -227,7 +227,11 @@ extension NameIndex {
         let (p, n) = name
         switch check {
         case .name(let needle):
-            return n >= needle.count && memmem(p, n, needle.baseAddress!, needle.count) != nil
+            guard n >= needle.count else { return false }
+            // Secondary words often begin a basename. Avoid starting another
+            // substring scan when the first bytes already match.
+            if memcmp(p, needle.baseAddress!, needle.count) == 0 { return true }
+            return n > needle.count && memmem(p + 1, n - 1, needle.baseAddress!, needle.count) != nil
         case .ext(let exts):
             // As NSString.pathExtension: after the last dot, unless the dot starts the name; folders have none.
             var dot = n - 1

@@ -39,20 +39,33 @@ public enum PrivacyAccess {
 
     /// auth_value of Porpoise's row for a TCC service in the system database (2 = allowed), nil if unreadable or absent.
     public static func tccAuthValue(service: String, client: String? = nil) -> Int? {
+        try? readAuthorization(service: service, client: client ?? bundleID)
+    }
+
+    private enum LookupError: Error { case unreadable }
+
+    /// Only a completed query with no matching row means the client is absent.
+    static func readAuthorization(service: String, client: String) throws -> Int? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(tccDatabase, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            sqlite3_close(db); return nil
+            sqlite3_close(db); throw LookupError.unreadable
         }
         defer { sqlite3_close(db) }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT auth_value FROM access WHERE service = ? AND client = ? LIMIT 1", -1, &stmt, nil) == SQLITE_OK else {
-            return nil
+            throw LookupError.unreadable
         }
         defer { sqlite3_finalize(stmt) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(stmt, 1, service, -1, transient)
-        sqlite3_bind_text(stmt, 2, client ?? bundleID, -1, transient)
-        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : nil
+        guard sqlite3_bind_text(stmt, 1, service, -1, transient) == SQLITE_OK,
+            sqlite3_bind_text(stmt, 2, client, -1, transient) == SQLITE_OK
+        else { throw LookupError.unreadable }
+        switch sqlite3_step(stmt) {
+        case SQLITE_DONE: return nil
+        case SQLITE_ROW where sqlite3_column_type(stmt, 0) == SQLITE_INTEGER:
+            return Int(sqlite3_column_int64(stmt, 0))
+        default: throw LookupError.unreadable
+        }
     }
 
     /// The App Management check (slow: it scans /Applications and reads code signatures; call off the main thread).

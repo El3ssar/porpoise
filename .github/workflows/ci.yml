@@ -103,8 +103,6 @@ jobs:
       # The search tools Porpoise bundles, for the search tests.
       - name: Fetch fd and ripgrep
         run: scripts/fetch-search-tools.sh
-      - name: Compare optimized filename scans in isolation
-        run: scripts/test-filename-scale.sh
       - name: Tests
         env:
           # Hosted macOS does not reliably write .ips reports; retain the trapping stack in the job log.
@@ -122,6 +120,9 @@ jobs:
       - name: Coverage of the logic layers
         if: needs.proof.outputs.profile == 'full'
         run: python3 scripts/coverage.py --min 92
+      - name: Compare optimized filename scans in isolation
+        if: ${{ !cancelled() }}
+        run: scripts/test-filename-scale.sh
       - name: Record verified source timestamps
         if: ${{ !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         run: python3 scripts/cache-source-times.py save

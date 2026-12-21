@@ -283,16 +283,18 @@ final class ToolbarView: NSView {
     /// window; in a split, one field per pane, the second starting where the right pane starts (Dolphin).
     private func layoutFields(from minX: CGFloat, to maxX: CGFloat, y: CGFloat, height: CGFloat) {
         let seam = paneRanges.count == 2 ? convert(CGPoint(x: paneRanges[1].lowerBound, y: 0), from: nil).x : (minX + maxX) / 2
-        let hasPair = navigatorViews.count == 2 && seam - 40 - minX >= 160 && maxX - seam - 40 >= 160
+        let pairWidth: CGFloat = 34
+        let pairGap = pairWidth / 2 + Self.groupSpacing
+        let hasPair = navigatorViews.count == 2 && paneRanges.count == 2 && seam - pairGap - minX >= 160 && maxX - seam - pairGap >= 160
         pairGroup.isHidden = !hasPair
-        let gap: CGFloat = hasPair ? 40 : Self.fieldSpacing
+        let gap: CGFloat = hasPair ? pairGap : Self.fieldSpacing
         let available = max(0, maxX - minX)
         if navigatorViews.count == 2, paneRanges.count == 2 {
             // Each field at least minFieldWidth while there is room for both; never over the buttons on the right.
             let splitX = convert(CGPoint(x: paneRanges[1].lowerBound, y: 0), from: nil).x
             let minW = min(Self.minFieldWidth, max(0, (available - gap) / 2), max(0, splitX - gap - minX))
             if hasPair {
-                pairGroup.frame = CGRect(x: splitX - 17, y: y + (height - 34) / 2, width: 34, height: 34)
+                pairGroup.frame = CGRect(x: splitX - pairWidth / 2, y: y + (height - pairWidth) / 2, width: pairWidth, height: pairWidth)
                 linkFolders.frame = CGRect(x: 4, y: 3, width: 28, height: 28)
             }
             let rightX = hasPair ? min(max(splitX + gap, minX + minW + gap), minX + available - minW) : minX + (available + gap) / 2

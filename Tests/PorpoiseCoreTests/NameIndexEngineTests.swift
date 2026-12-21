@@ -34,6 +34,17 @@ struct NameIndexEngineTests {
         #expect(try index.search(IndexQuery("xyz"), limit: .max, excluding: ["/big/Folder 0", "/big/Folder 55000"]).count == expected.count - 1429)
     }
 
+    @Test func secondaryWordMatchesPrefixInteriorAndLastBytes() throws {
+        var index = NameIndex()
+        let root = index.append(name: "/root", directory: true)
+        for name in ["beta-document", "xBeta-document", "document-beta", "document-bet", "document-βeta", "document"] {
+            index.append(name: name, parent: root)
+        }
+        let query = try IndexQuery("document beta")
+        #expect(index.search(query) == [1, 2, 3])
+        #expect(try NameIndex(encoded: index.encoded()).search(query) == [1, 2, 3])
+    }
+
     @Test func pathsAcrossSlashesAndRoots() throws {
         var index = NameIndex()
         let root = index.append(name: "/Users/Me", directory: true)

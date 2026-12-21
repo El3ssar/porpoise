@@ -130,6 +130,33 @@ import Testing
         func itemListQuickLook(_ view: ItemListView) {}
     }
 
+    @Test func disclosureOutsideSelectionKeepsItsNormalInk() async throws {
+        _ = NSApplication.shared
+        let scratch = try Scratch()
+        _ = try scratch.folder("Folder")
+        _ = try scratch.file("Folder/Child")
+        let model = try await DirectoryModel.loaded(scratch.url)
+        model.props.mode = .details
+        Settings.shared.detailsExpandableFolders = true
+        let list = ItemListView(model: model)
+        list.frame = CGRect(x: 0, y: 0, width: 640, height: 320)
+        list.computeLayout()
+        let arrow = try #require(list.expanderRect(0)).insetBy(dx: 2, dy: 2)
+        func pixels() throws -> Data {
+            let image = try #require(list.picture(ofRow: 0, part: arrow))
+            return try #require(image.dataProvider?.data) as Data
+        }
+        for full in [true, false] {
+            Settings.shared.detailsHighlightEntireRow = full
+            #expect(arrow.maxX <= list.highlightRect(0).minX)
+            model.selection = []
+            let normal = try pixels()
+            #expect(normal.contains { $0 != 0 })
+            model.selection = [model.rows[0].item.url]
+            #expect(try pixels() == normal)
+        }
+    }
+
     @Test func retainedAccessibilityRowsFollowFilesAndExpireWhenRemoved() async throws {
         _ = NSApplication.shared
         let scratch = try Scratch("retained-rows")
