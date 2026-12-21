@@ -1,18 +1,63 @@
 --- a/misc/fuse2fs.c
 +++ b/misc/fuse2fs.c
-@@ -2460,2 +2460,3 @@
+@@ -942,0 +943 @@ op_mknod
++	if (ff->ro) return -EROFS;
+@@ -1074,0 +1076 @@ op_mkdir
++	if (ff->ro) return -EROFS;
+@@ -1332,0 +1335 @@ op_unlink
++	if (ff->ro) return -EROFS;
+@@ -1442,0 +1446 @@ op_rmdir
++	if (ff->ro) return -EROFS;
+@@ -1461,0 +1466 @@ op_symlink
++	if (ff->ro) return -EROFS;
+@@ -1590,0 +1596 @@ op_rename
++	if (ff->ro) return -EROFS;
+@@ -1814,0 +1821 @@ op_link
++	if (ff->ro) return -EROFS;
+@@ -1920,0 +1928 @@ op_chmod
++	if (ff->ro) return -EROFS;
+@@ -1983,0 +1992 @@ op_chown
++	if (ff->ro) return -EROFS;
+@@ -2057,0 +2067 @@ op_truncate
++	if (ff->ro) return -EROFS;
+@@ -2193,0 +2204 @@ op_open
++	if (ff->ro && ((fp->flags & O_ACCMODE) != O_RDONLY || (fp->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
+@@ -2271,0 +2283 @@ op_write
++	if (ff->ro) return -EROFS;
+@@ -2460,2 +2472,3 @@
 -		       size_t len)
 -{
 +		       size_t len, uint32_t position)
 +{
 +	if (position) return -ENOTSUP;
-@@ -2642,2 +2643,3 @@
+@@ -2642,2 +2655,3 @@
 -		       size_t len, int flags EXT2FS_ATTR((unused)))
 -{
 +		       size_t len, int flags EXT2FS_ATTR((unused)), uint32_t position)
 +{
 +	if (position) return -ENOTSUP;
-@@ -3866 +3868,6 @@
+@@ -2655,0 +2670 @@ op_setxattr
++	if (ff->ro) return -EROFS;
+@@ -2729,0 +2745 @@ op_removexattr
++	if (ff->ro) return -EROFS;
+@@ -2861,0 +2878 @@ op_access
++	if (ff->ro && (mask & W_OK)) return -EROFS;
+@@ -2893,0 +2911 @@ op_create
++	if (ff->ro) return -EROFS;
+@@ -3019,0 +3038 @@ op_ftruncate
++	if (ff->ro) return -EROFS;
+@@ -3097,0 +3117 @@ op_utimens
++	if (ff->ro) return -EROFS;
+@@ -3346 +3366 @@ op_ioctl
+-		ret = ioctl_setflags(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_setflags(fs, fh, data);
+@@ -3352 +3372 @@ op_ioctl
+-		ret = ioctl_setversion(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_setversion(fs, fh, data);
+@@ -3357 +3377 @@ op_ioctl
+-		ret = ioctl_fitrim(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_fitrim(fs, fh, data);
+@@ -3866 +3886,6 @@
 -	if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
 +	if (!fctx.ro && (ext2fs_has_feature_journal_needs_recovery(global_fs->super) ||
 +            !(global_fs->super->s_state & EXT2_VALID_FS) || global_fs->super->s_last_orphan)) {
@@ -20,15 +65,15 @@
 +                goto out;
 +        }
 +        if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
-@@ -3957 +3964 @@
+@@ -3957 +3982 @@
 -	fuse_main(args.argc, args.argv, &fs_ops, &fctx);
 +	ret = fuse_main(args.argc, args.argv, &fs_ops, &fctx);
-@@ -3959,2 +3965,0 @@
+@@ -3959,2 +3983,0 @@
 -
 -	ret = 0;
-@@ -3964 +3969 @@
+@@ -3964 +3987 @@
 -		if (err)
 +		if (err) {
-@@ -3965,0 +3971,2 @@
+@@ -3965,0 +3989,2 @@
 +			ret = 1;
 +		}

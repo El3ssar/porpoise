@@ -630,7 +630,9 @@ private final class FixturePolicy: @unchecked Sendable {
             try #require(await eventually { final != nil })
             #expect(runner.usedIndex)
             if limit == 5000 {
-                #expect(!runner.handles(text: query, scope: home, contents: false, everywhere: false))
+                // A new index event can start a second walk between the final
+                // delivery and this assertion. Wait for that walk to settle too.
+                #expect(await eventually { !runner.handles(text: query, scope: home, contents: false, everywhere: false) })
             }
             if limit == 1 && query == "ext:txt" { #expect(runner.isTruncated) }
             return try #require(final)

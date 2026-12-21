@@ -7,11 +7,57 @@
 +				else if (!ntfs_realpath_canonicalize(optarg,
 --- a/src/ntfs-3g.c
 +++ b/src/ntfs-3g.c
-@@ -4031,3 +4030,0 @@
+@@ -615,0 +616 @@ ntfs_macfuse_setcrtime
++	if (ctx->ro) return -EROFS;
+@@ -636,0 +638 @@ ntfs_macfuse_setbkuptime
++	if (ctx->ro) return -EROFS;
+@@ -657,0 +660 @@ ntfs_macfuse_setchgtime
++	if (ctx->ro) return -EROFS;
+@@ -1469,0 +1473 @@ ntfs_fuse_open
++	if (ctx->ro && ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
+@@ -1649,0 +1654 @@ ntfs_fuse_write
++	if (ctx->ro) return -EROFS;
+@@ -1903,0 +1909 @@ ntfs_fuse_truncate
++	if (ctx->ro) return -EROFS;
+@@ -1909,0 +1916 @@ ntfs_fuse_ftruncate
++	if (ctx->ro) return -EROFS;
+@@ -1919,0 +1927 @@ ntfs_fuse_chmod
++	if (ctx->ro) return -EROFS;
+@@ -1964,0 +1973 @@ ntfs_fuse_chown
++	if (ctx->ro) return -EROFS;
+@@ -2015,0 +2025 @@ ntfs_fuse_access
++	if (ctx->ro && (type & W_OK)) return -EROFS;
+@@ -2336,0 +2347 @@ ntfs_fuse_mknod
++	if (ctx->ro) return -EROFS;
+@@ -2343,0 +2355 @@ ntfs_fuse_create_file
++	if (ctx->ro) return -EROFS;
+@@ -2348,0 +2361 @@ ntfs_fuse_symlink
++	if (ctx->ro) return -EROFS;
+@@ -2356,0 +2370 @@ ntfs_fuse_link
++	if (ctx->ro) return -EROFS;
+@@ -2549,0 +2564 @@ ntfs_fuse_unlink
++	if (ctx->ro) return -EROFS;
+@@ -2680,0 +2696 @@ ntfs_fuse_rename
++	if (ctx->ro) return -EROFS;
+@@ -2753,0 +2770 @@ ntfs_fuse_mkdir
++	if (ctx->ro) return -EROFS;
+@@ -2761,0 +2779 @@ ntfs_fuse_rmdir
++	if (ctx->ro) return -EROFS;
+@@ -2770,0 +2789 @@ ntfs_fuse_utimens
++	if (ctx->ro) return -EROFS;
+@@ -2827,0 +2847 @@ ntfs_fuse_utime
++	if (ctx->ro) return -EROFS;
+@@ -2923,0 +2944 @@ ntfs_fuse_ioctl
++	if (ctx->ro) return -EROFS;
+@@ -3441,0 +3463 @@ ntfs_fuse_setxattr
++	if (ctx->ro) return -EROFS;
+@@ -3682,0 +3705 @@ ntfs_fuse_removexattr
++	if (ctx->ro) return -EROFS;
+@@ -4031,3 +4053,0 @@
 -	else
 -		if (!ctx->hiberfile)
 -			flags |= NTFS_MNT_MAY_RDONLY;
-@@ -4444 +4441 @@
+@@ -4444 +4464 @@
 -	if (S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
 +	if (strcmp(opts.device, "/dev/fd/0") && S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
 --- a/libntfs-3g/volume.c

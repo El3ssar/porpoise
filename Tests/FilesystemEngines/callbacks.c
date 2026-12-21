@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <errno.h>
 
 static struct fuse_context context;
 static const struct fuse_operations *driver;
@@ -30,6 +31,7 @@ void fuse_destroy(struct fuse *f) {}
 
 int fuse_loop(struct fuse *f) {
     const char *path = "/porpoise-ä.txt";
+    const char *moved = "/folder/renamed-ä.txt";
     struct fuse_conn_info conn = {0};
     context.uid = getuid();
     context.gid = getgid();
@@ -44,9 +46,35 @@ int fuse_loop(struct fuse *f) {
         EXPECT(driver->create(path, S_IFREG | 0600, &fi), 0);
         EXPECT(driver->write(path, buf, sizeof(buf), 0, &fi), sizeof(buf));
         EXPECT(driver->fsync(path, 0, &fi), 0);
-    } else {
+    } else if (mode && !strcmp(mode, "rename")) {
+        EXPECT(driver->mkdir("/folder", 0700), 0);
+        EXPECT(driver->rename(path, moved), 0);
+    } else if (mode && (!strcmp(mode, "read") || !strcmp(mode, "verify"))) {
+        if (!strcmp(mode, "verify")) {
+            struct stat st = {0};
+            EXPECT(driver->getattr(path, &st), -ENOENT);
+            // A read-only reopen must reject mutations, even on an otherwise
+            // writable scratch file. The parent compares the complete image.
+            struct fuse_file_info writing = {.flags = O_RDWR};
+            EXPECT(driver->open(moved, &writing), -EROFS);
+            writing.flags = O_RDONLY | O_TRUNC;
+            EXPECT(driver->open(moved, &writing), -EROFS);
+            writing.flags = O_CREAT | O_EXCL | O_RDWR;
+            EXPECT(driver->create("/readonly-check", S_IFREG | 0600, &writing), -EROFS);
+            EXPECT(driver->mkdir("/readonly-check", 0700), -EROFS);
+            EXPECT(driver->rename(moved, path), -EROFS);
+            EXPECT(driver->getattr(path, &st), -ENOENT);
+            path = moved;
+            EXPECT(driver->unlink(moved), -EROFS);
+            EXPECT(driver->truncate(moved, 0), -EROFS);
+            EXPECT(driver->getattr("/readonly-check", &st), -ENOENT);
+        }
         fi.flags = O_RDONLY;
         EXPECT(driver->open(path, &fi), 0);
+        if (!strcmp(mode, "verify")) {
+            EXPECT(driver->write(path, "x", 1, 0, &fi), -EROFS);
+            EXPECT(driver->ftruncate(path, 0, &fi), -EROFS);
+        }
         EXPECT(driver->read(path, buf, sizeof(buf), 0, &fi), sizeof(buf));
         char extra;
         EXPECT(driver->read(path, &extra, 1, sizeof(buf), &fi), 0);
@@ -54,8 +82,10 @@ int fuse_loop(struct fuse *f) {
         if (!out) exit(3);
         EXPECT(fwrite(buf, 1, sizeof(buf), out), sizeof(buf));
         EXPECT(fclose(out), 0);
+    } else {
+        exit(4);
     }
-    EXPECT(driver->release(path, &fi), 0);
+    if (strcmp(mode, "rename")) EXPECT(driver->release(path, &fi), 0);
     if (driver->destroy) driver->destroy(context.private_data);
     return 0;
 }

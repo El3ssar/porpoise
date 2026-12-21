@@ -53,7 +53,7 @@ clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
     clang ../ext.o misc/{journal,recovery,revoke}.o lib/*.a ../probe.o ../fuse_opt.o -o ../check-ext4
 )
 
-# Two processes per format, using ordinary files only. No transport is linked
+# Separate processes per operation, using ordinary files only. No transport is linked
 # into these probes except option parsing and the test callbacks.
 mkdir empty
 dd if=/dev/urandom of=data bs=8193 count=1 2>/dev/null
@@ -63,14 +63,22 @@ for fs in ntfs ext4; do
     if [ "$fs" = ntfs ]; then
         ntfs/ntfsprogs/mkntfs -FQ "$image"
         opts=(-o no_detach,no_def_opts,norecover)
+        readonly_opts=(-o ro,no_detach,no_def_opts,norecover)
     else
         ext/misc/mke2fs -q -F -t ext4 "$image"
         opts=(-f -s -o fakeroot)
+        readonly_opts=(-f -s -o ro,fakeroot)
     fi
     PROBE_MODE=write ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}" < data
     PROBE_MODE=read PROBE_RESULT="$tmp/$fs.out" ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
     cmp data "$fs.out"
-    echo "$fs callback write, sync, close, reopen and read passed"
+    PROBE_MODE=rename ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
+    shasum -a 256 "$image" > "$fs.before"
+    PROBE_MODE=verify PROBE_RESULT="$tmp/$fs.moved" ./check-"$fs" "$image" "$tmp/empty" "${readonly_opts[@]}"
+    cmp data "$fs.moved"
+    shasum -a 256 -c "$fs.before"
+    if [ "$fs" = ext4 ]; then ext/e2fsck/e2fsck -fn "$image"; fi
+    echo "$fs callback write, sync, close, reopen, read, rename and read-only verification passed"
 done
 for binary in ntfs/src/ntfs-3g fuse2fs; do
     strip -S "$binary"

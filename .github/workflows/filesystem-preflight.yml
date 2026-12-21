@@ -33,3 +33,24 @@ jobs:
           persist-credentials: false
       - name: Check NTFS streams and names on ephemeral runner storage
         run: python -B Tests/FilesystemEngines/reference_guest.py
+  mac-callbacks:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check offline policy and production admission holds
+        run: |
+          scripts/filesystems/test-virtual.sh --offline
+          python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
+      - name: Exercise pinned engines through callbacks on ordinary temporary files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$EUID" -ne 0
+          # Probe executables link the test callbacks instead of the mount transport.
+          # The driver binaries are built but never launched or installed.
+          scripts/filesystems/build.sh
+          echo "Detached callback checks only. No mount or cross-guest qualification."

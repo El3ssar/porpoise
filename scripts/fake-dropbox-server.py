@@ -299,7 +299,10 @@ class Handler(BaseHTTPRequestHandler):
             if commit.get('autorename') is not False or commit.get('strict_conflict') is not True:
                 return self.failure('unsafe_commit')
             if (mode_tag == 'add' and current) or (mode_tag == 'update' and (not current or current.get('rev') != mode['update'])):
-                return self.failure('path/conflict')
+                if not current:
+                    return self.failure('path/not_found')
+                subtype = 'folder' if current.get('.tag') == 'folder' else 'file'
+                return self.failure('path/conflict/' + subtype, path={'.tag': 'conflict', 'conflict': {'.tag': subtype}})
             if set(commit) - {'path', 'mode', 'autorename', 'strict_conflict', 'mute', 'client_modified', 'property_groups'}:
                 return self.failure('unknown_commit_field')
             file = {'id': current['id'] if current else 'id:' + uuid.uuid4().hex, 'path': commit['path'], 'dataBase64': base64.b64encode(session).decode()}
