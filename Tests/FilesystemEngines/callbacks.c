@@ -40,7 +40,34 @@ int fuse_loop(struct fuse *f) {
     const char *mode = getenv("PROBE_MODE");
     struct fuse_file_info fi = {0};
     char buf[8193];
-    if (mode && !strcmp(mode, "write")) {
+#ifdef EXT4_FLUSH_FAULT
+    if (mode && (!strcmp(mode, "flush-error") || !strcmp(mode, "shutdown-error") ||
+                 !strcmp(mode, "close-error"))) {
+        extern int probe_fail_flush, probe_fail_close;
+        fi.flags = O_CREAT | O_EXCL | O_RDWR;
+        EXPECT(fread(buf, 1, sizeof(buf), stdin), sizeof(buf));
+        EXPECT(driver->create(path, S_IFREG | 0600, &fi), 0);
+        int close_error = !strcmp(mode, "close-error");
+        probe_fail_close = close_error;
+        EXPECT(driver->write(path, buf, sizeof(buf), 0, &fi), close_error ? -EIO : (int)sizeof(buf));
+        EXPECT(probe_fail_close, 0);
+        struct fuse_file_info volume = {0};
+        if (!strcmp(mode, "shutdown-error")) {
+            EXPECT(driver->release(path, &fi), 0);
+            probe_fail_flush = 2;
+        } else {
+            probe_fail_flush = !close_error;
+            EXPECT(driver->fsync("/", 0, &volume), -EIO);
+            EXPECT(probe_fail_flush, 0);
+            EXPECT(driver->fsync("/", 0, &volume), -EIO);
+            EXPECT(driver->release(path, &fi), 0);
+        }
+        driver->destroy(context.private_data);
+        EXPECT(probe_fail_flush, 0);
+        return 0;
+    }
+#endif
+    if (mode && (!strcmp(mode, "write") || !strcmp(mode, "interrupted"))) {
         fi.flags = O_CREAT | O_EXCL | O_RDWR;
         EXPECT(fread(buf, 1, sizeof(buf), stdin), sizeof(buf));
         EXPECT(driver->create(path, S_IFREG | 0600, &fi), 0);
@@ -48,6 +75,7 @@ int fuse_loop(struct fuse *f) {
         EXPECT(driver->fsync(path, 0, &fi), 0);
         struct fuse_file_info volume = {0};
         EXPECT(driver->fsync("/", 0, &volume), 0);
+        if (!strcmp(mode, "interrupted")) _exit(73);
     } else if (mode && !strcmp(mode, "rename")) {
         EXPECT(driver->mkdir("/folder", 0700), 0);
         EXPECT(driver->rename(path, moved), 0);

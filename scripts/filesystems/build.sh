@@ -54,6 +54,9 @@ clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
     clang -O2 -Ilib -I../darwin/include -DFUSE_USE_VERSION=29 -c misc/fuse2fs.c -o ../ext.o
     clang ../ext.o misc/{journal,recovery,revoke}.o lib/*.a ../libdarwinfuse.a -o ../fuse2fs
     clang ../ext.o misc/{journal,recovery,revoke}.o lib/*.a ../probe.o ../fuse_opt.o -o ../check-ext4
+    clang -O2 -Ilib -I../darwin/include -DFUSE_USE_VERSION=29 -Dext2fs_flush2=probe_flush -Dext2fs_file_close=probe_close -c misc/fuse2fs.c -o ../fault.o
+    clang -Ilib -I../darwin/include -DEXT4_FLUSH_FAULT "$root/Tests/FilesystemEngines/"{callbacks,flush_fault}.c \
+        ../fault.o misc/{journal,recovery,revoke}.o lib/*.a ../fuse_opt.o -o ../fault-ext4
 )
 
 # Separate processes per operation, using ordinary files only. No transport is linked
@@ -80,6 +83,41 @@ for profile in ntfs ext4 handoff-ext4 handoff-ntfs; do
         fi
         opts=(-f -s -o fakeroot)
         readonly_opts=(-f -s -o ro,fakeroot)
+    fi
+    if [ "$profile" = handoff-ntfs ]; then
+        copy="$tmp/interrupted-ntfs.img"
+        cp "$image" "$copy"
+        status=0
+        PROBE_MODE=interrupted ./check-ntfs "$copy" "$tmp/empty" "${opts[@]}" < data || status=$?
+        test "$status" = 73
+        shasum -a 256 "$copy" > "$copy.before"
+        PROBE_MODE=read PROBE_RESULT="$copy.out" ./check-ntfs "$copy" "$tmp/empty" "${readonly_opts[@]}"
+        cmp data "$copy.out"
+        shasum -a 256 -c "$copy.before"
+        echo "NTFS interrupted callback recovered flushed bytes read-only without changing the image"
+    fi
+    if [ "$profile" = handoff-ext4 ]; then
+        for scenario in interrupted close-error flush-error shutdown-error; do
+            copy="$tmp/$scenario.img"
+            cp "$image" "$copy"
+            program=check-ext4
+            expected=73
+            if [ "$scenario" != interrupted ]; then program=fault-ext4; expected=1; fi
+            status=0
+            PROBE_MODE="$scenario" "./$program" "$copy" "$tmp/empty" "${opts[@]}" < data || status=$?
+            test "$status" = "$expected"
+            shasum -a 256 "$copy" > "$copy.before"
+            status=0
+            PROBE_MODE=write ./check-ext4 "$copy" "$tmp/empty" "${opts[@]}" < data 2>"$copy.reason" || status=$?
+            test "$status" = 3
+            grep -q 'Refusing an unclean volume' "$copy.reason"
+            if [ "$scenario" = interrupted ]; then
+                PROBE_MODE=read PROBE_RESULT="$copy.out" ./check-ext4 "$copy" "$tmp/empty" "${readonly_opts[@]}"
+                cmp data "$copy.out"
+            fi
+            shasum -a 256 -c "$copy.before"
+            echo "ext4 $scenario refused writable reopen without changing bytes"
+        done
     fi
     PROBE_MODE=write ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}" < data
     PROBE_MODE=read PROBE_RESULT="$tmp/$profile.out" ./check-"$fs" "$image" "$tmp/empty" "${opts[@]}"
