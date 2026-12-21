@@ -156,7 +156,7 @@ import Testing
         desktop.setEnabled(false)
         #expect(check.isEnabled)
         check.performClick(nil)
-        #expect(await eventually(3) { check.state == .off && !check.isEnabled })
+        #expect(await eventually(3) { check.state == .off && check.isEnabled && status == .notRegistered })
         desktop.setEnabled(true)
         #expect(check.isEnabled)
         status = .enabled; form.refresh()

@@ -54,7 +54,7 @@ struct LocalRecoveryRunner {
         var done = 0
         for (source, target) in plan.unfinishedMoves {
             if stopped { out.stopped = true; return out }
-            progress(source.lastPathComponent, done)
+            progress(source.exactFileName, done)
             guard !stopped, plan.destinationAvailable else { out.stopped = true; return out }
             guard let index = placedIndices.removeValue(forKey: source) else {
                 out.errors.append("No matching placement record for “\(source.path)”.")
@@ -68,7 +68,7 @@ struct LocalRecoveryRunner {
         }
         for (source, point) in plan.resumePoints.sorted(by: { $0.key.path < $1.key.path }) {
             if stopped { out.stopped = true; return out }
-            progress(source.lastPathComponent, done)
+            progress(source.exactFileName, done)
             guard plan.parentAvailable(for: source), plan.identities[source]?.matches(source) == true else { continue }
             switch Self.prefixMatches(point, of: source, expected: plan.identities[point.staging], cancelled: { stopped }) {
             case nil:
@@ -79,7 +79,7 @@ struct LocalRecoveryRunner {
             case false?:
                 // Its bytes aren't the source's any more: copied again from the start; the changed file stays.
                 out.errors.append(
-                    "The partial copy of “\(source.lastPathComponent)” was changed meanwhile: it's copied again from the start, and the changed file is kept at “\(point.staging.path)”."
+                    "The partial copy of “\(source.exactFileName)” was changed meanwhile: it's copied again from the start, and the changed file is kept at “\(point.staging.path)”."
                 )
                 forget(staging: point.staging, in: &out.journal)
             }
@@ -87,7 +87,7 @@ struct LocalRecoveryRunner {
         }
         for p in plan.partials {
             if stopped { out.stopped = true; return out }
-            progress(p.lastPathComponent, done)
+            progress(p.exactFileName, done)
             guard !stopped, plan.destinationAvailable else { out.stopped = true; return out }
             if let kept = Self.removePartial(p, plan: plan, cancelled: { stopped }) {
                 out.errors.append(kept)
@@ -108,7 +108,7 @@ struct LocalRecoveryRunner {
                 guard let tree = JobJournal.Fingerprint.snapshot(source), let stamp = original.directoryStamp,
                     tree.directoryStamp == stamp
                 else {
-                    out.errors.append("“\(source.lastPathComponent)” could not be verified. The recovery record is kept.")
+                    out.errors.append("“\(source.exactFileName)” could not be verified. The recovery record is kept.")
                     continue
                 }
                 out.copyGenerations[source] = tree
@@ -118,7 +118,7 @@ struct LocalRecoveryRunner {
             } else {
                 out.resumePoints[source] = nil
                 let reason = plan.isDestructive ? "it isn't deleted" : "it won't be transferred"
-                out.errors.append("“\(source.lastPathComponent)” was replaced or removed since: \(reason).")
+                out.errors.append("“\(source.exactFileName)” was replaced or removed since: \(reason).")
             }
         }
         if stopped || !plan.destinationAvailable { out.stopped = true }
@@ -133,7 +133,7 @@ struct LocalRecoveryRunner {
             let expected = plan.identities[source], expected.matches(source),
             item.fingerprint == expected, let placed = item.targetFingerprint, placed.matches(target)
         else {
-            let reason = "“\(source.lastPathComponent)” wasn't removed: the original or moved copy changed or could not be verified."
+            let reason = "“\(source.exactFileName)” wasn't removed: the original or moved copy changed or could not be verified."
             out.errors.append(reason)
             if plan.destinationAvailable, let parent = plan.journal?.items[index].parentIdentity,
                 JobJournal.FolderIdentity(source.deletingLastPathComponent(), volumeUUID: plan.volumeUUID) == parent,
@@ -176,7 +176,7 @@ struct LocalRecoveryRunner {
             }
             // A retained receipt reports the actual holding location; never retry deletion by the old path.
             let reason =
-                "“\(source.lastPathComponent)” wasn't removed: its moved copy differs or changed while checked. \(error.localizedDescription)"
+                "“\(source.exactFileName)” wasn't removed: its moved copy differs or changed while checked. \(error.localizedDescription)"
             out.errors.append(reason)
             if let retained = error as? LocalMoveRemovalReceipt.Retained {
                 out.journal?.items[index].reviewReason = reason

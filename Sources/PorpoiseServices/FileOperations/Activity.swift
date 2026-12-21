@@ -119,7 +119,7 @@ public final class Activity: Identifiable {
 
     /// Cloud items have ids in their URLs: their names come from the listing ("Q3", "My Drive").
     public static func name(_ url: URL) -> String {
-        PlacesModel.isCloud(url) ? RemoteFS.displayName(for: url) : url.lastPathComponent
+        PlacesModel.isCloud(url) ? RemoteFS.displayName(for: url) : url.exactFileName
     }
 
     /// Local preflight results in source order, retained after the job finishes.
@@ -346,7 +346,7 @@ extension FileOperationsController {
                 total.files += r.files
                 total.bytes += r.bytes
                 total.mismatches += r.mismatches.map {
-                    .init(path: copy.lastPathComponent + ($0.path.isEmpty ? "" : "/" + $0.path), reason: $0.reason)
+                    .init(path: copy.exactFileName + ($0.path.isEmpty ? "" : "/" + $0.path), reason: $0.reason)
                 }
             }
             control.finish()

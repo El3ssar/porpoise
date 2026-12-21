@@ -69,7 +69,7 @@ public struct RecoveryPlan: Identifiable, Sendable {
     /// "Copying 3 items to Backup was interrupted: 2 items are left (512 MB already copied)."
     public var summary: String {
         let left = remainingCount
-        let dest = destination.map { " to “\($0.lastPathComponent)”" } ?? ""
+        let dest = destination.map { " to “\($0.exactFileName)”" } ?? ""
         let copied = resumePoints.values.reduce(Int64(0)) { total, point in
             let sum = total.addingReportingOverflow(point.offset)
             return sum.overflow ? Int64.max : sum.partialValue
@@ -148,7 +148,7 @@ extension FileOperationsController {
         }
         if journal.destinationIdentity == nil, let destination = journal.destination {
             let missing = !FileJob.itemExists(at: destination)
-            if missing { plan.notes.append("The destination “\(destination.lastPathComponent)” is no longer there.") }
+            if missing { plan.notes.append("The destination “\(destination.exactFileName)” is no longer there.") }
             if !missing || journal.items.contains(where: { $0.parentIdentity == nil }) {
                 plan.notes.append(
                     "This record lacks the original destination identity. Resume is unavailable. Confirm Discard to forget only the record.")
@@ -186,7 +186,7 @@ extension FileOperationsController {
         }
         for (index, item) in journal.items.enumerated() where journal.unfinished(item) {
             guard !offline.contains(item.source.deletingLastPathComponent()) else { continue }
-            let name = item.source.lastPathComponent
+            let name = item.source.exactFileName
             guard let expectedParent = item.parentIdentity else {
                 plan.notes.append("The record lacks the original folder identity for “\(name)”. It is left alone.")
                 continue
@@ -253,7 +253,7 @@ extension FileOperationsController {
                 guard kind == .copy || kind == .move, let staging = item.staging,
                     let current = JobJournal.Fingerprint.root(staging)
                 else { continue }
-                let leaf = staging.lastPathComponent
+                let leaf = staging.exactFileName
                 guard staging.isFileURL, staging.deletingLastPathComponent().path == journal.destination?.path,
                     leaf.hasPrefix("."), leaf.dropLast(8).hasSuffix(".porpoise-"), leaf.suffix(8).allSatisfy(\.isHexDigit),
                     !protectedPaths.contains(staging.path)
@@ -360,7 +360,7 @@ extension FileOperationsController {
         let control = JobControl()
         let activity = Activity(
             kind: plan.kind, sources: plan.sources + plan.unfinishedMoves.map(\.source), destination: plan.destination, job: nil, control: control)
-        let dest = plan.destination.map { " to “\($0.lastPathComponent)”" } ?? ""
+        let dest = plan.destination.map { " to “\($0.exactFileName)”" } ?? ""
         if original.allowsAuthorization == false || original.automationApproval != nil {
             activity.allowsAuthorization = false
             activity.retryUnsafe = true

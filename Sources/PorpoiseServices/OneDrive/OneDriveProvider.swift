@@ -129,12 +129,12 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
         let scoped = try scoped(remoteFolder), parent = try folderID(remoteFolder)
         let context = transferContext()
         if (try? local.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let created = try CloudAwait.run { try await scoped.createFolder(name: local.lastPathComponent, parentID: parent) }
+            let created = try CloudAwait.run { try await scoped.createFolder(name: local.exactFileName, parentID: parent) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: item(created, client: scoped).url)
             }
         } else {
-            _ = try CloudAwait.run { try await scoped.upload(local, to: parent, named: local.lastPathComponent, context: context) }
+            _ = try CloudAwait.run { try await scoped.upload(local, to: parent, named: local.exactFileName, context: context) }
         }
     }
     public func delete(_ remote: [URL]) throws {

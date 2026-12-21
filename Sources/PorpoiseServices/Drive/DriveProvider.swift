@@ -283,7 +283,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
             // Match other folder-upload adapters: follow directory links, but never recurse into an ancestor.
             guard ancestors.insert(path).inserted else { return }
             defer { ancestors.remove(path) }
-            let folder = try Self.wait { try await self.createFolder(named: local.lastPathComponent, in: remoteFolder) }
+            let folder = try Self.wait { try await self.createFolder(named: local.exactFileName, in: remoteFolder) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: folder.url, ancestors: &ancestors)
             }
@@ -300,7 +300,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
         }
     }
     public func makeFolder(_ remote: URL) throws {
-        _ = try Self.wait { try await self.createFolder(named: remote.lastPathComponent, in: remote.deletingLastPathComponent()) }
+        _ = try Self.wait { try await self.createFolder(named: remote.exactFileName, in: remote.deletingLastPathComponent()) }
     }
     public func removeEmptyFolder(_ remote: URL) throws {
         guard try list(remote).isEmpty else { throw DriveMutationError.conflict }

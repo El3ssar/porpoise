@@ -215,7 +215,7 @@ extension FileOperationsController {
         let cancellation = job.control.asDiskCancellation()
         for source in urls {
             guard !job.isCancelled, !job.isInterrupted else { return }
-            let target = folder.appendingPathComponent(source.lastPathComponent)
+            let target = folder.appendingPathComponent(source.exactFileName)
             if let completed = job.completedTransfers[source], FileJob.itemExists(at: completed) {
                 // Preserve the source index used by FileJob, without requesting a second transfer.
                 var notice = TransferNotice(
@@ -248,7 +248,7 @@ extension FileOperationsController {
             guard let self, let activity else { return }
             _ = self.reviewTransfer(activity, sources: [], window: window) { activity in
                 activity.transferNotices[index].replacing = replacing
-                let originalName = target.lastPathComponent == urls[index].lastPathComponent
+                let originalName = target.exactFileName == urls[index].exactFileName
                 activity.transferNotices[index].hasConflict = replacing || (notices[index].hasConflict && originalName)
                 activity.notice = activity.transferNotices[index].message
                 return nil
@@ -273,7 +273,7 @@ extension FileOperationsController {
                     throw POSIXError(.EACCES)
                 }
                 guard notice.canProceed else {
-                    let message = notice.sourceReadable ? notice.message : "\(source.lastPathComponent) — \(notice.message)"
+                    let message = notice.sourceReadable ? notice.message : "\(source.exactFileName) — \(notice.message)"
                     throw FileOperationError.failed(message)
                 }
             }

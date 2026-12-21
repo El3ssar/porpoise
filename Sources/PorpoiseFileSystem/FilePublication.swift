@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PorpoiseCore
 
 /// Publication primitives shared by local jobs and downloaded files.
 public enum FilePublication {
@@ -153,8 +154,8 @@ public enum FilePublication {
         try FileManager.default.createDirectory(at: holding, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let previousFolder = holding.appendingPathComponent("Previous")
         let incomingFolder = holding.appendingPathComponent("Incoming")
-        let previous = previousFolder.appendingPathComponent(target.lastPathComponent)
-        let incoming = incomingFolder.appendingPathComponent(target.lastPathComponent)
+        let previous = previousFolder.appendingPathComponent(target.exactFileName)
+        let incoming = incomingFolder.appendingPathComponent(target.exactFileName)
         var incomingClaimed = false, claimed = false, published = false
         var displaced: Identity?
         do {

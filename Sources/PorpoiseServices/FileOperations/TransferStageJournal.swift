@@ -74,7 +74,7 @@ public final class TransferStageJournal: @unchecked Sendable {
     private func identity(_ url: URL) throws -> Identity { try Identity(url, volumeUUID: volumeUUID) }
 
     private func id(_ holding: URL) throws -> UUID {
-        guard let id = UUID(uuidString: String(holding.lastPathComponent.suffix(36))) else { throw CloudJournalError.invalidRecord }
+        guard let id = UUID(uuidString: String(holding.exactFileName.suffix(36))) else { throw CloudJournalError.invalidRecord }
         return id
     }
     public func checkpoint(_ checkpoint: LocalMoveRemovalReceipt.Checkpoint) throws {
@@ -98,7 +98,7 @@ public final class TransferStageJournal: @unchecked Sendable {
             if verified, !replaying, let target, target.isFileURL {
                 record.targetIdentity = try identity(target)
                 record.targetGeneration = JobJournal.Fingerprint.snapshot(target)
-                record.claimedGeneration = JobJournal.Fingerprint.snapshot(holding.appendingPathComponent(source.lastPathComponent))
+                record.claimedGeneration = JobJournal.Fingerprint.snapshot(holding.appendingPathComponent(source.exactFileName))
             }
             try saveActive(record)
         case .finished(let holding): try finish(holding)
@@ -171,11 +171,11 @@ public final class TransferStageJournal: @unchecked Sendable {
             // Replacement publication also records a source, but it is the old
             // destination. It cannot be a claim on an interrupted move's source.
             guard let source = record.source,
-                !(record.preserved && !record.verified && record.holding.lastPathComponent == ".porpoise-replaced-" + record.operationID.uuidString)
+                !(record.preserved && !record.verified && record.holding.exactFileName == ".porpoise-replaced-" + record.operationID.uuidString)
             else { continue }
             var info = stat()
             if lstat(record.holding.path, &info) != 0, errno == ENOENT { continue }
-            let claimed = record.holding.appendingPathComponent(source.lastPathComponent)
+            let claimed = record.holding.appendingPathComponent(source.exactFileName)
             result[source.path, default: []].append(FileJob.itemExists(at: claimed) ? claimed : record.holding)
         }
         return result
@@ -208,7 +208,7 @@ public final class TransferStageJournal: @unchecked Sendable {
                         try finish(record.holding)
                         continue
                     }
-                    guard record.source != nil || record.holding.lastPathComponent == ".porpoise-transfer-" + record.operationID.uuidString,
+                    guard record.source != nil || record.holding.exactFileName == ".porpoise-transfer-" + record.operationID.uuidString,
                         try identity(record.holding) == record.identity, info.st_mode & S_IFMT == S_IFDIR,
                         record.stageFolder == nil || JobJournal.FolderIdentity(record.holding, volumeUUID: volumeUUID) == record.stageFolder
                     else { throw CloudJournalError.invalidRecord }
@@ -220,7 +220,7 @@ public final class TransferStageJournal: @unchecked Sendable {
                     }
                     guard !record.preserved else { throw CloudJournalError.invalidRecord }
                     if let source = record.source {
-                        let claimed = record.holding.appendingPathComponent(source.lastPathComponent)
+                        let claimed = record.holding.appendingPathComponent(source.exactFileName)
                         if FileJob.itemExists(at: claimed) {
                             guard !record.deleting, try identity(claimed) == record.sourceIdentity else { throw CloudJournalError.invalidRecord }
                             if !record.verified {
@@ -268,7 +268,7 @@ public final class TransferStageJournal: @unchecked Sendable {
                 } catch {
                     var location = record.holding
                     if record.preserved, record.verified, let source = record.source {
-                        let claimed = record.holding.appendingPathComponent(source.lastPathComponent)
+                        let claimed = record.holding.appendingPathComponent(source.exactFileName)
                         if FileJob.itemExists(at: claimed) { location = claimed }
                     }
                     retained.append(

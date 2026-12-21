@@ -352,7 +352,7 @@ public final class FileOperationsController {
             // in the same selection still go to the Trash.
             let q = Confirmation(
                 message: remote.count == 1
-                    ? "Permanently delete “\(remote[0].lastPathComponent)”?" : "Permanently delete these \(remote.count) items?",
+                    ? "Permanently delete “\(remote[0].exactFileName)”?" : "Permanently delete these \(remote.count) items?",
                 detail: "Remote locations don't have a Trash. This action cannot be undone.",
                 confirmTitle: "Delete", warning: true, destructive: true)
             if confirm(q, window: window) { runRemote(.delete, remote, to: nil, window: window, done: nil) }
@@ -412,7 +412,7 @@ public final class FileOperationsController {
         if !confirmed && Settings.shared.confirmTrash {
             let q = Confirmation(
                 message: local.count == 1
-                    ? "Do you really want to move “\(local[0].lastPathComponent)” to the Trash?"
+                    ? "Do you really want to move “\(local[0].exactFileName)” to the Trash?"
                     : "Do you really want to move these \(local.count) items to the Trash?",
                 confirmTitle: "Move to Trash", suppressible: true)
             guard confirm(q, window: window, dontAskAgain: { Settings.shared.confirmTrash = false }) else { return }
@@ -424,7 +424,7 @@ public final class FileOperationsController {
     func offerDelete(_ urls: [URL], window: AnyObject?) {
         let q = Confirmation(
             message: urls.count == 1
-                ? "“\(urls[0].lastPathComponent)” can't be moved to the Trash. Do you want to delete it immediately?"
+                ? "“\(urls[0].exactFileName)” can't be moved to the Trash. Do you want to delete it immediately?"
                 : "These \(urls.count) items can't be moved to the Trash. Do you want to delete them immediately?",
             detail: "Their volume has no Trash. This action cannot be undone.",
             confirmTitle: "Delete", warning: true, destructive: true)
@@ -441,7 +441,7 @@ public final class FileOperationsController {
         if Settings.shared.confirmDelete {
             let q = Confirmation(
                 message: urls.count == 1
-                    ? "Do you really want to delete “\(urls[0].lastPathComponent)”?"
+                    ? "Do you really want to delete “\(urls[0].exactFileName)”?"
                     : "Do you really want to delete these \(urls.count) items?",
                 detail: "This action cannot be undone.",
                 confirmTitle: "Delete", warning: true, destructive: true, suppressible: true)

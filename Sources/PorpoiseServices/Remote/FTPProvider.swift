@@ -59,7 +59,7 @@ final class FTPProvider: RemoteProvider {
     /// curl URLs are relative to the login folder, so raw FTP commands must be too. Line breaks would
     /// smuggle extra commands onto the control connection, so they are refused.
     private func rel(_ u: URL) throws -> String {
-        guard !RemoteFS.hasLineBreak(u.path) else { throw RemoteError.invalidName(u.lastPathComponent) }
+        guard !RemoteFS.hasLineBreak(u.path) else { throw RemoteError.invalidName(u.exactFileName) }
         let p = String(u.path.drop(while: { $0 == "/" }))
         return p.isEmpty ? "." : p
     }
@@ -165,16 +165,16 @@ final class FTPProvider: RemoteProvider {
     }
 
     private func isDirectory(_ remote: URL) throws -> Bool {
-        try list(remote.deletingLastPathComponent()).first { $0.name == remote.lastPathComponent }?.isDirectory ?? false
+        try list(remote.deletingLastPathComponent()).first { $0.name == remote.exactFileName }?.isDirectory ?? false
     }
 
     private func exists(_ remote: URL) throws -> Bool {
-        try list(remote.deletingLastPathComponent()).contains { $0.name == remote.lastPathComponent }
+        try list(remote.deletingLastPathComponent()).contains { $0.name == remote.exactFileName }
     }
 
     func download(_ remote: URL, into localFolder: URL) throws -> URL {
-        try RemoteFS.downloadStaged(remote.lastPathComponent, into: localFolder) { staging in
-            try fetch(remote, to: staging.appendingPathComponent(remote.lastPathComponent))
+        try RemoteFS.downloadStaged(remote.exactFileName, into: localFolder) { staging in
+            try fetch(remote, to: staging.appendingPathComponent(remote.exactFileName))
         }
     }
 
@@ -199,7 +199,7 @@ final class FTPProvider: RemoteProvider {
     private func upload(_ local: URL, into remoteFolder: URL, above: inout Set<String>) throws {
         var isDir: ObjCBool = false
         FileManager.default.fileExists(atPath: local.path, isDirectory: &isDir)
-        let target = remoteFolder.appendingPathComponent(local.lastPathComponent)
+        let target = remoteFolder.appendingPathComponent(local.exactFileName)
         if isDir.boolValue {
             let real = local.resolvingSymlinksInPath().path
             guard above.insert(real).inserted else { return }
@@ -244,8 +244,8 @@ final class FTPProvider: RemoteProvider {
 
     func move(_ remote: [URL], into folder: URL) throws {
         for r in remote {
-            let target = folder.appendingPathComponent(r.lastPathComponent)
-            if try exists(target) { throw RemoteError.exists(r.lastPathComponent) }
+            let target = folder.appendingPathComponent(r.exactFileName)
+            if try exists(target) { throw RemoteError.exists(r.exactFileName) }
             try command("RNFR \(try rel(r))", "RNTO \(try rel(target))")
         }
     }
@@ -255,7 +255,7 @@ final class FTPProvider: RemoteProvider {
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
         for r in remote {
-            if try exists(folder.appendingPathComponent(r.lastPathComponent)) { throw RemoteError.exists(r.lastPathComponent) }
+            if try exists(folder.appendingPathComponent(r.exactFileName)) { throw RemoteError.exists(r.exactFileName) }
             try upload(try download(r, into: tmp), into: folder)
         }
     }

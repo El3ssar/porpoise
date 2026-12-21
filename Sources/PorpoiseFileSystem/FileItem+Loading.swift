@@ -26,7 +26,7 @@ extension FileItem {
         let keys = resourceKeySet
         // The file system's spelling (case, a volume's name for "/"), except that Foundation drops a leading U+FEFF
         // from names it reads: then the URL's own name is the real one.
-        let last = url.lastPathComponent
+        let last = url.exactFileName
         let name = last.unicodeScalars.first == "\u{FEFF}" ? last : (v.name ?? last)
         var isDir = v.isDirectory ?? false
         let isLink = v.isSymbolicLink ?? false

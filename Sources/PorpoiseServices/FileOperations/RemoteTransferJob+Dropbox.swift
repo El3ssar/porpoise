@@ -103,7 +103,7 @@ extension RemoteTransferJob {
             try control.checkpoint()
             guard let local else { return }
             if staged {
-                guard local.lastPathComponent == record.sourceSnapshot?.item.name,
+                guard local.exactFileName == record.sourceSnapshot?.item.name,
                     Self.ownsStage(local, journal: journal, operation: record.operationID)
                 else { throw CloudTransferError.sourceChanged }
             }
@@ -191,7 +191,7 @@ extension RemoteTransferJob {
                 let fingerprint = record.sourceFingerprint, lstat(source.path, &st) == 0,
                 st.st_mode & S_IFMT == S_IFDIR, st.st_ino == fingerprint.inode
             else { throw CloudTransferError.sourceChanged }
-            sourceName = source.lastPathComponent
+            sourceName = source.exactFileName
         } else {
             guard let sourceProvider, let item = record.sourceSnapshot?.item, item.isFolder,
                 item.ref.account == record.sourceAccount, try sourceProvider.transferAccount(source) == item.ref.account

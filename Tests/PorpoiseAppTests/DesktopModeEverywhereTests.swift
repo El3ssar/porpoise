@@ -120,7 +120,9 @@ import Testing
             makeWindow: { makeDesktop(location: scratch.url) })
         defer { mode.stop() }
         mode.setEnabled(true)
-        #expect(!mode.isEnabled && mode.pausedStatusItem != nil && mode.environment.conflicts == [.widgets, .stageWidgets])
+        #expect(!mode.isEnabled && mode.pausedStatusItem != nil)
+        // The rejected activation must have restored Finder before reporting conflicts.
+        #expect(mode.environment.conflicts == [.finderItems, .finderStageItems, .widgets, .stageWidgets])
         #expect(system.untouched)
     }
 

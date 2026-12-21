@@ -95,12 +95,12 @@ public final class BoxProvider: CloudFileProvider, @unchecked Sendable {
         let parent = try folderID(remoteFolder)
         let context = transferContext()
         if (try? local.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let created = try CloudAwait.run { try await self.client.createFolder(name: local.lastPathComponent, parentID: parent) }
+            let created = try CloudAwait.run { try await self.client.createFolder(name: local.exactFileName, parentID: parent) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: item(created).url)
             }
         } else {
-            _ = try CloudAwait.run { try await self.client.upload(local, to: parent, named: local.lastPathComponent, context: context) }
+            _ = try CloudAwait.run { try await self.client.upload(local, to: parent, named: local.exactFileName, context: context) }
         }
     }
     public func delete(_ remote: [URL]) throws {

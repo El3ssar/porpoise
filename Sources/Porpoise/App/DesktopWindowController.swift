@@ -128,12 +128,15 @@ import PorpoiseServices
         let guardProcess = DesktopSettingsGuard.Monitor.live()
         let stream = FolderWatcher.Startup.watching([preferencesDirectory], matching: DesktopEnvironment.isPreferenceChange)
         let live = system.preferences === DesktopPreferences.system
+        // A sandboxed preference store may opt into the same file-event path.
+        // Live settings always require both the watcher and the guard process.
+        let watchFiles = live || observesSystemChanges
         recovery = DesktopRecoveryController(
             preferences: system.preferences, store: .live(system.store), owner: getpid(),
             startGuard: { id, lost in !live || guardProcess.start(id, lost: lost) },
             stopGuard: { guardProcess.stop() },
             startWatch: { [weak self] changed, lost in
-                !live
+                !watchFiles
                     || stream.start(
                         {
                             changed()
@@ -141,7 +144,7 @@ import PorpoiseServices
                         }, lost)
             },
             stopWatch: { stream.stop() },
-            watchHealthy: { !live || stream.healthy },
+            watchHealthy: { !watchFiles || stream.healthy },
             guardHealthy: { !live || guardProcess.healthy },
             setActive: { [weak self] active in
                 guard let self else { return }

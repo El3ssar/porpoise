@@ -111,7 +111,7 @@ public struct ReviewedTrash {
     }
 
     private static func changed(_ url: URL) -> FileOperationError {
-        .failed("“\(url.lastPathComponent)” changed or could not be verified. Review the selection again.")
+        .failed("“\(url.exactFileName)” changed or could not be verified. Review the selection again.")
     }
 
     public let urls: [URL]
@@ -216,7 +216,7 @@ public struct ReviewedTrash {
                 try item.check()
                 try token.check()
                 guard let target = try move(url) else {
-                    throw FileOperationError.failed("Trash did not return a location for “\(url.lastPathComponent)”.")
+                    throw FileOperationError.failed("Trash did not return a location for “\(url.exactFileName)”.")
                 }
                 index += 1
                 return target
@@ -225,7 +225,7 @@ public struct ReviewedTrash {
                 if FileErrorKind.classify(error) == .permission {
                     throw FileOperationError.failed("Access was denied. Review the selected items again before moving them to Trash.")
                 }
-                throw FileOperationError.failed("Trash stopped at “\(url.lastPathComponent)”. \(error.localizedDescription)")
+                throw FileOperationError.failed("Trash stopped at “\(url.exactFileName)”. \(error.localizedDescription)")
             }
         }
     }

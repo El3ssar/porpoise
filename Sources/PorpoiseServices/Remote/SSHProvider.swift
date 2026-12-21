@@ -267,7 +267,7 @@ final class SSHProvider: RemoteProvider {
     }
 
     func download(_ remote: URL, into localFolder: URL) throws -> URL {
-        let name = remote.lastPathComponent
+        let name = remote.exactFileName
         return try RemoteFS.downloadStaged(name, into: localFolder) { staging in
             // tar keeps folders, permissions and times; streamed through the shared connection.
             let tmp = (isolation?.controlDir ?? FileManager.default.temporaryDirectory).appendingPathComponent("dl-\(UUID().uuidString).tar")
@@ -297,29 +297,29 @@ final class SSHProvider: RemoteProvider {
             "/usr/bin/tar",
             [
                 "--no-mac-metadata", "-cf", tmp.path, "-C", local.deletingLastPathComponent().path,
-                "./" + local.lastPathComponent,
+                "./" + local.exactFileName,
             ], env: ["COPYFILE_DISABLE": "1"])
         if c.status != 0 { throw RemoteError.failed(c.err) }
         let r = try run("cd \(shellPath(remoteFolder)) && tar -xf -", stdinFile: tmp)
-        try check(r, fallback: "Could not upload “\(local.lastPathComponent)”.")
+        try check(r, fallback: "Could not upload “\(local.exactFileName)”.")
     }
 
     func createFolder(_ remote: URL) throws {
-        try RemoteFS.checkName(remote.lastPathComponent)
+        try RemoteFS.checkName(remote.exactFileName)
         let result = try run("mkdir -p -- \(shellPath(remote.deletingLastPathComponent())) && mkdir -- \(shellPath(remote))", idempotent: false)
-        try check(result, fallback: "Could not create “\(remote.lastPathComponent)”; its name may already be in use.")
+        try check(result, fallback: "Could not create “\(remote.exactFileName)”; its name may already be in use.")
     }
 
     func createFile(_ remote: URL, contents: Data) throws {
-        try RemoteFS.checkName(remote.lastPathComponent)
+        try RemoteFS.checkName(remote.exactFileName)
         let target = shellPath(remote)
         // POSIX noclobber opens the leaf exclusively, including when another writer wins after the preflight.
         // Never retry a possibly committed creation after a lost connection.
         let result = try run(
             "if [ -e \(target) ] || [ -L \(target) ]; then exit \(Self.existsStatus); fi; set -C; cat > \(target)",
             stdin: contents, idempotent: false)
-        if result.status == Self.existsStatus { throw RemoteError.exists(remote.lastPathComponent) }
-        try check(result, fallback: "Could not create “\(remote.lastPathComponent)” without replacing an existing item.")
+        if result.status == Self.existsStatus { throw RemoteError.exists(remote.exactFileName) }
+        try check(result, fallback: "Could not create “\(remote.exactFileName)” without replacing an existing item.")
     }
 
     func delete(_ remote: [URL]) throws {
@@ -336,29 +336,29 @@ final class SSHProvider: RemoteProvider {
         let src = shellPath(remote), dst = shellPath(remote.deletingLastPathComponent().appendingPathComponent(newName))
         let r = try run("if [ -e \(dst) ] || [ -L \(dst) ]; then exit \(Self.existsStatus); fi; mv -- \(src) \(dst)", idempotent: false)
         if r.status == Self.existsStatus { throw RemoteError.exists(newName) }
-        try check(r, fallback: "Could not rename “\(remote.lastPathComponent)”.")
+        try check(r, fallback: "Could not rename “\(remote.exactFileName)”.")
     }
 
     /// The trailing "/" makes mv/cp fail instead of renaming when the destination folder is missing.
     func move(_ remote: [URL], into folder: URL) throws {
         for source in remote {
-            let target = shellPath(folder.appendingPathComponent(source.lastPathComponent))
+            let target = shellPath(folder.appendingPathComponent(source.exactFileName))
             let result = try run(
                 "if [ -e \(target) ] || [ -L \(target) ]; then exit \(Self.existsStatus); fi; mv -- \(shellPath(source)) \(shellPath(folder))/",
                 idempotent: false)
-            if result.status == Self.existsStatus { throw RemoteError.exists(source.lastPathComponent) }
-            try check(result, fallback: "Could not move “\(source.lastPathComponent)”.")
+            if result.status == Self.existsStatus { throw RemoteError.exists(source.exactFileName) }
+            try check(result, fallback: "Could not move “\(source.exactFileName)”.")
         }
     }
 
     func copy(_ remote: [URL], into folder: URL) throws {
         for source in remote {
-            let target = shellPath(folder.appendingPathComponent(source.lastPathComponent))
+            let target = shellPath(folder.appendingPathComponent(source.exactFileName))
             let result = try run(
                 "if [ -e \(target) ] || [ -L \(target) ]; then exit \(Self.existsStatus); fi; cp -R -p -n -- \(shellPath(source)) \(shellPath(folder))/",
                 idempotent: false)
-            if result.status == Self.existsStatus { throw RemoteError.exists(source.lastPathComponent) }
-            try check(result, fallback: "Could not copy “\(source.lastPathComponent)”.")
+            if result.status == Self.existsStatus { throw RemoteError.exists(source.exactFileName) }
+            try check(result, fallback: "Could not copy “\(source.exactFileName)”.")
         }
     }
 }

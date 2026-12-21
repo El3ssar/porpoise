@@ -118,7 +118,7 @@ public final class TrashService: @unchecked Sendable {
         let fm = FileManager.default
         let holding = staged.deletingLastPathComponent().appendingPathComponent(".porpoise-replaced-" + UUID().uuidString)
         try fm.createDirectory(at: holding, withIntermediateDirectories: false)
-        let named = holding.appendingPathComponent(original.lastPathComponent)
+        let named = holding.appendingPathComponent(original.exactFileName)
         do { try fm.moveItem(at: staged, to: named) } catch { _ = rmdir(holding.path); throw error }
         var trashed: URL?
         do { trashed = try moveToTrash(named) } catch {

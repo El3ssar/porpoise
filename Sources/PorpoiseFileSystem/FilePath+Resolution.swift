@@ -35,7 +35,7 @@ extension FilePath {
         if input == "/" { return "/" }
         let path = input.hasSuffix("/") ? String(input.dropLast()) : input
         let parent = resolveParent((path as NSString).deletingLastPathComponent)
-        return (parent == "/" ? "" : parent) + "/" + (path as NSString).lastPathComponent
+        return (parent == "/" ? "" : parent) + "/" + FilePath.leaf(path)
     }
 
     /// Resolve only when the entire path exists.
@@ -55,7 +55,7 @@ extension FilePath {
                 }
             }
             if path == "/" || path.isEmpty { return expanded }
-            suffix.append((path as NSString).lastPathComponent)
+            suffix.append(FilePath.leaf(path))
             path = (path as NSString).deletingLastPathComponent
         }
     }

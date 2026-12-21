@@ -191,7 +191,7 @@ import Testing
         open.performClick(nil)
         #expect(settingsOpened == 1 && creations == 0)
         snapshot = .ready
-        let check = try #require(views(form.view).compactMap { $0 as? NSButton }.first { $0.title == "Check Again" })
+        let check = try #require(views(form.view).compactMap { $0 as? NSButton }.first { $0.title == "Enable Again" })
         check.performClick(nil)
         #expect(mode.isEnabled && creations == 1 && mode.pausedStatusItem == nil && mode.statusLine.0 == true)
         #expect(mode.windowController?.desktopWindows.count == 1)
@@ -256,25 +256,28 @@ import Testing
         let scratch = try Scratch()
         let preferences = try scratch.folder("Preferences")
         try FileManager.default.createDirectory(at: preferences.appendingPathComponent("ByHost"), withIntermediateDirectories: true)
-        var snapshot = DesktopEnvironment.ready, reads = 0
+        var values: [String: [String: Any]] = [:], reads = 0
+        let store = DesktopPreferences(
+            read: { values[$0]?[$1] }, write: { values[$0, default: [:]][$1] = $2 })
         let mode = DesktopModeController(
             environment: {
-                reads += 1; return snapshot
-            }, observesSystemChanges: true, preferencesDirectory: preferences,
+                reads += 1; return DesktopEnvironment.inspect(store)
+            }, systemSettings: { DesktopSystemSettings(preferences: store, store: Settings.store) },
+            observesSystemChanges: true, preferencesDirectory: preferences,
             makeWindow: {
                 makeDesktop(location: scratch.url)
             })
         mode.start(); mode.setEnabled(true)
         defer { mode.stop() }
         #expect(mode.isEnabled)
-        snapshot = DesktopEnvironment(conflicts: [.finderItems])
+        values["com.apple.WindowManager"]?["StandardHideWidgets"] = false
         let changed = preferences.appendingPathComponent("com.apple.WindowManager.plist")
         try Data("test preference event".utf8).write(to: changed, options: .atomic)
         #expect(await eventually(5) { !mode.isEnabled && mode.pausedStatusItem != nil })
         #expect(Settings.shared.desktopModeEnabled)
         mode.stop()
         let stoppedReads = reads
-        snapshot = .ready
+        values["com.apple.WindowManager"]?["StandardHideWidgets"] = true
         try Data("another test preference event".utf8).write(to: changed, options: .atomic)
         mode.checkEnvironment()
         #expect(!mode.isEnabled && reads == stoppedReads)

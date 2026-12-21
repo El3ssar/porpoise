@@ -51,7 +51,7 @@ public final class S3Provider: RemoteProvider, @unchecked Sendable {
         }
     }
     public func download(_ remote: URL, into localFolder: URL) throws -> URL {
-        let location = try resolved(location(remote)), name = try RemoteFS.localName(remote.lastPathComponent)
+        let location = try resolved(location(remote)), name = try RemoteFS.localName(remote.exactFileName)
         return try RemoteFS.downloadStaged(name, into: localFolder) { staging in
             let destination = staging.appendingPathComponent(name)
             if location.key.hasSuffix("/") {
@@ -77,8 +77,8 @@ public final class S3Provider: RemoteProvider, @unchecked Sendable {
         try upload(local, folder: location(remoteFolder), ancestors: [])
     }
     private func upload(_ local: URL, folder: S3Location, ancestors: Set<String>) throws {
-        try RemoteFS.checkName(local.lastPathComponent)
-        let key = folder.prefix + local.lastPathComponent
+        try RemoteFS.checkName(local.exactFileName)
+        let key = folder.prefix + local.exactFileName
         let values = try local.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         if values.isDirectory == true {
             let real = local.resolvingSymlinksInPath().path
@@ -103,13 +103,13 @@ public final class S3Provider: RemoteProvider, @unchecked Sendable {
     public func createFolder(_ remote: URL) throws { try makeFolder(remote) }
 
     public func createFile(_ remote: URL, contents: Data) throws {
-        try RemoteFS.checkName(remote.lastPathComponent)
+        try RemoteFS.checkName(remote.exactFileName)
         let location = try location(remote)
         guard !location.key.isEmpty, !location.key.hasSuffix("/") else { throw S3Error.invalidLocation }
         try CloudAwait.run {
             guard try await !self.client.exists(location.key + "/"),
                 try await self.client.list(prefix: location.key + "/").isEmpty
-            else { throw RemoteError.exists(remote.lastPathComponent) }
+            else { throw RemoteError.exists(remote.exactFileName) }
             _ = try await self.client.send(
                 "PUT", key: location.key, headers: ["If-None-Match": "*"], body: contents, idempotent: false)
         }
@@ -120,7 +120,7 @@ public final class S3Provider: RemoteProvider, @unchecked Sendable {
         guard !location.key.isEmpty else { throw S3Error.invalidLocation }
         try CloudAwait.run {
             guard try await !self.client.exists(location.prefix), try await !self.client.exists(String(location.prefix.dropLast())) else {
-                throw RemoteError.exists(remote.lastPathComponent)
+                throw RemoteError.exists(remote.exactFileName)
             }
             _ = try await self.client.send("PUT", key: location.prefix, headers: ["If-None-Match": "*"], body: Data())
         }
@@ -163,7 +163,7 @@ public final class S3Provider: RemoteProvider, @unchecked Sendable {
         let target = try location(folder)
         for url in remote {
             let source = try resolved(location(url))
-            try relocate(source, to: target.prefix + url.lastPathComponent + (source.key.hasSuffix("/") ? "/" : ""), move: move)
+            try relocate(source, to: target.prefix + url.exactFileName + (source.key.hasSuffix("/") ? "/" : ""), move: move)
         }
     }
     private func relocate(_ source: S3Location, to target: String, move: Bool) throws {

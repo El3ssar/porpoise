@@ -34,7 +34,7 @@ final class AdministratorTransferBatch: @unchecked Sendable {
     }
 
     static func occupied(_ target: URL) -> String {
-        "“\(target.lastPathComponent)” already exists; the existing item was left unchanged. Choose another name."
+        "“\(target.exactFileName)” already exists; the existing item was left unchanged. Choose another name."
     }
 
     private static func absent(_ url: URL) throws -> Bool {

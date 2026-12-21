@@ -15,7 +15,7 @@ public enum DirectoryLister {
         items.reserveCapacity(entries.count)
         for entry in entries {
             if cancelled() { throw CancellationError() }
-            let name = entry.lastPathComponent
+            let name = entry.exactFileName
             guard let values = try? entry.resourceValues(forKeys: FileItem.resourceKeySet), let isDirectory = values.isDirectory,
                 values.isSymbolicLink == false
             else {

@@ -42,6 +42,16 @@ import Testing
         #expect(items[1].size == 2048 && items[1].modificationDate != nil)
     }
 
+    @Test func transferChecksTheExactDestinationName() throws {
+        try adb.reply("__PORPOISE_EXISTS__")
+        let source = url("/sdcard/%EF%BB%BFbom")
+        #expect(throws: RemoteError.self) { try provider.move([source], into: url("/sdcard/out")) }
+        let script = try #require(shellScripts.first)
+        #expect(script.contains("-e '/sdcard/out/\u{FEFF}bom'"))
+        #expect(script.contains("-L '/sdcard/out/\u{FEFF}bom'"))
+        #expect(!script.contains("'/sdcard/out/bom'"))
+    }
+
     @Test func pathsAreQuotedForTheDeviceShell() throws {
         try adb.reply("")
         _ = try provider.list(url("/sdcard/it's%20$(reboot)"))

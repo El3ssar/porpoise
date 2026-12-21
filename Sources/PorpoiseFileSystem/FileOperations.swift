@@ -187,7 +187,7 @@ public final class FileJob: @unchecked Sendable {
         self.destinationFolder = destinationFolder
         progress = JobProgress(
             kind: kind, totalBytes: 0, doneBytes: 0, totalItems: sources.count, doneItems: 0,
-            currentName: sources.first?.lastPathComponent ?? "", destination: destinationFolder)
+            currentName: sources.first?.exactFileName ?? "", destination: destinationFolder)
     }
 
     /// Runs synchronously. Returns the undo record (nil if nothing happened).
@@ -201,7 +201,7 @@ public final class FileJob: @unchecked Sendable {
         if kind == .copy || kind == .move {
             for (index, source) in sources.enumerated() {
                 do {
-                    let target = destinationFolder?.appendingPathComponent(source.lastPathComponent)
+                    let target = destinationFolder?.appendingPathComponent(source.exactFileName)
                     if kind == .move, shareCheck == nil, control.policy.exclusions.isEmpty, let target, !Self.itemExists(at: target),
                         (transferPlan.isEmpty ? Self.sameVolume(source, target.deletingLastPathComponent()) : !transferPlan[index].crossVolume)
                     {
@@ -236,7 +236,7 @@ public final class FileJob: @unchecked Sendable {
         publish(force: true)
         for (index, src) in sources.enumerated() {
             if (try? checkpoint()) == nil { break }
-            progress.currentName = src.lastPathComponent
+            progress.currentName = src.exactFileName
             currentIndex = index
             moveRecordStart = moved.count
             let filesBefore = progress.doneFiles
@@ -297,7 +297,7 @@ public final class FileJob: @unchecked Sendable {
             // The destination is where the items go, so it is resolved fully: dropping a folder onto a symlink to
             // itself must count as "into itself" (a copy would otherwise recurse until the disk is full).
             if kind != .link && FilePath(entry: src).contains(FilePath(canonical: dest)) {
-                throw FileOperationError.intoItself(src.lastPathComponent)
+                throw FileOperationError.intoItself(src.exactFileName)
             }
             if let r = try transfer(src, into: dest) {
                 results.append(r)
@@ -354,8 +354,8 @@ public final class FileJob: @unchecked Sendable {
                 pendingIncoming?.emitted = true
                 onIncoming(
                     FileItem(
-                        url: incoming.target, name: incoming.target.lastPathComponent, isDirectory: item.isDirectory,
-                        isSymlink: item.isSymlink, isHidden: incoming.target.lastPathComponent.hasPrefix("."),
+                        url: incoming.target, name: incoming.target.exactFileName, isDirectory: item.isDirectory,
+                        isSymlink: item.isSymlink, isHidden: incoming.target.exactFileName.hasPrefix("."),
                         isPackage: item.isPackage, isApplication: item.isApplication, size: size(of: incoming.source),
                         modificationDate: item.modificationDate, contentType: item.contentType), incoming.base)
             }
@@ -424,11 +424,11 @@ public final class FileJob: @unchecked Sendable {
             return target
         }
         // Moving an item to the folder it is already in: nothing to do, but it is still the result.
-        if kind == .move && FilePath.sameItem(folder.appendingPathComponent(src.lastPathComponent), src) {
+        if kind == .move && FilePath.sameItem(folder.appendingPathComponent(src.exactFileName), src) {
             return src
         }
         if renameOnly.remove(src) != nil,
-            Self.itemExists(at: folder.appendingPathComponent(src.lastPathComponent))
+            Self.itemExists(at: folder.appendingPathComponent(src.exactFileName))
                 || (transferPlan.isEmpty ? !Self.sameVolume(src, folder) : transferPlan[currentIndex].crossVolume)
         {
             // A target or mount may have changed since preparation; recover the full conflict/copy inventory.
@@ -436,11 +436,11 @@ public final class FileJob: @unchecked Sendable {
             progress.totalFiles -= fileCounts[src] ?? 0
             progress.totalFolders -= folderCounts[src] ?? 0
             fileCounts[src] = nil; folderCounts[src] = nil
-            _ = try inventory(src, target: folder.appendingPathComponent(src.lastPathComponent))
+            _ = try inventory(src, target: folder.appendingPathComponent(src.exactFileName))
         }
         // Avoid offering overwrite or merge when even a fresh destination would be denied.
         if validateTransfer != nil {
-            _ = try checkTransfer(src, folder.appendingPathComponent(src.lastPathComponent), replacing: false)
+            _ = try checkTransfer(src, folder.appendingPathComponent(src.exactFileName), replacing: false)
         }
         var reviewed: [EntryStamp] = []
         guard let (target, placement) = try resolveTarget(for: src, in: folder, reviewed: &reviewed) else { return nil }
@@ -492,7 +492,7 @@ public final class FileJob: @unchecked Sendable {
             }
             let result = try place(src, at: target, replacing: placement == .replace, crossing: crossing, reviewed: reviewed)
             completedTransfers[src] = result
-            folderNames[folder]?.insert(result.lastPathComponent)
+            folderNames[folder]?.insert(result.exactFileName)
             return result
         } catch FileOperationError.cancelled {
             throw FileOperationError.cancelled
@@ -519,14 +519,14 @@ public final class FileJob: @unchecked Sendable {
 
     /// Picks the target URL, asking the user while it exists. nil = skip.
     private func resolveTarget(for src: URL, in folder: URL, reviewed: inout [EntryStamp]) throws -> (URL, Placement)? {
-        var target = folder.appendingPathComponent(src.lastPathComponent)
+        var target = folder.appendingPathComponent(src.exactFileName)
         // Copying onto itself (paste in the same folder) → automatic "copy" name, like Dolphin's Duplicate.
         if FilePath.sameItem(target, src) {
-            target = folder.appendingPathComponent(FileFormat.duplicateName(for: src.lastPathComponent, existing: names(in: folder)))
+            target = folder.appendingPathComponent(FileFormat.duplicateName(for: src.exactFileName, existing: names(in: folder)))
         }
         var originalSource: EntryStamp?
         while Self.itemExists(at: target) {
-            folderNames[folder]?.insert(target.lastPathComponent)
+            folderNames[folder]?.insert(target.exactFileName)
             if isCancelled { throw FileOperationError.cancelled }
             let sourceStamp: EntryStamp
             if let originalSource {
@@ -542,7 +542,7 @@ public final class FileJob: @unchecked Sendable {
             guard let source = srcItem, let destination = dstItem else { return skipped(src) }
             let policy = ConflictPolicy(source: source, destination: destination, mergePackages: false)
             // Only worked out when needed: listing the folder for every conflict of a big merge is quadratic.
-            let suggestion = { FileFormat.suggestedName(for: src.lastPathComponent, existing: self.names(in: folder)) }
+            let suggestion = { FileFormat.suggestedName(for: src.exactFileName, existing: self.names(in: folder)) }
             let answer = conflictAnswer(source, destination, policy: policy, suggestion: suggestion)
             if answer != .cancel {
                 try validateTransferParents()
@@ -601,7 +601,7 @@ public final class FileJob: @unchecked Sendable {
     /// Overwriting a folder with something inside it would delete the source too.
     private func replaceable(_ target: URL, by src: URL) throws -> (URL, Placement) {
         if FilePath(entry: target).contains(FilePath(entry: src)) {
-            throw FileOperationError.failed("“\(target.lastPathComponent)” cannot be overwritten by an item inside it.")
+            throw FileOperationError.failed("“\(target.exactFileName)” cannot be overwritten by an item inside it.")
         }
         return (target, .replace)
     }
@@ -613,7 +613,7 @@ public final class FileJob: @unchecked Sendable {
             !Self.itemExists(at: target)
         else { throw CocoaError(.fileWriteFileExists) }
         guard !FilePath(entry: source).contains(FilePath(canonical: target.deletingLastPathComponent())) else {
-            throw FileOperationError.intoItself(source.lastPathComponent)
+            throw FileOperationError.intoItself(source.exactFileName)
         }
         let crossing = try checkTransfer(source, target, replacing: false)
         if crossing {
@@ -749,7 +749,7 @@ public final class FileJob: @unchecked Sendable {
                 discardStaging()
                 throw NSError(
                     domain: NSPOSIXErrorDomain, code: Int(code),
-                    userInfo: [NSLocalizedDescriptionKey: "Could not copy “\(src.lastPathComponent)”: \(String(cString: strerror(code)))"])
+                    userInfo: [NSLocalizedDescriptionKey: "Could not copy “\(src.exactFileName)”: \(String(cString: strerror(code)))"])
             }
         }
         progress.copiedItems += max(1, fileCounts[src] ?? 1)
@@ -811,7 +811,7 @@ public final class FileJob: @unchecked Sendable {
             let code = errno
             return NSError(
                 domain: NSPOSIXErrorDomain, code: Int(code),
-                userInfo: [NSLocalizedDescriptionKey: "Could not copy “\(src.lastPathComponent)”: \(String(cString: strerror(code)))"])
+                userInfo: [NSLocalizedDescriptionKey: "Could not copy “\(src.exactFileName)”: \(String(cString: strerror(code)))"])
         }
         let input = open(src.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard input >= 0 else { throw posix("open") }
@@ -883,7 +883,7 @@ public final class FileJob: @unchecked Sendable {
         // Permissions, dates, extended attributes and ACLs, as copyfile() would have copied them.
         try checkOutput(dest)
         if !copyMetadata(src, dest), validateTransfer != nil, !allowMetadataFailure() {
-            throw FileOperationError.failed("Could not preserve metadata for “\(src.lastPathComponent)”. The original was kept.")
+            throw FileOperationError.failed("Could not preserve metadata for “\(src.exactFileName)”. The original was kept.")
         }
     }
 
@@ -905,7 +905,7 @@ public final class FileJob: @unchecked Sendable {
         mergeParents.append((target, destination))
         depth += 1
         defer { depth -= 1; mergeParents.removeLast(2) }
-        let children = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let children = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil).sorted { $0.exactFileName < $1.exactFileName }
         var transferred: Set<URL> = []
         for child in children {
             try checkpoint()
@@ -991,7 +991,7 @@ public final class FileJob: @unchecked Sendable {
                 job.progress.doneFolders += 1
             } else if what == COPYFILE_RECURSE_FILE && stage == COPYFILE_START, let s = src {
                 let path = String(cString: s), url = URL(fileURLWithPath: path)
-                let name = url.lastPathComponent
+                let name = url.exactFileName
                 // copyfile reads packed attributes through the counterpart. Do not also publish its
                 // generated sidecar as ordinary data during folder recursion (including onto APFS).
                 if path != job.copyRootPath, name.hasPrefix("._"),
@@ -1016,7 +1016,7 @@ public final class FileJob: @unchecked Sendable {
         defer { copyingTo = nil }
         if copyfile(src.path, dst.path, state, flags) != 0 || copyFailure != nil {
             let code = copyFailure?.code ?? errno
-            let failed = copyFailure?.path.map { ($0 as NSString).lastPathComponent } ?? src.lastPathComponent
+            let failed = copyFailure?.path.map { ($0 as NSString).lastPathComponent } ?? src.exactFileName
             // Only the owner of a verified partial output may clean it up.
             if isInterrupted, (try? checkOutput(dst)) != nil { try? fm.removeItem(at: dst) }
             if isInterrupted { throw FileOperationError.interrupted }
@@ -1063,7 +1063,7 @@ public final class FileJob: @unchecked Sendable {
     /// Hidden sibling a new copy is written to, within the limits on names and paths (nil when the folder's path
     /// leaves no room).
     static func copyStagingURL(for target: URL, of src: URL, insideLength: Int? = nil) -> URL? {
-        var name = Substring(target.lastPathComponent)
+        var name = Substring(target.exactFileName)
         while name.utf8.count > 200 { name = name.dropLast() }
         let url = target.deletingLastPathComponent().appendingPathComponent(".\(name).porpoise-\(UUID().uuidString.prefix(8))")
         // A folder's insides get longer paths under the hidden name: its deepest one must still fit.
@@ -1080,7 +1080,7 @@ public final class FileJob: @unchecked Sendable {
 
     /// Hidden sibling used while an overwrite is in progress.
     static func stagingURL(for target: URL) -> URL {
-        target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).porpoise-\(UUID().uuidString.prefix(8))")
+        target.deletingLastPathComponent().appendingPathComponent(".\(target.exactFileName).porpoise-\(UUID().uuidString.prefix(8))")
     }
 
     static func sameVolume(_ a: URL, _ b: URL) -> Bool {
@@ -1104,7 +1104,7 @@ public final class FileJob: @unchecked Sendable {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         var before = stat(), after = stat()
-        guard fstat(file.fileDescriptor, &before) == 0 else { throw FileOperationError.failed("Could not read “\(url.lastPathComponent)”.") }
+        guard fstat(file.fileDescriptor, &before) == 0 else { throw FileOperationError.failed("Could not read “\(url.exactFileName)”.") }
         var hasher = ChecksumHasher(.sha256)
         while true {
             try checkpoint()
@@ -1117,7 +1117,7 @@ public final class FileJob: @unchecked Sendable {
         }
         guard fstat(file.fileDescriptor, &after) == 0, before.st_ino == after.st_ino, before.st_size == after.st_size,
             before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec, before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
-        else { throw FileOperationError.failed("“\(url.lastPathComponent)” changed while comparing; try again.") }
+        else { throw FileOperationError.failed("“\(url.exactFileName)” changed while comparing; try again.") }
         return hasher.finalize()
     }
 
@@ -1155,17 +1155,17 @@ public final class FileJob: @unchecked Sendable {
             var longest = 0
             for child in children {
                 // A job is one long work item: what Foundation autoreleases per file goes after each.
-                bytes += try autoreleasepool { try inventory(child, target: target?.appendingPathComponent(child.lastPathComponent)) }
+                bytes += try autoreleasepool { try inventory(child, target: target?.appendingPathComponent(child.exactFileName)) }
                 files += fileCounts[child] ?? 0
                 folders += folderCounts[child] ?? 0
-                longest = max(longest, child.lastPathComponent.utf8.count + 1 + (longestInsidePaths[child] ?? 0))
+                longest = max(longest, child.exactFileName.utf8.count + 1 + (longestInsidePaths[child] ?? 0))
             }
             longestInsidePaths[url] = longest
         } else {
             progress.totalFiles += 1
             progress.totalBytes += bytes
         }
-        progress.currentName = url.lastPathComponent
+        progress.currentName = url.exactFileName
         sizes[url] = bytes
         fileCounts[url] = files
         folderCounts[url] = folders
@@ -1201,7 +1201,7 @@ private final class ShareStaging {
     private var pinned = stat()
 
     init?(_ file: URL) {
-        name = file.lastPathComponent
+        name = file.exactFileName
         folder = open(file.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard folder >= 0 else { return nil }
     }

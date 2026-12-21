@@ -8,7 +8,7 @@ extension DriveClient {
         replacingID: String? = nil, expectedVersion: String? = nil
     ) async throws -> DriveFile {
         if isOffline { throw DriveError.offline }
-        let name = name ?? local.lastPathComponent
+        let name = name ?? local.exactFileName
         try RemoteFS.checkName(name)
         if replacingID == nil { _ = try await writableParent(parentID) } else { try await tokens.requireWriteScope() }
         guard let fingerprint = JobJournal.Fingerprint(local),

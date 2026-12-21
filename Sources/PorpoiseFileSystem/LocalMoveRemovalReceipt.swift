@@ -90,7 +90,7 @@ public struct LocalMoveRemovalReceipt {
         let holding = source.deletingLastPathComponent().appendingPathComponent(".porpoise-removal-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: holding, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { _ = rmdir(holding.path) }
-        let claimed = holding.appendingPathComponent(source.lastPathComponent)
+        let claimed = holding.appendingPathComponent(source.exactFileName)
         try onCheckpoint(.claimed(holding: holding, source: source, target: target, verified: false))
         do {
             try cancellation.check()
@@ -250,7 +250,7 @@ public struct LocalMoveRemovalReceipt {
         let holding = source.deletingLastPathComponent().appendingPathComponent(".porpoise-removal-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: holding, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { _ = rmdir(holding.path) }
-        let claimed = holding.appendingPathComponent(source.lastPathComponent)
+        let claimed = holding.appendingPathComponent(source.exactFileName)
         try onCheckpoint(.claimed(holding: holding, source: source, target: nil, verified: false))
         try FilePublication.renameExclusively(source, to: claimed)
         let actual = try? Self.entry(at: claimed)
@@ -310,7 +310,7 @@ public struct LocalMoveRemovalReceipt {
                 contents = "link:" + (try FileManager.default.destinationOfSymbolicLink(atPath: url.path))
             default:
                 throw FileOperationError.failed(
-                    "Cannot move “\(url.lastPathComponent)”: sockets, FIFOs and device files are not supported across volumes.")
+                    "Cannot move “\(url.exactFileName)”: sockets, FIFOs and device files are not supported across volumes.")
             }
             let after = try entry(at: url)
             guard before.sameGeneration(as: after) else {

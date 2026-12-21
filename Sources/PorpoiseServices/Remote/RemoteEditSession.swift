@@ -36,13 +36,13 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
     func open(provider: RemoteProvider, context: CloudTransferContext = .init()) async throws -> URL {
         try await prepare(context: context) { incoming in
             guard !self.remote.isFileURL else { throw CloudContentError.unsupported }
-            try RemoteFS.checkName(self.remote.lastPathComponent)
+            try RemoteFS.checkName(self.remote.exactFileName)
             return try provider.download(self.remote, into: incoming)
         }
     }
     func copy(_ source: URL, context: CloudTransferContext = .init()) async throws -> URL {
         try await prepare(context: context) { incoming in
-            let target = incoming.appendingPathComponent(try RemoteFS.localName(source.lastPathComponent))
+            let target = incoming.appendingPathComponent(try RemoteFS.localName(source.exactFileName))
             try cloudClone(source, to: target); return target
         }
     }
@@ -59,7 +59,7 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
             try control.checkpoint()
             // Never chmod another file through an alias supplied by a download.
             guard local.isFileURL, local.deletingLastPathComponent().standardizedFileURL == content.standardizedFileURL,
-                RemoteParsing.isSafeName(local.lastPathComponent),
+                RemoteParsing.isSafeName(local.exactFileName),
                 local.resolvingSymlinksInPath().deletingLastPathComponent().path == content.resolvingSymlinksInPath().path
             else { throw CloudContentError.changed }
             let fd = Darwin.open(local.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
@@ -69,7 +69,7 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
             guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_nlink == 1
             else { throw CloudContentError.changed }
             let hash = try FileChecksums.digest(local, cancellation: control.asDiskCancellation())
-            if let previous = self.previous, previous.lastPathComponent == local.lastPathComponent, Self.isReadOnly(previous),
+            if let previous = self.previous, previous.exactFileName == local.exactFileName, Self.isReadOnly(previous),
                 (try? FileChecksums.digest(previous, cancellation: control.asDiskCancellation())) == hash
             {
                 return previous
@@ -81,7 +81,7 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
                 after.st_dev == before.st_dev, after.st_ino == before.st_ino, after.st_nlink == 1,
                 after.st_mode & 0o7777 == 0o444, let fingerprint = JobJournal.Fingerprint(local)
             else { throw CloudContentError.changed }
-            let record = Record(name: local.lastPathComponent, fingerprint: fingerprint, hash: hash, created: Date())
+            let record = Record(name: local.exactFileName, fingerprint: fingerprint, hash: hash, created: Date())
             let metadata = incoming.appendingPathComponent(".porpoise-copy.json")
             try JSONEncoder().encode(record).write(to: metadata, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: metadata.path)

@@ -14,7 +14,7 @@ extension FileActions {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard mkdir(url.path, 0o777) == 0 else {
             let code = errno
-            if code == EEXIST { throw FileOperationError.failed("A file or folder named “\(url.lastPathComponent)” already exists.") }
+            if code == EEXIST { throw FileOperationError.failed("A file or folder named “\(url.exactFileName)” already exists.") }
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
         return url

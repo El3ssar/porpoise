@@ -143,7 +143,7 @@ public enum PhysicalTreeScanner {
         var deliveredNames = Set<String>()
         func fallback() throws {
             try visitPOSIXChildren(folder, cancellation: cancellation, strict: strict) { entry in
-                if !deliveredNames.contains(entry.url.lastPathComponent) { visit(entry) }
+                if !deliveredNames.contains(entry.url.exactFileName) { visit(entry) }
             }
         }
         while true {

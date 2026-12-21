@@ -131,6 +131,20 @@ extension NameIndex {
             let chunks = max(1, min(remaining / 8192, ProcessInfo.processInfo.activeProcessorCount * 4))
             var parts = [[Int]](repeating: [], count: chunks)
             let checksCopy = checks, matches = sharedHits, driver = needle, single = soleHit
+            // Shared names still have per-entry metadata. Pull the common
+            // size and file predicates out of the per-hit enum loop.
+            let filesOnly = !query.extensions.isEmpty
+            let minimum = query.minimumSize ?? .min, maximum = query.maximumSize ?? .max
+            let other =
+                matches == nil || single != nil
+                ? []
+                : checksCopy.filter {
+                    switch $0 {
+                    case .size: return false
+                    case .directory(false): return !filesOnly
+                    default: return true
+                    }
+                }
             parts.withUnsafeMutableBufferPointer { out in
                 let base = out.baseAddress!
                 DispatchQueue.concurrentPerform(iterations: chunks) { c in
@@ -170,11 +184,19 @@ extension NameIndex {
                                 i += 1
                             }
                         }
+                    } else if let matches, let ids = cols.ids {
+                        for i in lo..<hi {
+                            if found.count == limit { break }
+                            if (i - lo) & 4095 == 4095 && cancelled() { return }
+                            if matches[Int(ids[i])] == 0 { continue }
+                            if filesOnly && cols.flags[i] & Flag.directory != 0 { continue }
+                            if (minimum != .min || maximum != .max) && (cols.sizes[i] < minimum || cols.sizes[i] > maximum) { continue }
+                            if other.isEmpty || Self.accept(i, cols: cols, checks: other) { found.append(i) }
+                        }
                     } else {
                         var i = lo
                         while i < hi && found.count < limit {
                             if (i - lo) & 4095 == 4095 && cancelled() { return }
-                            if let matches, let ids = cols.ids, matches[Int(ids[i])] == 0 { i += 1; continue }
                             if Self.accept(i, cols: cols, checks: checksCopy) { found.append(i) }
                             i += 1
                         }

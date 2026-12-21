@@ -106,7 +106,7 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     }
 
     func download(_ remote: URL, into localFolder: URL) throws -> URL {
-        try RemoteFS.downloadStaged(remote.lastPathComponent, into: localFolder) { staging in
+        try RemoteFS.downloadStaged(remote.exactFileName, into: localFolder) { staging in
             _ = try adb(["pull", path(remote), staging.path])
         }
     }
@@ -121,7 +121,7 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     }
 
     func createFolder(_ remote: URL) throws {
-        try RemoteFS.checkName(remote.lastPathComponent)
+        try RemoteFS.checkName(remote.exactFileName)
         try shell("mkdir -p \(q(remote.deletingLastPathComponent())) && mkdir \(q(remote))")
     }
 
@@ -154,10 +154,10 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     }
     private func relocate(_ remote: [URL], into folder: URL, command: String) throws {
         for source in remote {
-            let target = q(folder.appendingPathComponent(source.lastPathComponent))
+            let target = q(folder.appendingPathComponent(source.exactFileName))
             let result = try shell(
                 "if [ -e \(target) ] || [ -L \(target) ]; then echo \(Self.existsMarker); else \(command) \(q(source)) \(q(folder))/; fi")
-            if result.contains(Self.existsMarker) { throw RemoteError.exists(source.lastPathComponent) }
+            if result.contains(Self.existsMarker) { throw RemoteError.exists(source.exactFileName) }
         }
     }
 

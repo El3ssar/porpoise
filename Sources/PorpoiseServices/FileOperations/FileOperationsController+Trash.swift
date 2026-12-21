@@ -22,7 +22,7 @@ extension FileOperationsController {
                 var dest = orig
                 if FileJob.itemExists(at: dest) {
                     let existing = Set((try? fm.contentsOfDirectory(atPath: parent.path)) ?? [])
-                    dest = parent.appendingPathComponent(FileFormat.suggestedName(for: orig.lastPathComponent, existing: existing))
+                    dest = parent.appendingPathComponent(FileFormat.suggestedName(for: orig.exactFileName, existing: existing))
                 }
                 try fm.moveItem(at: u, to: dest)
                 pairs.append((u, dest))

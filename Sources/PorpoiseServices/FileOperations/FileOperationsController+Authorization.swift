@@ -74,7 +74,7 @@ extension FileOperationsController {
                 trashPairs.append((original: u, inTrash: dst))
                 cmds.append(["/bin/mv", "--", u.path, dst.path])
             case .move, .copy, .link:
-                guard let dst = targets[u] ?? folder?.appendingPathComponent(u.lastPathComponent) else { continue }
+                guard let dst = targets[u] ?? folder?.appendingPathComponent(u.exactFileName) else { continue }
                 if FileJob.itemExists(at: dst) {
                     skipped.append(AdministratorTransferBatch.occupied(dst))
                     continue
@@ -140,14 +140,14 @@ extension FileOperationsController {
     /// An unused name in ~/.Trash ("name.ext", "name 2.ext", "name 3.ext"…), also avoiding `reserved`,
     /// which collects the names handed out so far.
     static func freeTrashURL(for url: URL, reserving reserved: inout Set<String>) -> URL {
-        var dst = TrashInfo.folder.appendingPathComponent(url.lastPathComponent)
+        var dst = TrashInfo.folder.appendingPathComponent(url.exactFileName)
         var n = 2
-        let ext = url.pathExtension, base = url.deletingPathExtension().lastPathComponent
-        while reserved.contains(dst.lastPathComponent) || FileJob.itemExists(at: dst) {
+        let ext = url.pathExtension, base = url.deletingPathExtension().exactFileName
+        while reserved.contains(dst.exactFileName) || FileJob.itemExists(at: dst) {
             dst = TrashInfo.folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
             n += 1
         }
-        reserved.insert(dst.lastPathComponent)
+        reserved.insert(dst.exactFileName)
         return dst
     }
 
@@ -206,7 +206,7 @@ extension FileOperationsController {
                     let trash = URL(fileURLWithPath: command[3]).deletingLastPathComponent()
                     guard probe.crossVolume(source, trash) == false else {
                         return .failed(
-                            "Cannot move “\(source.lastPathComponent)” to the Trash as administrator. "
+                            "Cannot move “\(source.exactFileName)” to the Trash as administrator. "
                                 + "The item and the Trash must be on the same volume. The original was kept.")
                     }
                 }
@@ -260,9 +260,9 @@ extension FileOperationsController {
         // Test instances and standard users never get root through the helper: the standard macOS prompt, after explaining.
         let q = Confirmation(
             message: items.count == 1
-                ? "Porpoise needs your permission to \(verb) “\(items[0].lastPathComponent)”."
+                ? "Porpoise needs your permission to \(verb) “\(items[0].exactFileName)”."
                 : "Porpoise needs your permission to \(verb) \(items.count) items.",
-            detail: (items.count > 1 ? items.prefix(6).map { "“\($0.lastPathComponent)”" }.joined(separator: ", ") + "\n\n" : "")
+            detail: (items.count > 1 ? items.prefix(6).map { "“\($0.exactFileName)”" }.joined(separator: ", ") + "\n\n" : "")
                 + "These items belong to another user or the system. Authenticate as an administrator to continue"
                 + (PrivilegedHelper.isForThisUser ? ", or turn on Porpoise's helper in Porpoise › Permissions… to approve with Touch ID." : "."),
             confirmTitle: "Authenticate")

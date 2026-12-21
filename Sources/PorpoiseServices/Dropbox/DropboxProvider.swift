@@ -160,12 +160,12 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
         let parent = try CloudAwait.run { try await self.path(remoteFolder) }
         let context = transferContext()
         if (try? local.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let created = try CloudAwait.run { try await scoped.createFolder(name: local.lastPathComponent, parent: parent) }
+            let created = try CloudAwait.run { try await scoped.createFolder(name: local.exactFileName, parent: parent) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: item(created, client: scoped).url)
             }
         } else {
-            let path = try DropboxClient.childPath(name: local.lastPathComponent, parent: parent)
+            let path = try DropboxClient.childPath(name: local.exactFileName, parent: parent)
             _ = try CloudAwait.run { try await scoped.upload(local, to: path, context: context) }
         }
     }

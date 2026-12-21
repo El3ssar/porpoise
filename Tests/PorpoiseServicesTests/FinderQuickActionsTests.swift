@@ -7,6 +7,19 @@ import Testing
 @testable import PorpoiseServices
 
 @Suite(.isolatedSettings) struct FinderQuickActionsTests {
+    @Test func installedLocationAcceptsBothDirectorySpellingsAndRejectsOtherParents() throws {
+        let scratch = try Scratch()
+        let root = try scratch.folder("Services")
+        let workflow = try QuickActionFixture.make(in: root)
+        for directory in [true, false] {
+            let service = FinderQuickActions(directories: [URL(fileURLWithPath: root.path, isDirectory: directory)])
+            #expect(service.isInstalledLocation(workflow))
+            #expect(!service.isInstalledLocation(scratch.path("Services Other/Test.workflow")))
+            #expect(!service.isInstalledLocation(scratch.path("Services/Nested/Test.workflow")))
+            #expect(!service.isInstalledLocation(URL(string: "https://example.invalid/Test.workflow")!))
+        }
+    }
+
     @Test func filtersFileTypesAndApplicationContexts() throws {
         let scratch = try Scratch()
         try QuickActionFixture.make(in: scratch.url, name: "All")
