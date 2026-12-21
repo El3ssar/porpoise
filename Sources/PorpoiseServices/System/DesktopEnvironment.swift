@@ -185,7 +185,12 @@ public struct DesktopSystemSettings {
     }
 
     /// What Desktop Mode changed and the value each had before (an empty entry: the key wasn't set).
-    public var saved: [String: [String: Any]] { (store.dictionary(forKey: Self.savedKey) as? [String: [String: Any]]) ?? [:] }
+    public var saved: [String: [String: Any]] {
+        let journal = DesktopRecoveryStore.live(store)
+        guard journal.acquire() else { return [:] }
+        defer { journal.release() }
+        return journal.read(Self.savedKey) as? [String: [String: Any]] ?? [:]
+    }
 
     /// Direct callers can supply private preferences. Live mutation requires the monitored controller.
     public func apply(owner: Int32 = getpid()) {

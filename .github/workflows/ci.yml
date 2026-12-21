@@ -103,6 +103,8 @@ jobs:
       # The search tools Porpoise bundles, for the search tests.
       - name: Fetch fd and ripgrep
         run: scripts/fetch-search-tools.sh
+      - name: Compare optimized filename scans in isolation
+        run: scripts/test-filename-scale.sh
       - name: Tests
         env:
           # Hosted macOS does not reliably write .ips reports; retain the trapping stack in the job log.

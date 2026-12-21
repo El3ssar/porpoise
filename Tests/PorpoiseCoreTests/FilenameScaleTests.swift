@@ -57,14 +57,25 @@ struct FilenameScaleTests {
         return index
     }
 
-    @Test func compareFlatScan() throws {
+    // Coverage instrumentation and unoptimized SIMD distort the timing comparison.
+    // Debug still checks every corpus and expected result. CI also runs the complete
+    // alternating benchmark in isolation with release optimizations.
+    #if DEBUG
+    @Test func verifyScaleResults() throws { try exerciseScale(measure: false) }
+    #else
+    @Test func compareFlatScan() throws { try exerciseScale(measure: true) }
+    #endif
+
+    private func exerciseScale(measure: Bool) throws {
+        let buildTrials = measure ? 7 : 1
+        let queryTrials = measure ? 21 : 1
         for count in [100_000, 1_000_000] {
             for (slots, mix) in [(99, "duplicate-heavy"), (40, "mixed-40pct"), (1, "mostly-unique")] {
                 let label = "M5 entries=\(count) mix=\(mix)"
                 var flat = FlatIndex(), index = NameIndex()
                 var builds = [Double](), flatBuilds = [Double]()
                 var buildPeak = 0, baselinePeak = 0
-                for trial in 0..<7 {
+                for trial in 0..<buildTrials {
                     for baseline in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
                         if baseline {
                             let (built, ms) = timed { build(count, repeatSlots: slots, into: FlatIndex.self) }
@@ -79,10 +90,10 @@ struct FilenameScaleTests {
                         }
                     }
                 }
-                let buildMs = builds.sorted()[3], flatBuild = flatBuilds.sorted()[3]
+                let buildMs = builds.sorted()[buildTrials / 2], flatBuild = flatBuilds.sorted()[buildTrials / 2]
                 let bytes = index.encoded(), flatBytes = flat.encodedSize
                 var loads = [Double]()
-                for _ in 0..<7 {
+                for _ in 0..<buildTrials {
                     let (snapshot, ms) = try timed { try NameIndex(encoded: bytes) }
                     #expect(snapshot.count == count)
                     loads.append(ms)
@@ -101,12 +112,12 @@ struct FilenameScaleTests {
                     #expect(bytes.count == flatBytes)
                 }
                 print(
-                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[3]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak)"
+                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[buildTrials / 2]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak)"
                 )
 
                 // Alternate order. Allow 10% build/single-query jitter, with a
                 // 15 microsecond scheduling floor for short parallel scans.
-                #expect(buildMs <= flatBuild * 1.10, "\(label) build regression")
+                if measure { #expect(buildMs <= flatBuild * 1.10, "\(label) build regression") }
 
                 // Compute truth from row positions alone, without consulting either index.
                 let sparse = Array(stride(from: 2, to: count, by: 100))
@@ -128,7 +139,7 @@ struct FilenameScaleTests {
                     #expect(restored.search(query, limit: .max) == truth)
                     var times = [Double](), flatTimes = [Double]()
                     var searchPeak = 0, flatPeak = 0
-                    for trial in 0..<21 {
+                    for trial in 0..<queryTrials {
                         for baseline in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
                             let (hits, ms) = timed {
                                 baseline ? flat.search(query, limit: .max) : index.search(query, limit: .max)
@@ -143,10 +154,11 @@ struct FilenameScaleTests {
                             #expect(hits == truth)
                         }
                     }
-                    let median = times.sorted()[10], reference = flatTimes.sorted()[10]
+                    let median = times.sorted()[queryTrials / 2], reference = flatTimes.sorted()[queryTrials / 2]
                     print(
                         "\(label) query=\(text) hits=\(truth.count) medianMs=\(median) baselineMedianMs=\(reference) searchProcessPeakRSSBytes=\(searchPeak) baselineSearchProcessPeakRSSBytes=\(flatPeak)"
                     )
+                    guard measure else { continue }
                     #expect(median <= reference + max(0.015, reference * 0.10), "\(label) query regression for \(text)")
                     total += median
                     baselineTotal += reference
@@ -156,9 +168,9 @@ struct FilenameScaleTests {
                 }
                 // Require a material overall win for each shared workload.
                 // Flat workload totals have a tighter 5% noise allowance.
-                if shared {
+                if measure && shared {
                     #expect(total < baselineTotal * 0.95, "\(label) no shared scan gain")
-                } else {
+                } else if measure {
                     #expect(total <= baselineTotal * 1.05, "\(label) flat scan regression")
                 }
                 let needle = try IndexQuery("needle")

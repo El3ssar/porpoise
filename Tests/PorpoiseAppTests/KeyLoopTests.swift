@@ -19,11 +19,6 @@ import Testing
         return wc
     }
 
-    private func name(_ r: NSResponder?) -> String {
-        guard let v = MainWindowController.focusedView(r) ?? (r as? NSView) else { return "nil" }
-        return String(describing: type(of: v))
-    }
-
     @Test func tabGoesThroughSidebarLocationListInformationAndTerminalAndBack() throws {
         let saved = KeyboardAccess.isFull
         defer { KeyboardAccess.isFull = saved }
@@ -41,33 +36,32 @@ import Testing
         wc.terminal.terminalView.frame = wc.terminal.bounds.insetBy(dx: 4, dy: 3)
         w.layoutIfNeeded()
 
-        let loop = wc.keyLoop.map { String(describing: type(of: $0)) }
-        func at(_ name: String) -> Int? { loop.firstIndex { $0.contains(name) } }
-        let order = ["PlacesPanel", "BreadcrumbView", "ItemListView", "InformationPanel", "LocalProcessTerminalView"].map(at)
-        #expect(order.allSatisfy { $0 != nil }, "\(loop)")
-        #expect(order.compactMap { $0 } == order.compactMap { $0 }.sorted(), "\(loop)")
-        // The toolbar's buttons and the status bar's zoom glyphs are stops too, with Full Keyboard Access.
-        #expect(loop.contains("FlatButton") && loop.contains("ZoomGlyph"), "\(loop)")
+        let loop = wc.keyLoop
+        let list = try #require(loop.firstIndex { $0 === wc.view.list })
+        let terminal = try #require(loop.firstIndex { $0 === wc.terminal.terminalView })
+        let places = try #require(loop.firstIndex { $0 is PlacesPanel })
+        let location = try #require(loop.firstIndex { $0 is BreadcrumbView })
+        let information = try #require(loop.firstIndex { $0 === wc.information })
+        let order = [places, location, list, information, terminal]
+        #expect(order == order.sorted())
+        #expect(loop.contains { $0 is FlatButton } && loop.contains { $0 is ZoomGlyph })
 
-        // Tab from the list walks the whole loop and comes back; ⇧Tab goes the other way.
+        // Follow the actual controls, including subclasses and duplicate toolbar buttons.
         #expect(w.makeFirstResponder(wc.view.list))
-        var walked: [String] = []
-        for _ in loop {
+        for step in 1...loop.count {
             w.selectNextKeyView(nil)
-            walked.append(name(w.firstResponder))
+            #expect(MainWindowController.focusedView(w.firstResponder) === loop[(list + step) % loop.count])
         }
-        #expect(walked.last == "ItemListView" && walked.contains("InformationPanel") && walked.contains("LocalProcessTerminalView"), "\(walked)")
         w.selectPreviousKeyView(nil)
-        #expect(name(w.firstResponder) == loop[(loop.firstIndex(of: "ItemListView")! + loop.count - 1) % loop.count])
+        #expect(MainWindowController.focusedView(w.firstResponder) === loop[(list + loop.count - 1) % loop.count])
 
-        // A Tab key press (not just the action) leaves the list: the list passes Tab on, and AppKit went nowhere.
         #expect(w.makeFirstResponder(wc.view.list))
         let tab = try #require(
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
                 characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
         w.sendEvent(tab)
-        #expect(w.firstResponder !== wc.view.list && name(w.firstResponder) == loop[(loop.firstIndex(of: "ItemListView")! + 1) % loop.count])
+        #expect(MainWindowController.focusedView(w.firstResponder) === loop[(list + 1) % loop.count])
         // In the terminal, Tab stays the shell's (completion).
         #expect(w.makeFirstResponder(wc.terminal.terminalView))
         w.sendEvent(tab)
@@ -98,7 +92,7 @@ import Testing
         wc.rebuildPanels()
         w.layoutIfNeeded()
         let loop = wc.keyLoop.map { String(describing: type(of: $0)) }
-        #expect(loop.contains("ItemListView") && loop.contains("PlacesPanel"))
+        #expect(wc.keyLoop.contains { $0 === wc.view.list } && loop.contains("PlacesPanel"))
         for gone in ["InformationPanel", "TerminalView", "BreadcrumbView", "FlatButton", "ZoomGlyph", "TabBarView"] {
             #expect(!loop.contains { $0.contains(gone) }, "\(gone): \(loop)")
         }

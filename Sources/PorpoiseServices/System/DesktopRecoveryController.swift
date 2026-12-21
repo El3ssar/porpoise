@@ -52,12 +52,17 @@ public struct DesktopRecoveryStore {
     }
 
     public static func live(_ defaults: UserDefaults) -> Self {
+        let suite = defaults === Settings.launchStore ? TestEnvironment.defaultsSuite.value() : nil
+        return live(defaults, suite: suite, directory: Settings.supportFolder)
+    }
+
+    static func live(_ defaults: UserDefaults, suite: String?, directory: URL) -> Self {
         var descriptor: Int32 = -1
-        let suite = TestEnvironment.defaultsSuite.value()
+        var fileJournal: DesktopJournalFile?
         // A read must never synchronize a superseded process's defaults.
         // Compare only journal entries so unrelated pending UI changes do
         // not block teardown. Reject stale or dirty cached journal values.
-        func refresh() -> Bool {
+        func refreshLegacy() -> Bool {
             if suite == nil && defaults !== UserDefaults.standard { return true }
             guard let domain = suite ?? Bundle.main.bundleIdentifier,
                 !domain.isEmpty, !domain.contains("/")
@@ -74,11 +79,43 @@ public struct DesktopRecoveryStore {
             } catch CocoaError.fileReadNoSuchFile { disk = [:] } catch { return false }
             return matchesPersistedJournal(cached: defaults.object(forKey:), persisted: disk)
         }
+        func hasLegacyObligations() -> Bool {
+            DesktopSystemSettings.Engine.journalKeys.contains { $0 != DesktopJournalFile.consent && defaults.object(forKey: $0) != nil }
+        }
+        func refresh() -> Bool {
+            fileJournal = nil
+            guard refreshLegacy() else { return false }
+            // Explicit private defaults in unit tests have no shared persistent domain.
+            if suite == nil && defaults !== UserDefaults.standard { return true }
+            guard let domain = suite ?? Bundle.main.bundleIdentifier else { return false }
+            let consent = defaults.object(forKey: DesktopJournalFile.consent)
+            let file = DesktopJournalFile(directory: directory, domain: domain, legacyConsent: consent)
+            do { try file.load() } catch { return false }
+            // Leave an outstanding legacy restore under its original owner. After
+            // retirement, only a consent flag can remain. Import it exactly once.
+            if hasLegacyObligations() { return !file.exists }
+            fileJournal = file
+            return true
+        }
         return Self(
-            read: defaults.object(forKey:), write: { defaults.set($1, forKey: $0) },
-            synchronize: { defaults.synchronize() && refresh() }, refresh: refresh,
+            read: { key in
+                if let fileJournal { return fileJournal.values[key] }
+                return defaults.object(forKey: key)
+            },
+            write: { key, value in
+                if let fileJournal { fileJournal.write(key, value) } else { defaults.set(value, forKey: key) }
+            },
+            synchronize: {
+                if let fileJournal {
+                    guard refreshLegacy(), !hasLegacyObligations(),
+                        equal(fileJournal.legacyConsent, defaults.object(forKey: DesktopJournalFile.consent))
+                    else { return false }
+                    return fileJournal.synchronize()
+                }
+                return defaults.synchronize() && refreshLegacy()
+            }, refresh: refresh,
             acquire: {
-                let url = Settings.supportFolder
+                let url = directory
                 do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) } catch { return false }
                 let fd = open(url.appendingPathComponent("desktop.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 guard fd >= 0 else { return false }

@@ -13,7 +13,8 @@ public final class Settings {
     /// Test instances set PORPOISE_DEFAULTS_SUITE to use a throwaway defaults domain (never a release: TestEnvironment).
     private static let testSuite = TestEnvironment.defaultsSuite.value()
     /// UserDefaults for everything the app stores. Tests may replace it (and set `isTesting`) before first use.
-    nonisolated(unsafe) public static var store: UserDefaults = {
+    nonisolated(unsafe) public static var store: UserDefaults = launchStore
+    nonisolated(unsafe) static let launchStore: UserDefaults = {
         guard let result = resolveStore(requestedSuite: testSuite, openSuite: UserDefaults.init(suiteName:), standard: { .standard })
         else { fatalError("Requested preferences unavailable") }
         return result

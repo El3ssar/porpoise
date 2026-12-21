@@ -101,7 +101,7 @@ enum DesktopSettingsGuard {
             DesktopPreferences.current() === DesktopPreferences.system,
             let store = sentinelStore(
                 suite: suite, requestedSuite: TestEnvironment.defaultsSuite.value(),
-                openSuite: UserDefaults.init(suiteName:), standard: { .standard })
+                openSuite: { _ in Settings.store }, standard: { .standard })
         else { exit(1) }
         let registered = DispatchSemaphore(value: 0)
         let exited = DispatchSemaphore(value: 0)

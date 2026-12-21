@@ -1,4 +1,3 @@
-#if M11_ISOLATED
 import CoreFoundation
 import Foundation
 import Testing
@@ -4416,4 +4415,3 @@ struct DesktopRecoveryAcceptanceTests {
         }
     }
 }
-#endif

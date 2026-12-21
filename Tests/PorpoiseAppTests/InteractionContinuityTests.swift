@@ -16,6 +16,56 @@ import Testing
         list.keyDown(with: event)
     }
 
+    @Test func iconSizeFeedbackTracksPaneSliderAndButtonChanges() throws {
+        _ = NSApplication.shared
+        let previous = Settings.shared.showZoomSlider
+        Settings.shared.showZoomSlider = true
+        defer { Settings.shared.showZoomSlider = previous }
+        let bar = StatusBarView(frame: CGRect(x: 0, y: 0, width: 900, height: StatusBarView.height))
+        bar.layoutSubtreeIfNeeded()
+        let slider = try #require(bar.subviews.compactMap { $0 as? NSSlider }.first)
+        func checkSize(_ size: Int) {
+            #expect(slider.toolTip == "Icon size: \(size) pt")
+            #expect(slider.accessibilityValueDescription() == "\(size) points")
+        }
+        checkSize(64)
+        bar.zoomLevel = 2
+        checkSize(32)
+        // The slider tolerates tiny changes, but these straddle a half-point boundary.
+        bar.zoomLevel = 2.5934
+        checkSize(41)
+        bar.zoomLevel = 2.5939
+        checkSize(42)
+        slider.doubleValue = 2.7
+        #expect(slider.sendAction(slider.action, to: slider.target))
+        checkSize(43)
+        let larger = try #require(bar.subviews.first { $0.accessibilityLabel() == "Larger Icons" })
+        #expect(larger.accessibilityPerformPress())
+        checkSize(48)
+        bar.zoomLevel = 16
+        checkSize(256)
+    }
+
+    @Test func compactStatusReservesSpaceOnlyWhileSearching() throws {
+        _ = NSApplication.shared
+        let bar = StatusBarView(frame: CGRect(x: 0, y: 0, width: 240, height: 26))
+        bar.mode = .small
+        bar.text = String(repeating: "Checking contents ", count: 4)
+        bar.layoutSubtreeIfNeeded()
+        let spinner = try #require(bar.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+        let idle = bar.smallMessageRect
+        let width = bar.smallWidth
+        bar.progress = 0.1
+        let busy = bar.smallMessageRect
+        #expect(busy.minX > spinner.frame.maxX && busy.maxX == idle.maxX)
+        #expect(bar.smallWidth == width + busy.minX - idle.minX)
+        bar.frame.size.width = 24
+        #expect(bar.smallMessageRect.width == 0)
+        bar.frame.size.width = 240
+        bar.progress = nil
+        #expect(bar.smallMessageRect == idle && bar.smallWidth == width)
+    }
+
     @Test func storageHasOneAccessibleActionOnlyWhenVisible() throws {
         _ = NSApplication.shared
         let previous = KeyboardAccess.isFull

@@ -135,6 +135,22 @@ import Testing
         #expect(try #require(view.crumbRect(view.url)).maxX <= view.bounds.maxX)
     }
 
+    @Test func splitPaneKeepsDestinationReadableWhenBothNamesWouldTruncate() throws {
+        let view = BreadcrumbView(frame: CGRect(x: 0, y: 0, width: 188, height: 34))
+        let parent = URL(fileURLWithPath: "/Library/A long parent folder")
+        view.url = parent.appendingPathComponent("Demo-dark")
+        let current = try #require(view.crumbRect(view.url))
+        let previous = try #require(view.crumbRect(parent))
+        #expect(previous.width >= 36 && previous.maxX <= current.minX)
+        view.frame.size.width = 800
+        view.layout()
+        let natural = try #require(view.crumbRect(view.url))
+        let text = natural.width - 20
+        let inset = BreadcrumbView.labelInset(width: current.width, text: text)
+        #expect(current.width - 2 * inset >= text)
+        #expect(inset >= 6 && inset <= 10)
+    }
+
     @Test func longNamesRemainInsideEvenVeryNarrowPaths() throws {
         for width: CGFloat in [40, 80, 120, 180, 260, 640] {
             let view = BreadcrumbView(frame: CGRect(x: 0, y: 0, width: width, height: 34))

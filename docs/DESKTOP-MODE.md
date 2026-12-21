@@ -43,7 +43,8 @@ sets the Window Manager keys `StandardHideDesktopIcons` and `HideDesktop` (Show 
 Desktop / In Stage Manager) and `StandardHideWidgets` and `StageManagerHideWidgets` (Show widgets) to true. When the
 user already had Finder's desktop off, nothing of Finder's changes and the two item keys are left alone. Window Manager applies the writes
 at once; nothing is restarted. Before a key is first written, its previous value (or its absence) is recorded in
-Porpoise's defaults (`desktopModeReplacedSettings`); a later session never overwrites that record. Turning Desktop Mode
+Porpoise's Application Support folder in `desktop-recovery.plist`. Porpoise verifies the record after each save.
+Older sessions with outstanding recovery data still use their original defaults until recovery finishes. Turning Desktop Mode
 off, Quit, and any launch with Desktop Mode off restore each recorded key, unless the user changed it again since (then
 their value stays), and remove the record. `DesktopSettingsGuard` covers the other ways Porpoise can end: a SIGTERM
 restores before the process ends as it would have, and a small watcher process (the app's own executable started with
