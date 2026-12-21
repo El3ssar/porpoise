@@ -122,6 +122,23 @@ if '--help-hidden' in sys.argv:
     print('--experimental-maximum-parallelization-width' if scenario.get('supports_width', True) else '--num-workers')
     sys.exit(scenario.get('help_status', 0))
 if sys.argv[1] == 'build': sys.exit(scenario.get('build_status', 0))
+if scenario.get('split'):
+    if '--show-codecov-path' in sys.argv:
+        print(os.path.abspath('Porpoise.json'))
+        sys.exit(0)
+    if 'list' in sys.argv:
+        print('CoreTests.LocalIndexPolicyTests/measuredBudgets()')
+        print('CoreTests.Math/two()')
+        print('PorpoiseAppTests.Buttons/click()')
+        sys.exit(0)
+    suite = 'LocalIndexPolicyTests' if alone else ('Buttons' if '--filter' in sys.argv else 'Math')
+    if suite != scenario.get('missing'):
+        with open('default.profdata', 'w') as f: f.write(suite)
+    if alone:
+        print('Test measuredBudgets() passed')
+        print('Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed')
+    print(scenario['output'].replace('Buttons', suite))
+    sys.exit(0)
 if 'list' in sys.argv:
     time.sleep(scenario.get('discovery_sleep', 0))
     discovery = scenario.get('discovery', 'AppTests.Buttons/click()')
@@ -261,6 +278,24 @@ sys.exit(scenario.get('status', 0))
         self.assertEqual(execution[1]['arguments'][execution[1]['arguments'].index('--skip') + 1], timing)
         self.assertTrue(all('--skip-build' in call['arguments'] for call in execution))
         self.assertTrue(all(call['arguments'][-3:] == ['--experimental-maximum-parallelization-width', '6', '--skip-build'] for call in execution))
+
+    def test_coverage_passes_are_complementary_and_require_fresh_profiles(self):
+        scale = self.root / 'test-stream-scale.sh'
+        scale.write_text('#!/bin/sh\nexit 0\n')
+        scale.chmod(0o755)
+        merge = self.bin / 'xcrun'
+        merge.write_text('#!/bin/sh\n[ "$1 $2 $3 $7" = "llvm-profdata merge -sparse -o" ] || exit 1\ncat "$4" "$5" "$6" > "$8"\n')
+        merge.chmod(0o755)
+        for missing in [None, 'Buttons', 'Math']:
+            result = self.watchdog({'output': run_output('Buttons', 1), 'split': True, 'missing': missing},
+                                   arguments=('--enable-code-coverage',), environment={'PORPOISE_ISOLATE_STREAM': '1'})
+            if missing:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing coverage', result.stdout)
+                continue
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count('Test completion verified:'), 3)
+            self.assertEqual((self.root / 'default.profdata').read_text(), 'LocalIndexPolicyTestsButtonsMath')
 
     def test_discovery_failure_is_not_a_green_run(self):
         result = self.watchdog({'output': run_output('Buttons', 1), 'discovery_status': 2})

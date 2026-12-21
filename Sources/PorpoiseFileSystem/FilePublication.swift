@@ -115,17 +115,34 @@ public enum FilePublication {
         _ staged: URL, at target: URL, dispose: (URL) throws -> Void,
         checkpoint: (Checkpoint) throws -> Void = { _ in }
     ) throws {
+        try replace(staged, at: target, discardRestoredCopy: { false }, dispose: dispose, checkpoint: checkpoint)
+    }
+
+    static func replace(
+        _ staged: URL, at target: URL, discardRestoredCopy: () -> Bool, dispose: (URL) throws -> Void,
+        checkpoint: (Checkpoint) throws -> Void
+    ) throws {
         var incomingIdentity = try Identity(staged)
+        // A successful rollback changes ctime twice. Only discard a private file copy
+        // immediately after our rename, while we still know which generation was returned.
+        func discardRestoredFile() {
+            guard incomingIdentity.type == S_IFREG, discardRestoredCopy(),
+                let returned = try? Identity(staged), incomingIdentity.sameAfterRename(returned)
+            else { return }
+            _ = unlink(staged.path)
+        }
         let supported = supports(UInt32(VOL_CAP_INT_RENAME_SWAP), at: target.deletingLastPathComponent())
         if supported, renamex_np(staged.path, target.path, UInt32(RENAME_SWAP)) == 0 {
             guard let published = try? Identity(target), incomingIdentity.sameAfterRename(published) else {
                 throw Retained(holding: staged, incoming: target)
             }
             incomingIdentity = published
+            guard let displaced = try? Identity(staged) else { throw Retained(holding: staged, incoming: target) }
             do { try dispose(staged) } catch {
-                guard (try? Identity(target)) == incomingIdentity,
+                guard (try? Identity(target)) == incomingIdentity, (try? Identity(staged)) == displaced,
                     renamex_np(staged.path, target.path, UInt32(RENAME_SWAP)) == 0
                 else { throw Retained(holding: staged, incoming: target) }
+                discardRestoredFile()
                 throw error
             }
             return
@@ -139,6 +156,7 @@ public enum FilePublication {
         let previous = previousFolder.appendingPathComponent(target.lastPathComponent)
         let incoming = incomingFolder.appendingPathComponent(target.lastPathComponent)
         var incomingClaimed = false, claimed = false, published = false
+        var displaced: Identity?
         do {
             try checkpoint(.protecting(holding: holding, original: target, incoming: staged))
             try FileManager.default.createDirectory(at: previousFolder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -148,6 +166,7 @@ public enum FilePublication {
             try checkpoint(.protecting(holding: holding, original: target, incoming: incoming))
             try renameExclusively(target, to: previous)
             claimed = true
+            displaced = try Identity(previous)
             try checkpoint(.previousClaimed(holding: holding))
             try renameExclusively(incoming, to: target)
             published = true
@@ -159,15 +178,19 @@ public enum FilePublication {
             guard rmdir(holding.path) == 0 else { throw Retained(holding: holding, incoming: target) }
         } catch {
             if error is Retained { throw error }
+            var current = published ? target : incoming
             do {
+                if claimed, try Identity(previous) != displaced { throw Retained(holding: holding, incoming: incoming) }
                 if published {
                     guard try Identity(target) == incomingIdentity else { throw Retained(holding: holding, incoming: incoming) }
                     try renameExclusively(target, to: incoming)
+                    current = incoming
                 }
                 if claimed { try renameExclusively(previous, to: target) }
                 if incomingClaimed { try renameExclusively(incoming, to: staged) }
+                if published { discardRestoredFile() }
             } catch {
-                throw Retained(holding: holding, incoming: incoming)
+                throw Retained(holding: holding, incoming: current)
             }
             _ = rmdir(incomingFolder.path)
             _ = rmdir(previousFolder.path)

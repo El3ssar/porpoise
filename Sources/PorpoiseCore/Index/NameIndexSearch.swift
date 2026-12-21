@@ -184,6 +184,7 @@ extension NameIndex {
             }
             if cancelled() { return [] }
             var result: [Int] = []
+            result.reserveCapacity(min(limit, parts.reduce(0) { $0 + $1.count }))
             for p in parts {
                 result.append(contentsOf: p.prefix(limit - result.count))
                 if result.count == limit { break }
@@ -228,10 +229,13 @@ extension NameIndex {
         switch check {
         case .name(let needle):
             guard n >= needle.count else { return false }
-            // Secondary words often begin a basename. Avoid starting another
-            // substring scan when the first bytes already match.
-            if memcmp(p, needle.baseAddress!, needle.count) == 0 { return true }
-            return n > needle.count && memmem(p + 1, n - 1, needle.baseAddress!, needle.count) != nil
+            // Most basenames are short. Check the first plausible start before
+            // paying for a general substring search, including for infix words.
+            guard needle.count > 0 else { return true }
+            guard let first = memchr(p, Int32(needle[0]), n - needle.count + 1) else { return false }
+            if memcmp(first, needle.baseAddress!, needle.count) == 0 { return true }
+            let rest = n - (UnsafeRawPointer(first) - UnsafeRawPointer(p)) - 1
+            return rest >= needle.count && memmem(first + 1, rest, needle.baseAddress!, needle.count) != nil
         case .ext(let exts):
             // As NSString.pathExtension: after the last dot, unless the dot starts the name; folders have none.
             var dot = n - 1

@@ -31,7 +31,7 @@ struct ReviewedTrashTests {
 
     @Test func changedKeeperOrReplacedCopyStopsBeforeMove() throws {
         for target in ["keep", "first", "second"] {
-            let scratch = try Scratch()
+            let scratch = try Scratch(physical: true)
             let review = try copies(scratch)
             try FileManager.default.moveItem(at: scratch.path(target), to: scratch.path("original"))
             try scratch.file(target, "contents")
@@ -43,7 +43,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func keeperCheckedBetweenMovesAndPartialReceiptRetained() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         let review = try copies(scratch)
         let moved = try execute(review) { source in
             let destination = scratch.path("receipt")
@@ -56,7 +56,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func trashRefusalNeverFallsBack() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         let review = try copies(scratch)
         for refusal in [nil, NSFeatureUnsupportedError, NSFileWriteNoPermissionError] {
             var calls = 0
@@ -99,7 +99,7 @@ struct ReviewedTrashTests {
 
     @Test func cleanupRefusesSameIDReplacementAndNewSharedOwnership() throws {
         for change in ["replace", "appOnly", "modify", "related", "shared"] {
-            let scratch = try Scratch()
+            let scratch = try Scratch(physical: true)
             let review = try cleanup(scratch, select: change != "appOnly", shared: change == "shared")
             switch change {
             case "replace", "appOnly":
@@ -117,7 +117,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func cleanupMovesOnlyReviewedItemsWithReceipts() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         let review = try cleanup(scratch, select: true)
         let moved = try execute(review) { source in
             let target = scratch.path("receipt-" + source.lastPathComponent)
@@ -129,7 +129,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func nestedOwnerAndIncompleteCatalogKeepRelatedFiles() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         let root = try scratch.folder("Apps")
         let app = CleanupApplication(url: scratch.path("Apps/Example.app"), bundleID: "test.example", name: "Example")
         let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": app.bundleID], format: .binary, options: 0)
@@ -163,7 +163,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func cleanupRefreshesRunningAppsBeforeDispatch() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         var live: [URL] = []
         var snapshots = 0
         let reviewed = try cleanup(scratch, select: true) {
@@ -182,7 +182,7 @@ struct ReviewedTrashTests {
 
     @Test func reviewedUndoRequiresOriginalIdentity() throws {
         for change in ["none", "replacement", "linked", "during"] {
-            let scratch = try Scratch()
+            let scratch = try Scratch(physical: true)
             let first = try scratch.file("a", "original")
             let second = try scratch.file("b", "second")
             let reviewed = try ReviewedTrash(ReviewedTrash.Items([first, second]))
@@ -222,7 +222,7 @@ struct ReviewedTrashTests {
     }
 
     @Test func partialUndoPreventsPathOnlyRedoForEachReviewedPair() throws {
-        let scratch = try Scratch()
+        let scratch = try Scratch(physical: true)
         var receipts = ReviewedTrash.Receipts()
         let first = scratch.path("original"), second = scratch.path("second")
         let one = scratch.path("receipt1"), two = scratch.path("receipt2")

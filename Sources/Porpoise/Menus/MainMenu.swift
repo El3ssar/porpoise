@@ -121,10 +121,10 @@ extension AppDelegate {
         edit.addItem(mi("Redo", #selector(W.redoFileOperation(_:)), "z", [.command, .shift], icon: "edit-redo"))
         edit.addItem(sep())
         edit.addItem(mi("Cut", #selector(W.cut(_:)), "x", icon: "edit-cut"))
-        edit.addItem(Self.openSaveFolderItem())
         edit.addItem(mi("Copy", #selector(W.copy(_:)), "c", icon: "edit-copy"))
         edit.addItem(mi("Copy Location", #selector(W.copyLocation(_:)), "c", [.command, .option], icon: "link"))
         edit.addItem(mi("Paste", #selector(W.paste(_:)), "v", icon: "edit-paste"))
+        edit.addItem(Self.openSaveFolderItem())
         edit.addItem(mi("Select All", #selector(NSResponder.selectAll(_:)), "a", icon: "edit-select-all"))
         edit.addItem(mi("Deselect All", #selector(W.deselectAll(_:)), "a", [.command, .option], icon: "edit-select"))
         edit.addItem(mi("Invert Selection", #selector(W.invertSelection(_:)), "a", [.command, .option, .shift], icon: "edit-select-invert"))
@@ -232,11 +232,11 @@ extension AppDelegate {
         tools.addItem(mi("Open Terminal", #selector(W.openTerminal(_:)), K.f(4), .shift, icon: "utilities-terminal"))
         tools.addItem(mi("Open Terminal Here", #selector(W.openTerminalHere(_:)), K.f(4), [.shift, .option], icon: "utilities-terminal"))
         tools.addItem(mi("Checksums…", #selector(W.showChecksums(_:)), icon: "documentinfo"))
-        let drives = mi("Show Drives in Menu Bar", #selector(DriveMenu.toggle), icon: "externaldrive")
+        let drives = mi("Show Drives in Menu Bar", #selector(DriveMenu.toggle), icon: "drive-harddisk")
         drives.target = DriveMenu.shared
         drives.toolTip = "Manage external drives after closing all browser windows. Quit Porpoise to stop."
         tools.addItem(drives)
-        tools.addItem(mi("Automatic Drive Mounting…", #selector(W.showDriveMounting(_:)), icon: "externaldrive"))
+        tools.addItem(mi("Automatic Drive Mounting…", #selector(W.showDriveMounting(_:)), icon: "drive-harddisk"))
         #if PORPOISE_TEST_HOOKS
         if FilesystemImageSession.available {
             tools.addItem(mi("Mount Image Copy…", #selector(W.mountImageCopy(_:)), icon: "drive-harddisk"))

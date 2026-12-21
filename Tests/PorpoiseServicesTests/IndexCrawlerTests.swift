@@ -10,7 +10,7 @@ import Testing
 /// The parallel getattrlistbulk crawler on real folders.
 struct IndexCrawlerTests {
     @Test func everythingDepthFirstWithSubtreesTogether() throws {
-        let s = try Scratch()
+        let s = try Scratch(physical: true)
         for d in 0..<30 {
             for f in 0..<100 { try s.file("root/d\(d)/sub\(d % 3)/f\(f).txt", "") }
         }
@@ -31,7 +31,7 @@ struct IndexCrawlerTests {
     /// A folder walked as a patch root (after a change event) records the size a full walk gives it, 0, not lstat's
     /// directory size: `size:0` found it only when its creation event arrived before the first crawl (CI, W-139).
     @Test func aFolderHasNoSizeWhetherItIsTheRootOrInside() throws {
-        let s = try Scratch()
+        let s = try Scratch(physical: true)
         try s.file("root/Café.PDF/inside.txt", "text")
         let whole = IndexCrawler.crawl(s.path("root").path, exclusions: [])
         let patch = IndexCrawler.crawl(s.path("root/Café.PDF").path, exclusions: [])
@@ -42,7 +42,7 @@ struct IndexCrawlerTests {
     }
 
     @Test func packagesAreOneItem() throws {
-        let s = try Scratch()
+        let s = try Scratch(physical: true)
         try s.file("root/Thing.app/Contents/Info.plist", "")
         try s.file("root/Pics.photoslibrary/database/x.db", "")
         try s.file("root/my.folder/inside.txt", "")
@@ -53,7 +53,7 @@ struct IndexCrawlerTests {
     }
 
     @Test func contentIsIndexedForTextFiles() throws {
-        let s = try Scratch()
+        let s = try Scratch(physical: true)
         try s.file("root/a.txt", "the quick brown fox")
         try s.file("root/b.txt", "lazy dog")
         try s.file("root/big.txt", String(repeating: "padding ", count: 200_000))  // over 1 MB: read when searched
@@ -69,7 +69,7 @@ struct IndexCrawlerTests {
     }
 
     @Test func unreadableFoldersAreReportedAndCancellingStops() throws {
-        let s = try Scratch()
+        let s = try Scratch(physical: true)
         try s.file("root/open/a.txt", "")
         try s.file("root/closed/b.txt", "")
         chmod(s.path("root/closed").path, 0)

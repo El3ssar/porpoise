@@ -658,6 +658,7 @@ public final class FileJob: @unchecked Sendable {
         try validateTransferParents()
         try reviewed.forEach { try $0.validate() }
         let staging = shareCheck != nil && copying && resumeFrom == 0 ? ShareStaging(dest) : nil
+        let rollbackSource = replacing && kind == .copy && dest != src && shareCheck == nil && resumed == nil ? try EntryStamp(src) : nil
         var renamed = false
         switch kind {
         case .link:
@@ -705,6 +706,7 @@ public final class FileJob: @unchecked Sendable {
         }
         func discardStaging() {
             guard dest != src, let staged, (try? staged.validate()) != nil else { return }
+            if let rollbackSource, (try? rollbackSource.validate()) == nil { return }
             try? fm.removeItem(at: dest)
         }
         try staging?.pin()
@@ -718,6 +720,10 @@ public final class FileJob: @unchecked Sendable {
                 try validatePublication()
                 try FilePublication.replace(
                     dest, at: target,
+                    discardRestoredCopy: {
+                        guard let rollbackSource else { return false }
+                        return (try? rollbackSource.validate()) != nil
+                    },
                     dispose: { previous in
                         if let disposeReplacedItem { try disposeReplacedItem(previous, target) } else { try fm.removeItem(at: previous) }
                     }, checkpoint: publicationCheckpoint)

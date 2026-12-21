@@ -6,7 +6,7 @@ public final class Scratch {
     public let url: URL
     private let fm = FileManager.default
 
-    public init(_ name: String = #function) throws {
+    public init(_ name: String = #function, physical: Bool = false) throws {
         let safe = name.filter { $0.isLetter || $0.isNumber }
         #if M10_ISOLATED
         guard let root = ProcessInfo.processInfo.environment["PORPOISE_TEST_INDEX_DIRECTORY"] else { throw CocoaError(.fileNoSuchFile) }
@@ -14,10 +14,17 @@ public final class Scratch {
         #else
         let base = fm.temporaryDirectory
         #endif
-        guard let resolved = realpath(base.path, nil) else { throw CocoaError(.fileNoSuchFile) }
-        defer { free(resolved) }
-        url = URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil).appendingPathComponent(
-            "porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
+        // Tests of O_NOFOLLOW_ANY require physical parents. Other callers compare
+        // Foundation URLs, which use /var even when realpath returns /private/var.
+        let root: URL
+        if physical {
+            guard let resolved = realpath(base.path, nil) else { throw CocoaError(.fileNoSuchFile) }
+            defer { free(resolved) }
+            root = URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
+        } else {
+            root = base.resolvingSymlinksInPath()
+        }
+        url = root.appendingPathComponent("porpoise-test-\(safe)-\(UUID().uuidString.prefix(8))")
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
