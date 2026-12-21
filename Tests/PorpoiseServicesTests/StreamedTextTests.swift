@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
 import PorpoiseTestSupport
-import Testing
 import Synchronization
+import Testing
 
 @testable import PorpoiseServices
 
@@ -272,10 +272,13 @@ struct StreamedTextTests {
     @Test func cancelledPatternAndFailedRead() {
         let line = Array(repeating: UInt8(97), count: 8192)
         var polls = 0
-        let interrupted = StreamingText.scan(size: Int64(line.count), query: "(a|aa)+b$", regex: true, cancelled: {
-            polls += 1
-            return polls >= 4
-        }) { _, buffer in
+        let interrupted = StreamingText.scan(
+            size: Int64(line.count), query: "(a|aa)+b$", regex: true,
+            cancelled: {
+                polls += 1
+                return polls >= 4
+            }
+        ) { _, buffer in
             buffer.copyBytes(from: line)
             return line.count
         }
@@ -329,8 +332,7 @@ struct StreamedTextTests {
                 let finished = DispatchSemaphore(value: 0)
                 DispatchQueue.global().async {
                     defer { finished.signal() }
-                    do { try writer.write(contentsOf: Data("erased".utf8)) }
-                    catch { return }
+                    do { try writer.write(contentsOf: Data("erased".utf8)) } catch { return }
                 }
                 finished.wait()
             }

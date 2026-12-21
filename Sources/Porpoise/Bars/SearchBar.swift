@@ -70,7 +70,8 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
             contentsButton.toolTip = "Also find files by the text inside them (\(service) searches their contents)"
             return
         }
-        everywhereButton.toolTip = contents
+        everywhereButton.toolTip =
+            contents
             ? "Search downloaded files in your home folder. If the read limit is reached, use Here to search a smaller folder."
             : "Search your whole home folder"
         namesButton.toolTip = "Find names. Indexed search supports ext:pdf, path:work, size:>10mb, dm:today, folder:, file:, regex:pattern"
@@ -87,7 +88,10 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         }
         let scope = everywhere ? FileManager.default.homeDirectoryForCurrentUser : scopeFolder
         let indexed = !contents && (scope.map { SearchIndex.shared.hasReadySnapshot(for: $0) } ?? false)
-        field.placeholderString = contents ? (pattern ? "Search contents by pattern…" : "Search file contents…") : indexed ? "Search the index — try ext:pdf size:>10mb dm:today" : "Search…"
+        field.placeholderString =
+            contents
+            ? (pattern ? "Search contents by pattern…" : "Search file contents…")
+            : indexed ? "Search the index — try ext:pdf size:>10mb dm:today" : "Search…"
         field.toolTip =
             contents
             ? nil
@@ -129,7 +133,9 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         closeButton.onClick = { [weak self] in self.map { $0.delegate?.searchBarClosed($0) } }
         optionsButton.showsMenuIndicator = true
         optionsButton.menuProvider = { [weak self] in self?.optionsMenu() }
-        for v in [field, hereButton, everywhereButton, namesButton, contentsButton, patternButton, closeButton, optionsButton] as [NSView] { addSubview(v) }
+        for v in [field, hereButton, everywhereButton, namesButton, contentsButton, patternButton, closeButton, optionsButton] as [NSView] {
+            addSubview(v)
+        }
         updateButtons()
         updateTooltips()
     }

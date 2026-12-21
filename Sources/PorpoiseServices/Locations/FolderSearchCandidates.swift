@@ -23,9 +23,12 @@ struct FolderSearchCandidates {
     var discoveryPattern: String {
         guard !spec.contents else { return "" }
         let terms = discoversFullPath ? spec.query.paths : spec.query.terms
-        guard let term = terms.filter({ !$0.isEmpty && (discoversFullPath || !$0.contains("/"))
-            && $0.utf8.allSatisfy { $0 > 0 && $0 < 128 }
-        }).max(by: { $0.utf8.count < $1.utf8.count }) else { return "" }
+        guard
+            let term = terms.filter({
+                !$0.isEmpty && (discoversFullPath || !$0.contains("/"))
+                    && $0.utf8.allSatisfy { $0 > 0 && $0 < 128 }
+            }).max(by: { $0.utf8.count < $1.utf8.count })
+        else { return "" }
         // Hex literals also avoid differences between ICU escaping and fd's regex syntax.
         let literal = term.utf8.map { "\\x" + String(format: "%02x", $0) }.joined()
         return "(?i:" + literal + ")|[^\\x00-\\x7F]"

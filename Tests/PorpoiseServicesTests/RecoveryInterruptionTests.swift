@@ -192,8 +192,9 @@ struct RecoveryInterruptionTests {
         let lookup: JobJournal.VolumeLookup = { $0.path == volume.path ? "external" : "host" }
         let c = controller(s)
         c.transferStages = TransferStageJournal(folder: s.path("stages"), volumeUUID: lookup)
-        try c.journals.persist(JobJournal(
-            id: UUID(), kind: .copy, sources: [first, second], destination: destination, volumeUUID: lookup))
+        try c.journals.persist(
+            JobJournal(
+                id: UUID(), kind: .copy, sources: [first, second], destination: destination, volumeUUID: lookup))
         try FileManager.default.moveItem(at: volume, to: s.path("detached"))
         let mixed = try #require(c.recoveryPlans().first)
         try #require(mixed.canResume && !mixed.isDeferred && mixed.sources == [second])
@@ -460,18 +461,20 @@ struct RecoveryInterruptionTests {
         let target = s.path("copy")
         try FileManager.default.copyItem(at: source, to: target)
         let stages = TransferStageJournal(folder: s.path("stages"))
-        let receipt = try LocalMoveRemovalReceipt(source: source, onCheckpoint: { checkpoint in
-            try stages.checkpoint(checkpoint)
-            let holding: URL
-            switch checkpoint {
-            case .claimed(let folder, _, _, true) where !duringDeletionIntent: holding = folder
-            case .deleting(let folder) where duringDeletionIntent: holding = folder
-            default: return
-            }
-            let handle = try FileHandle(forWritingTo: holding.appendingPathComponent("source/child"))
-            try handle.write(contentsOf: Data("new".utf8))
-            try handle.close()
-        })
+        let receipt = try LocalMoveRemovalReceipt(
+            source: source,
+            onCheckpoint: { checkpoint in
+                try stages.checkpoint(checkpoint)
+                let holding: URL
+                switch checkpoint {
+                case .claimed(let folder, _, _, true) where !duringDeletionIntent: holding = folder
+                case .deleting(let folder) where duringDeletionIntent: holding = folder
+                default: return
+                }
+                let handle = try FileHandle(forWritingTo: holding.appendingPathComponent("source/child"))
+                try handle.write(contentsOf: Data("new".utf8))
+                try handle.close()
+            })
         #expect(throws: (any Error).self) { try receipt.removeSource(afterVerifying: target) }
         #expect(s.read("source/child") == "new" && s.read("source/sibling") == "keep")
         #expect(s.read("copy/child") == "old" && s.read("copy/sibling") == "keep")
@@ -566,13 +569,15 @@ struct RecoveryInterruptionTests {
         let source = try s.file("source", "original")
         let target = try s.file("target", "original")
         let stages = TransferStageJournal(folder: s.path("stages"))
-        let receipt = try LocalMoveRemovalReceipt(source: source, onCheckpoint: { checkpoint in
-            try stages.checkpoint(checkpoint)
-            if case .claimed(_, _, _, true) = checkpoint {
-                try Data("arrival".utf8).write(to: source, options: .withoutOverwriting)
-                try Data("changed".utf8).write(to: target)
-            }
-        })
+        let receipt = try LocalMoveRemovalReceipt(
+            source: source,
+            onCheckpoint: { checkpoint in
+                try stages.checkpoint(checkpoint)
+                if case .claimed(_, _, _, true) = checkpoint {
+                    try Data("arrival".utf8).write(to: source, options: .withoutOverwriting)
+                    try Data("changed".utf8).write(to: target)
+                }
+            })
         #expect(throws: LocalMoveRemovalReceipt.Retained.self) { try receipt.removeSource(afterVerifying: target) }
         let record = try #require(try stages.store.all().first)
         #expect(try Data(contentsOf: record.holding.appendingPathComponent("source")) == Data("original".utf8))
@@ -920,7 +925,8 @@ struct RecoveryInterruptionTests {
         let source = try s.file("source", "original")
         let folder = try s.folder("drive")
         let other = try s.file("drive/unrelated", "keep")
-        let journal = JobJournal(id: UUID(), kind: .copy, sources: [source], destination: folder,
+        let journal = JobJournal(
+            id: UUID(), kind: .copy, sources: [source], destination: folder,
             volumeUUID: { $0.path == folder.path ? "backup" : "host" })
         try c.journals.persist(journal)
         c.transferStages = TransferStageJournal(folder: s.path("stages"), volumeUUID: { _ in "host" })

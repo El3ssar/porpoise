@@ -118,7 +118,9 @@ extension ConnectedAvailabilityTests {
             box: .init(clientID: "fixture", clientSecret: "fixture"))
         {
             var calls = 0
-            let result = entry.ifReleased { calls += 1; return 42 }
+            let result = entry.ifReleased {
+                calls += 1; return 42
+            }
             let allowed = entry.provider == .googleDrive || entry.provider == .dropbox
             #expect(calls == (allowed ? 1 : 0))
             #expect(result == (allowed ? 42 : nil))
@@ -199,7 +201,13 @@ struct ConnectedMatrixTests {
         let second = try scratch.file("share/second", "keep")
         let count = Locked(0)
         reopened.beforeShareCheck = { stage in
-            if stage == "removal", count.change({ $0 += 1; return $0 }) == 2 { identity.change { $0 = "C" } }
+            if stage == "removal",
+                count.change({
+                    $0 += 1; return $0
+                }) == 2
+            {
+                identity.change { $0 = "C" }
+            }
         }
         _ = try await reopened.perform(.delete, [first, second])
         #expect(count.value == 2)
@@ -425,7 +433,9 @@ extension ConnectedAcceptanceTests {
             let item = root.appendingPathComponent("new")
             if offline {
                 #expect(source.cached(root)?.first?.name == "cached")
-                await #expect(throws: URLError.self) { try await client.progressivePreview(item, context: .init()) { _ in Issue.record("Stale preview") } }
+                await #expect(throws: URLError.self) {
+                    try await client.progressivePreview(item, context: .init()) { _ in Issue.record("Stale preview") }
+                }
             } else {
                 #expect(end.items.first?.name == "new")
                 var delivered: URL?
@@ -471,7 +481,9 @@ extension ConnectedMatrixTests {
                 try await S3Client.readListing(prefix: "docs/", recursive: false) { query in
                     queries.append(query)
                     if queries.count > 2 { throw URLError(.badServerResponse) }
-                    return Data("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>\(token)</NextContinuationToken></ListBucketResult>".utf8)
+                    return Data(
+                        "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>\(token)</NextContinuationToken></ListBucketResult>"
+                            .utf8)
                 }
             }
             #expect(queries.map { $0["continuation-token"] } == (token.isEmpty ? [nil] : [nil, token]))
@@ -481,9 +493,13 @@ extension ConnectedMatrixTests {
             #expect(query["prefix"] == "docs/" && query["delimiter"] == "/")
             tokens.append(query["continuation-token"])
             if tokens.count == 1 {
-                return Data("<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><Contents><Key>docs/start.txt</Key><Size>2</Size><ETag>a</ETag></Contents></ListBucketResult>".utf8)
+                return Data(
+                    "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken><Contents><Key>docs/start.txt</Key><Size>2</Size><ETag>a</ETag></Contents></ListBucketResult>"
+                        .utf8)
             }
-            return Data("<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>docs/file.txt</Key><Size>5</Size><ETag>a</ETag></Contents></ListBucketResult>".utf8)
+            return Data(
+                "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>docs/file.txt</Key><Size>5</Size><ETag>a</ETag></Contents></ListBucketResult>"
+                    .utf8)
         }
         #expect(tokens == [nil, "next"])
         #expect(rows.map(\.key) == ["docs/start.txt", "docs/file.txt"])
@@ -514,7 +530,8 @@ extension ConnectedMatrixTests {
         let target = try scratch.folder("share/sub")
         if phase == "child" {
             let remote = try #require(URL(string: "gdrive://" + UUID().uuidString.lowercased() + "/"))
-            let provider = try ConnectedOutageTests.smallCopyProvider(root: remote, scratch: scratch.url, download: { _ in Issue.record("Unexpected child download") })
+            let provider = try ConnectedOutageTests.smallCopyProvider(
+                root: remote, scratch: scratch.url, download: { _ in Issue.record("Unexpected child download") })
             RemoteFS.use(provider, for: remote)
             defer { RemoteFS.use(nil, for: remote) }
             let sources = ["one", "two"].map { remote.appendingPathComponent($0) }
@@ -792,7 +809,9 @@ extension ConnectedMatrixTests {
         """
     }
 
-    nonisolated private static func matchesRemote(_ arguments: [String], scheme: String, host: String, folder: String, file: String?, scratch: URL) -> Bool {
+    nonisolated private static func matchesRemote(_ arguments: [String], scheme: String, host: String, folder: String, file: String?, scratch: URL)
+        -> Bool
+    {
         let path = "/" + folder
         switch scheme {
         case "adb":
@@ -804,15 +823,18 @@ extension ConnectedMatrixTests {
             let script: String
             if let file {
                 let item = "'./" + file + "'"
-                script = "cd '" + path + "' && "
+                script =
+                    "cd '" + path + "' && "
                     + "if [ -L \(item) ] && [ -f \(item) ]; then tar -chf - \(item); else tar -cf - \(item); fi"
             } else {
                 script = Self.expectedListing("'" + path + "'")
             }
             guard arguments.suffix(3) == ["--", host, "sh -c " + Self.quotedCommand(script)] else { return false }
             let hash = host == "example.invalid" ? "c8fdcd8b54091b23" : "3a79fe4e99a34732"
-            let options = ["-o", "ControlMaster=auto", "-o", "ControlPath=" + scratch.path + "/cm-" + hash,
-                           "-o", "ControlPersist=180", "-o", "ConnectTimeout=12", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30"]
+            let options = [
+                "-o", "ControlMaster=auto", "-o", "ControlPath=" + scratch.path + "/cm-" + hash,
+                "-o", "ControlPersist=180", "-o", "ConnectTimeout=12", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
+            ]
             return arguments.dropLast(3).elementsEqual(options)
         case "ftp", "ftps":
             var options = ["-s", "-S", "--globoff", "--connect-timeout", "15"]
@@ -833,20 +855,27 @@ extension ConnectedMatrixTests {
             let args: [String]
             switch scheme {
             case "adb":
-                args = ["-s", "example.invalid"] + (file == nil ? ["shell", "ls -la '/data/'"] : ["pull", "/data/entry.txt", try scratch.folder("stage").path])
+                args =
+                    ["-s", "example.invalid"]
+                    + (file == nil ? ["shell", "ls -la '/data/'"] : ["pull", "/data/entry.txt", try scratch.folder("stage").path])
             case "sftp":
-                let script = file == nil ? Self.expectedListing("'/data'") :
-                    "cd '/data' && if [ -L './entry.txt' ] && [ -f './entry.txt' ]; then tar -chf - './entry.txt'; else tar -cf - './entry.txt'; fi"
-                args = ["-o", "ControlMaster=auto", "-o", "ControlPath=" + scratch.url.path + "/cm-c8fdcd8b54091b23",
-                        "-o", "ControlPersist=180", "-o", "ConnectTimeout=12", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
-                        "--", "example.invalid", "sh -c " + Self.quotedCommand(script)]
+                let script =
+                    file == nil
+                    ? Self.expectedListing("'/data'")
+                    : "cd '/data' && if [ -L './entry.txt' ] && [ -f './entry.txt' ]; then tar -chf - './entry.txt'; else tar -cf - './entry.txt'; fi"
+                args = [
+                    "-o", "ControlMaster=auto", "-o", "ControlPath=" + scratch.url.path + "/cm-c8fdcd8b54091b23",
+                    "-o", "ControlPersist=180", "-o", "ConnectTimeout=12", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30",
+                    "--", "example.invalid", "sh -c " + Self.quotedCommand(script),
+                ]
                 for index in stride(from: 1, to: 12, by: 2) {
                     var bad = args
                     bad[index] = String(args[index].prefix(while: { $0 != "=" })) + "=invalid"
                     #expect(!matches(bad))
                 }
             default:
-                args = ["-s", "-S", "--globoff", "--connect-timeout", "15"] + (scheme == "ftps" ? ["--ssl-reqd"] : [])
+                args =
+                    ["-s", "-S", "--globoff", "--connect-timeout", "15"] + (scheme == "ftps" ? ["--ssl-reqd"] : [])
                     + ["ftp://example.invalid/data/" + (file ?? "")]
             }
             #expect(matches(args))
@@ -875,16 +904,21 @@ extension ConnectedMatrixTests {
         }
         let tar = Self.archive(name: name, data: data)
         let extracted = Locked(false)
-        let adapter = try ConnectedOutageTests.adapter(root: root, scratch: scratch.url, extract: { input, staging in
-            try #require(scheme == "sftp")
-            try #require(try Data(contentsOf: input) == tar)
-            try #require(staging.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
-            try data.write(to: staging.appendingPathComponent(name))
-            extracted.change { $0 = true }
-        }) { action, arguments in
+        let adapter = try ConnectedOutageTests.adapter(
+            root: root, scratch: scratch.url,
+            extract: { input, staging in
+                try #require(scheme == "sftp")
+                try #require(try Data(contentsOf: input) == tar)
+                try #require(staging.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
+                try data.write(to: staging.appendingPathComponent(name))
+                extracted.change { $0 = true }
+            }
+        ) { action, arguments in
             try #require(action == "list" || action == "download")
-            try #require(Self.matchesRemote(arguments, scheme: scheme, host: "example.invalid", folder: "data",
-                file: action == "list" ? nil : name, scratch: scratch.url))
+            try #require(
+                Self.matchesRemote(
+                    arguments, scheme: scheme, host: "example.invalid", folder: "data",
+                    file: action == "list" ? nil : name, scratch: scratch.url))
             attempts.append(action)
             guard attempts.filter({ $0 == action }).count > 1 else { throw URLError(.notConnectedToInternet) }
             return action == "list" ? Data(listing.utf8) : (scheme == "sftp" ? tar : data)
@@ -940,17 +974,22 @@ extension ConnectedMatrixTests {
             try #require((adapter as? S3Provider)?.client.location == location)
         } else {
             let archives = payloads.map { Self.archive(name: name, data: $0) }
-            adapter = try ConnectedOutageTests.adapter(root: root, scratch: scratch.url, extract: { input, staging in
-                let index = step.value
-                try #require(scheme == "sftp" && index.isMultiple(of: 2))
-                try #require(try Data(contentsOf: input) == archives[index])
-                try #require(staging.resolvingSymlinksInPath().path.hasPrefix(scratch.url.resolvingSymlinksInPath().path + "/"))
-                try payloads[index].write(to: staging.appendingPathComponent(name), options: .withoutOverwriting)
-            }) { action, arguments in
+            adapter = try ConnectedOutageTests.adapter(
+                root: root, scratch: scratch.url,
+                extract: { input, staging in
+                    let index = step.value
+                    try #require(scheme == "sftp" && index.isMultiple(of: 2))
+                    try #require(try Data(contentsOf: input) == archives[index])
+                    try #require(staging.resolvingSymlinksInPath().path.hasPrefix(scratch.url.resolvingSymlinksInPath().path + "/"))
+                    try payloads[index].write(to: staging.appendingPathComponent(name), options: .withoutOverwriting)
+                }
+            ) { action, arguments in
                 let index = step.value, bytes = payloads[index]
                 try #require(action == "list" || action == "download")
-                try #require(Self.matchesRemote(arguments, scheme: scheme, host: "example.invalid", folder: "data",
-                                                file: action == "list" ? nil : name, scratch: scratch.url))
+                try #require(
+                    Self.matchesRemote(
+                        arguments, scheme: scheme, host: "example.invalid", folder: "data",
+                        file: action == "list" ? nil : name, scratch: scratch.url))
                 if action == "list" {
                     try #require(scheme == "ftp" || scheme == "ftps")
                     return Data("-rw-r--r-- 1 owner group \(bytes.count) Jan 12 2025 \(name)\n".utf8)
@@ -974,7 +1013,8 @@ extension ConnectedMatrixTests {
         let messages = Locked<[String]>([]), launches = Locked<[(Int, String, URL)]>([])
         let observer = NotificationCenter.default.addObserver(forName: StatusCenter.message, object: nil, queue: .main) { note in
             if let message = note.object as? String, message.contains(name),
-               message.hasPrefix("Could not open") || message.hasPrefix("Opened a read-only copy") {
+                message.hasPrefix("Could not open") || message.hasPrefix("Opened a read-only copy")
+            {
                 messages.append(message)
             }
         }
@@ -994,8 +1034,7 @@ extension ConnectedMatrixTests {
                 let index = step.value
                 launches.append((index, route, url))
                 // Observe the exact file and permissions synchronously, before returning to the opener.
-                do { try verify(url, bytes: payloads[index], mode: 0o444) }
-                catch { Issue.record("Invalid file supplied to launcher") }
+                do { try verify(url, bytes: payloads[index], mode: 0o444) } catch { Issue.record("Invalid file supplied to launcher") }
             }
         }
         RemoteOpener.openFile = recorder("default")
@@ -1003,8 +1042,7 @@ extension ConnectedMatrixTests {
         for index in payloads.indices {
             step.change { $0 = index }
             let route = index == 1 || index == 2 ? "explicit" : "default"
-            if route == "explicit" { RemoteOpener.open(item, using: recorder(route)) }
-            else { RemoteOpener.open(item) }
+            if route == "explicit" { RemoteOpener.open(item, using: recorder(route)) } else { RemoteOpener.open(item) }
             try #require(await poll(timeout: 10) { messages.value.count > index })
             try #require(messages.value.count == index + 1 && transfers.value.contains(index))
             for prior in saved {
@@ -1058,7 +1096,8 @@ extension ConnectedMatrixTests {
     func concreteCloudListingRetainsRowsUntilReconnect(_ provider: CloudProvider) async throws {
         let scratch = try Scratch(), account = UUID(), id = UUID().uuidString
         func location(_ name: String) -> URL {
-            provider == .googleDrive ? DriveLocation(accountID: account, collection: .folder(name)).url
+            provider == .googleDrive
+                ? DriveLocation(accountID: account, collection: .folder(name)).url
                 : DropboxLocation(accountID: account, itemID: "id:" + name).url
         }
         let otherID = UUID().uuidString
@@ -1076,10 +1115,13 @@ extension ConnectedMatrixTests {
                 invalid.setValue(incorrect, forHTTPHeaderField: "Authorization")
                 #expect(!ConnectedCloudRequest.lists(invalid, provider: provider, account: account, folder: folder))
             }
-            let scopes = provider == .dropbox ? ["Dropbox-API-Path-Root", "Dropbox-API-Select-User", "Dropbox-API-Select-Admin"] : ["X-Goog-Drive-Resource-Keys"]
+            let scopes =
+                provider == .dropbox
+                ? ["Dropbox-API-Path-Root", "Dropbox-API-Select-User", "Dropbox-API-Select-Admin"] : ["X-Goog-Drive-Resource-Keys"]
             for field in scopes {
                 var scoped = request
-                scoped.setValue(field == "Dropbox-API-Path-Root" ? #"{".tag":"namespace_id","namespace_id":"12345"}"# : "other", forHTTPHeaderField: field)
+                scoped.setValue(
+                    field == "Dropbox-API-Path-Root" ? #"{".tag":"namespace_id","namespace_id":"12345"}"# : "other", forHTTPHeaderField: field)
                 #expect(!ConnectedCloudRequest.lists(scoped, provider: provider, account: account, folder: folder))
             }
             #expect(!ConnectedCloudRequest.lists(request, provider: provider, account: account, folder: current == 2 ? id : otherID))
@@ -1165,7 +1207,9 @@ extension ConnectedMatrixTests {
 
     private func checkCloudPreview(_ provider: CloudProvider, fault: String, headerFault: Bool) async throws {
         let scratch = try Scratch(), id = UUID(), name = UUID().uuidString
-        let item = provider == .googleDrive ? DriveLocation(accountID: id, collection: .folder(name)).url
+        let item =
+            provider == .googleDrive
+            ? DriveLocation(accountID: id, collection: .folder(name)).url
             : DropboxLocation(accountID: id, itemID: "id:" + name).url
         let expected = Data(UUID().uuidString.utf8)
         let revision = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -1175,43 +1219,59 @@ extension ConnectedMatrixTests {
         let rejectedInitial = Locked(false)
         let verifiedAfterRetry = Locked(false), rejectedRetry = Locked(false)
         let different = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let checksum = provider == .dropbox ? DropboxContentHash.hash(expected) : try DriveClient.md5(try scratch.file("original", String(decoding: expected, as: UTF8.self)))
-        let adapter = try ConnectedOutageTests.cloudAdapter(item: item, scratch: scratch.url, bytes: expected, revision: revision) { request, data, response in
+        let checksum =
+            provider == .dropbox
+            ? DropboxContentHash.hash(expected) : try DriveClient.md5(try scratch.file("original", String(decoding: expected, as: UTF8.self)))
+        let adapter = try ConnectedOutageTests.cloudAdapter(item: item, scratch: scratch.url, bytes: expected, revision: revision) {
+            request, data, response in
             let phase = stage.value
             if phase == -1 && rejectedInitial.value {
                 Issue.record("Initial identity mismatch must stop further dispatch")
                 throw URLError(.badServerResponse)
             }
-            let media = try #require(ConnectedCloudRequest.preview(request, provider: provider, account: id, item: name, revision: revision, size: expected.count))
+            let media = try #require(
+                ConnectedCloudRequest.preview(request, provider: provider, account: id, item: name, revision: revision, size: expected.count))
             if provider == .dropbox && media {
                 try #require(metadata.value > 0)
                 for incorrect in ["unrelated", name, "id:" + name] {
                     var wrong = request
                     let encoded = try JSONSerialization.data(withJSONObject: ["path": "rev:" + incorrect])
                     wrong.setValue(String(decoding: encoded, as: UTF8.self), forHTTPHeaderField: "Dropbox-API-Arg")
-                    #expect(ConnectedCloudRequest.preview(wrong, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil)
+                    #expect(
+                        ConnectedCloudRequest.preview(wrong, provider: provider, account: id, item: name, revision: revision, size: expected.count)
+                            == nil)
                 }
             } else {
-                #expect(ConnectedCloudRequest.preview(request, provider: provider, account: id, item: "wrong", revision: revision, size: expected.count) == nil)
+                #expect(
+                    ConnectedCloudRequest.preview(request, provider: provider, account: id, item: "wrong", revision: revision, size: expected.count)
+                        == nil)
             }
             for key in ["Authorization", "Dropbox-API-Path-Root", "X-Goog-Drive-Resource-Keys", "Range"] {
                 var swapped = request
                 let value = key == "Authorization" ? "Bearer " + ConnectedCloudRequest.fixtureMarker(provider, UUID()) : "wrong"
                 swapped.setValue(value, forHTTPHeaderField: key)
-                #expect(ConnectedCloudRequest.preview(swapped, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil)
+                #expect(
+                    ConnectedCloudRequest.preview(swapped, provider: provider, account: id, item: name, revision: revision, size: expected.count)
+                        == nil)
             }
             var malformed = request
             malformed.setValue(nil, forHTTPHeaderField: "Authorization")
-            #expect(ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil)
+            #expect(
+                ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil
+            )
             malformed = request
             malformed.httpMethod = "DELETE"
-            #expect(ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil)
+            #expect(
+                ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil
+            )
             malformed = request
             let original = try #require(request.url)
             var components = try #require(URLComponents(url: original, resolvingAgainstBaseURL: false))
             components.host = "other.invalid"
             malformed.url = components.url
-            #expect(ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil)
+            #expect(
+                ConnectedCloudRequest.preview(malformed, provider: provider, account: id, item: name, revision: revision, size: expected.count) == nil
+            )
             try #require(response.url == request.url)
             let dropbox = provider == .dropbox
             func newMetadata(_ object: [String: Any]) throws -> (Data, HTTPURLResponse) {
@@ -1277,7 +1337,9 @@ extension ConnectedMatrixTests {
                 if !media { return (data, response) }
             }
             try #require(data == expected && response.statusCode == (dropbox ? 206 : 200))
-            let attempt = requests.change { $0 += 1; return $0 }
+            let attempt = requests.change {
+                $0 += 1; return $0
+            }
             try #require(attempt == phase + 1)
             guard phase == 0 else { return (data, response) }
             if fault == "offline" {
@@ -1479,25 +1541,31 @@ extension ConnectedMatrixTests {
 
 #if M10_OUTAGES
 extension ConnectedMatrixTests {
-    nonisolated private static func matchesS3(_ request: URLRequest, _ location: S3Location, method: String, key: String = "", listing: Bool = false) -> Bool {
+    nonisolated private static func matchesS3(_ request: URLRequest, _ location: S3Location, method: String, key: String = "", listing: Bool = false)
+        -> Bool
+    {
         guard let url = request.url, let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              request.httpMethod == method, request.httpBody == nil, request.httpBodyStream == nil,
-              request.value(forHTTPHeaderField: "Authorization") == nil,
-              c.scheme == "https", c.percentEncodedHost == location.endpoint.host, c.port == location.endpoint.port,
-              c.user == nil, c.password == nil, c.fragment == nil,
-              c.percentEncodedPath == "/" + location.bucket + "/" + key else { return false }
+            request.httpMethod == method, request.httpBody == nil, request.httpBodyStream == nil,
+            request.value(forHTTPHeaderField: "Authorization") == nil,
+            c.scheme == "https", c.percentEncodedHost == location.endpoint.host, c.port == location.endpoint.port,
+            c.user == nil, c.password == nil, c.fragment == nil,
+            c.percentEncodedPath == "/" + location.bucket + "/" + key
+        else { return false }
         if !listing { return (c.percentEncodedQuery ?? "").isEmpty }
         let expected = ["list-type": "2", "prefix": location.key, "encoding-type": "url", "delimiter": "/"]
         guard method == "GET", let items = c.queryItems, items.count == expected.count,
-              Set(items.map(\.name)) == Set(expected.keys) else { return false }
+            Set(items.map(\.name)) == Set(expected.keys)
+        else { return false }
         return items.allSatisfy { $0.value == expected[$0.name] }
     }
 
     @Test func s3RequestIdentityControls() throws {
         let location = S3Location(bucket: "fixture", endpoint: URL(string: "https://example.invalid"), accountID: UUID())
         for method in ["HEAD", "GET"] {
-            for origin in ["https://example.invalid/fixture/", "https://other.invalid/fixture/", "https://example.invalid/wrong/",
-                           "https://example.invalid/fixture/folder/", "https://example.invalid:8000/fixture/", "http://example.invalid/fixture/"] {
+            for origin in [
+                "https://example.invalid/fixture/", "https://other.invalid/fixture/", "https://example.invalid/wrong/",
+                "https://example.invalid/fixture/folder/", "https://example.invalid:8000/fixture/", "http://example.invalid/fixture/",
+            ] {
                 let correct = origin == "https://example.invalid/fixture/"
                 var request = URLRequest(url: try #require(URL(string: origin + "file.txt")))
                 request.httpMethod = method
@@ -1531,7 +1599,9 @@ extension ConnectedMatrixTests {
             } else if Self.matchesS3(request, location, method: "GET", listing: true) {
                 calls.append("list")
                 if calls.value.count == 1 { throw URLError(.notConnectedToInternet) }
-                body = Data("<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>\(name)</Key><Size>\(bytes.count)</Size><ETag>\"first\"</ETag></Contents></ListBucketResult>".utf8)
+                body = Data(
+                    "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>\(name)</Key><Size>\(bytes.count)</Size><ETag>\"first\"</ETag></Contents></ListBucketResult>"
+                        .utf8)
                 headers = ["Content-Length": String(body.count)]
             } else {
                 try #require(Self.matchesS3(request, location, method: "GET", key: name))
@@ -1563,7 +1633,7 @@ extension ConnectedMatrixTests {
                 S3Location(bucket: "fixture", key: name, endpoint: URL(string: "https://other.invalid"), accountID: location.accountID),
                 S3Location(bucket: "wrong", key: name, endpoint: location.endpoint, accountID: location.accountID),
                 S3Location(bucket: "fixture", key: name, endpoint: location.endpoint, accountID: UUID()),
-                S3Location(bucket: "fixture", key: name, endpoint: location.endpoint, region: "us-west-2", accountID: location.accountID)
+                S3Location(bucket: "fixture", key: name, endpoint: location.endpoint, region: "us-west-2", accountID: location.accountID),
             ] {
                 #expect(throws: (any Error).self) { try provider.download(wrong.url, into: destination) }
                 #expect(calls.value == ["list", "list"])
@@ -1658,8 +1728,10 @@ struct DropboxMoveRestartTests {
             return values == [".tag": "namespace_id", "namespace_id": expected]
         }
         if targetNamespace != nil {
-            for bad in [nil, "", "invalid", #"{"namespace_id":"222"}"#, #"{".tag":"root","namespace_id":"222"}"#,
-                        #"{".tag":"namespace_id","namespace_id":"333"}"#] as [String?] {
+            for bad in [
+                nil, "", "invalid", #"{"namespace_id":"222"}"#, #"{".tag":"root","namespace_id":"222"}"#,
+                #"{".tag":"namespace_id","namespace_id":"333"}"#,
+            ] as [String?] {
                 #expect(!matchesScope(bad, targetNamespace))
             }
         }
@@ -1674,7 +1746,9 @@ struct DropboxMoveRestartTests {
         let folder = DropboxLocation(accountID: account, itemID: nested ? selected.id : "", namespaceID: targetNamespace).url
         let folderReads = Locked(0)
         let filename = nested || variant.hasPrefix("Mixed") ? "Source.TXT" : "source.txt"
-        let path = nested ? (variant == "NestedSibling" ? "/Docs/Selected-other/Source.TXT" : "/Docs/Selected/Source.TXT")
+        let path =
+            nested
+            ? (variant == "NestedSibling" ? "/Docs/Selected-other/Source.TXT" : "/Docs/Selected/Source.TXT")
             : variant == "Path" ? "/elsewhere/source.txt" : "/" + filename
         let corruptCase: @Sendable (DropboxItem, String, String) -> DropboxItem = { original, point, prefix in
             var value = original
@@ -1698,18 +1772,21 @@ struct DropboxMoveRestartTests {
         let stamp = Date(timeIntervalSince1970: 1_700_000_000)
         let stagedBytes = variant == "UnrelatedStage" ? altered : bytes
         let content = variant == "Bytes" ? altered : stagedBytes
-        let result = DropboxItem(id: mutation && variant != "MoveV2WrongID" ? "id:source" : "id:completed",
-                                 name: filename, path: path, rev: mutation ? "old" : "new",
-                                 size: Int64(content.count), contentHash: DropboxContentHash.hash(content))
+        let result = DropboxItem(
+            id: mutation && variant != "MoveV2WrongID" ? "id:source" : "id:completed",
+            name: filename, path: path, rev: mutation ? "old" : "new",
+            size: Int64(content.count), contentHash: DropboxContentHash.hash(content))
         let requests = Locked<[String]>([])
         let base = URL(string: "https://fixture.invalid")!
-        let config = DropboxConfiguration(appKey: "fixture", loopbackPort: 0, authorizationURL: base,
-                                          tokenURL: base.appendingPathComponent("token"), apiURL: base,
-                                          contentURL: base, notifyURL: base)
+        let config = DropboxConfiguration(
+            appKey: "fixture", loopbackPort: 0, authorizationURL: base,
+            tokenURL: base.appendingPathComponent("token"), apiURL: base,
+            contentURL: base, notifyURL: base)
         let independent = try #require(UUID(uuidString: env["M10_MOVE_ORIGIN"] ?? ""))
         let originalAccount = scopedStage ? account : independent
-        let origin = DropboxItem(id: "id:source", name: filename, path: "/prior/" + filename, rev: "old",
-                                 size: Int64(bytes.count), contentHash: DropboxContentHash.hash(bytes))
+        let origin = DropboxItem(
+            id: "id:source", name: filename, path: "/prior/" + filename, rev: "old",
+            size: Int64(bytes.count), contentHash: DropboxContentHash.hash(bytes))
         let remote = DropboxLocation(accountID: originalAccount, itemID: origin.id, namespaceID: sourceNamespace).url
         let control = JobControl()
         let journals = Locked<[URL: Data]>([:])
@@ -1750,8 +1827,9 @@ struct DropboxMoveRestartTests {
         // A distinct retained local move into the same folder must survive a sibling's refusal.
         let goodSource = root.appendingPathComponent("sibling.txt")
         let goodBytes = Data(("valid-" + batch.uuidString).utf8)
-        let goodItem = DropboxItem(id: "id:valid-sibling", name: "sibling.txt", path: "/sibling.txt", rev: "valid",
-                                   size: Int64(goodBytes.count), contentHash: DropboxContentHash.hash(goodBytes))
+        let goodItem = DropboxItem(
+            id: "id:valid-sibling", name: "sibling.txt", path: "/sibling.txt", rev: "valid",
+            size: Int64(goodBytes.count), contentHash: DropboxContentHash.hash(goodBytes))
         let goodTarget = DropboxLocation(accountID: account, itemID: goodItem.id).url
         // Scoped source requests share the destination transport and must count only once.
         let dispatches = Locked<[String]>([])
@@ -1760,7 +1838,8 @@ struct DropboxMoveRestartTests {
                 dispatches.append(originTransport ? "source-token" : "target-token")
                 return
             }
-            let sourceRequest = originTransport || (scopedStage && matchesScope(request.value(forHTTPHeaderField: "Dropbox-API-Path-Root"), sourceNamespace))
+            let sourceRequest =
+                originTransport || (scopedStage && matchesScope(request.value(forHTTPHeaderField: "Dropbox-API-Path-Root"), sourceNamespace))
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let item = body?["path"] as? String
             switch request.url?.path {
@@ -1791,7 +1870,7 @@ struct DropboxMoveRestartTests {
                 let expected: [String: [Int]] = [
                     "FirstSource": [1, 0, 0], "Source": [2, 0, 2],
                     "FirstParent": [initial, 1, 0], "Parent": [initial, 2, 1],
-                    "FirstTarget": [initial, 0, 1], "Target": [initial, 0, 2]
+                    "FirstTarget": [initial, 0, 1], "Target": [initial, 0, 2],
                 ]
                 let counts = readCounts()
                 try #require(counts == expected[boundary])
@@ -1824,7 +1903,9 @@ struct DropboxMoveRestartTests {
                 remoteBytes.change { $0 = nil }
                 return (try JSONEncoder().encode(["metadata": origin]), response)
             }
-            let read = originReads.change { $0 += 1; return $0 }
+            let read = originReads.change {
+                $0 += 1; return $0
+            }
             if read == 1 { try verifyBoundary("FirstSource") }
             if read == 2 {
                 #expect(requests.value.count == 2)
@@ -1862,8 +1943,9 @@ struct DropboxMoveRestartTests {
         let sourceMemory = MemoryCredentials()
         try sourceMemory.save("fixture", clientID: config.appKey, accountID: originalAccount)
         let sourceTokens = DropboxTokens.session(configuration: config, accountID: originalAccount, credentials: sourceMemory, http: originHTTP)
-        let originClient = DropboxClient(accountID: originalAccount, configuration: config, tokens: sourceTokens,
-                                         namespaceID: sourceNamespace, directory: scopedStage ? root : root.appendingPathComponent("origin"), http: originHTTP)
+        let originClient = DropboxClient(
+            accountID: originalAccount, configuration: config, tokens: sourceTokens,
+            namespaceID: sourceNamespace, directory: scopedStage ? root : root.appendingPathComponent("origin"), http: originHTTP)
         let sourceProvider = DropboxProvider(client: originClient)
         let sourceJournal = try sourceProvider.transferJournal(remote)
         let owned = sourceJournal.folder.appendingPathComponent("Sources").appendingPathComponent(operation.uuidString)
@@ -1879,7 +1961,8 @@ struct DropboxMoveRestartTests {
         let linkName = "../" + String(batch.uuidString.prefix(bytes.count - 3))
         let linkTarget = owned.deletingLastPathComponent().appendingPathComponent(String(linkName.dropFirst(3)))
         if staged { stagedFile.change { $0 = file } }
-        let source = sameAccount ? DropboxLocation(accountID: account, itemID: origin.id, namespaceID: scopedNative ? "222" : nil).url : staged ? remote : file
+        let source =
+            sameAccount ? DropboxLocation(accountID: account, itemID: origin.id, namespaceID: scopedNative ? "222" : nil).url : staged ? remote : file
         let http = CloudHTTPTransport(send: { request in
             recordDispatch(request, false)
             try #require(!control.isInterrupted && stopped.value == nil)
@@ -1907,7 +1990,9 @@ struct DropboxMoveRestartTests {
                 return (try JSONEncoder().encode(goodItem), response)
             }
             if nested && itemID == selected.id {
-                let read = folderReads.change { $0 += 1; return $0 }
+                let read = folderReads.change {
+                    $0 += 1; return $0
+                }
                 try verifyBoundary(read == 1 ? "FirstParent" : "Parent")
                 var parent = selected
                 let prefix = read == 1 ? "NestedFirst" : "NestedLate"
@@ -1986,8 +2071,9 @@ struct DropboxMoveRestartTests {
         let memory = RestartMarkers(session: child, marker: root.appendingPathComponent("synthetic-session-marker"))
         try memory.save("fixture", clientID: config.appKey, accountID: account)
         let tokens = DropboxTokens.session(configuration: config, accountID: account, credentials: memory, http: http)
-        let client = DropboxClient(accountID: account, configuration: config, tokens: tokens,
-                                   namespaceID: baseNamespace, directory: root, http: http)
+        let client = DropboxClient(
+            accountID: account, configuration: config, tokens: tokens,
+            namespaceID: baseNamespace, directory: root, http: http)
         let provider = DropboxProvider(client: client)
         if differentNamespace || alternateBase { provider.setActive(false) }
         let targetClient = try provider.scoped(folder)
@@ -2086,8 +2172,7 @@ struct DropboxMoveRestartTests {
             if variant.hasPrefix("NestedIntent") {
                 let changed = corruptCase(result, "Intent", "Nested")
                 try #require(changed.pathDisplay != path)
-                if mutation { upload.destination = changed.pathDisplay }
-                else { upload.path = try #require(changed.pathDisplay) }
+                if mutation { upload.destination = changed.pathDisplay } else { upload.path = try #require(changed.pathDisplay) }
             }
             if variant.hasPrefix("NestedPartSaved") { upload.result = corruptCase(result, "Saved", "NestedPart") }
             if variant == "NestedSavedLower" { upload.result?.pathLower = path }
@@ -2195,8 +2280,9 @@ struct DropboxMoveRestartTests {
                 }
                 if phase == "committed" || variant.hasSuffix("Removed") {
                     record.targetURL = target
-                    record.receipt = .init(url: target, snapshot: .init(item: targetClient.contentSource.remoteItem(result)),
-                                           sourceRemoved: variant != "MoveV2NoRemoval")
+                    record.receipt = .init(
+                        url: target, snapshot: .init(item: targetClient.contentSource.remoteItem(result)),
+                        sourceRemoved: variant != "MoveV2NoRemoval")
                 }
                 if sameAccount { record.sourceFingerprint = nil }
             }
@@ -2472,7 +2558,10 @@ struct DropboxMoveRestartTests {
             }
         }
         let afterCrash = variant.hasPrefix("Crash") && env["M10_STAGE"] == "reopen"
-        if sameAccount && (afterCrash || variant == "KnownValid" || variant == "MixedValid" || variant == "MoveV2Valid" || variant == "NestedValid" || variant == "ScopedNativeValid") {
+        if sameAccount
+            && (afterCrash || variant == "KnownValid" || variant == "MixedValid" || variant == "MoveV2Valid" || variant == "NestedValid"
+                || variant == "ScopedNativeValid")
+        {
             try #require(sameAccount)
             if !throughRun { #expect(try job.transfer(source, into: folder) == target) }
             #expect(dispatches.value == successfulDispatches)
@@ -2482,7 +2571,9 @@ struct DropboxMoveRestartTests {
             #expect(saved.phase == .done && saved.receipt?.sourceRemoved == true)
             #expect(saved.targetURL == target && job.completed[source] == target)
             #expect(replacements.value.last == .done && !replacements.value.contains(.sourceRemovalPending))
-        } else if afterCrash || variant == "CancelDone" || variant == "KnownValid" || variant == "MixedValid" || variant == "ReplaceValid" || variant == "Valid" || variant == "NestedValid" || variant == "ScopedStageValid" {
+        } else if afterCrash || variant == "CancelDone" || variant == "KnownValid" || variant == "MixedValid" || variant == "ReplaceValid"
+            || variant == "Valid" || variant == "NestedValid" || variant == "ScopedStageValid"
+        {
             if !throughRun { #expect(try job.transfer(source, into: folder) == target) }
             #expect(dispatches.value == successfulDispatches)
             if staged {
@@ -2547,13 +2638,13 @@ struct DropboxMoveRestartTests {
                     "HardLinkSeed": [0, 0, 0], "HardLinkFirstSource": [1, 0, 0], "HardLinkSource": [2, 0, 2],
                     "HardLinkFirstTarget": [1, 0, 1], "HardLinkTarget": [1, 0, 2],
                     "HardLinkFirstParent": [1, 1, 0], "HardLinkParent": [1, 2, 1],
-                    "HardLinkNestedFirstTarget": [1, 1, 1], "HardLinkNestedTarget": [1, 2, 2]
+                    "HardLinkNestedFirstTarget": [1, 1, 1], "HardLinkNestedTarget": [1, 2, 2],
                 ]
                 let allowed: [String: [String]] = [
                     "HardLinkSeed": [], "HardLinkFirstSource": sourceStart, "HardLinkSource": bothConfirmations + ["source"],
                     "HardLinkFirstParent": Array(firstConfirmation.dropLast()), "HardLinkParent": Array(bothConfirmations.dropLast()),
                     "HardLinkFirstTarget": firstConfirmation, "HardLinkTarget": bothConfirmations,
-                    "HardLinkNestedFirstTarget": firstConfirmation, "HardLinkNestedTarget": bothConfirmations
+                    "HardLinkNestedFirstTarget": firstConfirmation, "HardLinkNestedTarget": bothConfirmations,
                 ]
                 #expect(readCounts() == expected[variant])
                 #expect(dispatches.value == allowed[variant])
@@ -2563,7 +2654,9 @@ struct DropboxMoveRestartTests {
                 #expect(try Data(contentsOf: linkTarget) == bytes)
             }
             if variant == "LinkedSources" {
-                #expect(try FileManager.default.destinationOfSymbolicLink(atPath: owned.deletingLastPathComponent().path) == root.appendingPathComponent("separate").path)
+                #expect(
+                    try FileManager.default.destinationOfSymbolicLink(atPath: owned.deletingLastPathComponent().path)
+                        == root.appendingPathComponent("separate").path)
             }
             if variant == "LinkedStage" {
                 #expect(try FileManager.default.destinationOfSymbolicLink(atPath: owned.path) == sibling.path)
@@ -2597,24 +2690,26 @@ struct DropboxMoveRestartTests {
 private enum UploadWire {
     static func argument(_ request: URLRequest, route: String) -> [String: Any]? {
         guard ["start", "append_v2", "finish"].contains(route), request.httpMethod == "POST",
-              request.url?.absoluteString == "https://fixture.invalid/files/upload_session/" + route,
-              request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream",
-              request.httpBodyStream == nil,
-              let header = request.value(forHTTPHeaderField: "Dropbox-API-Arg"),
-              let object = try? JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any]
+            request.url?.absoluteString == "https://fixture.invalid/files/upload_session/" + route,
+            request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream",
+            request.httpBodyStream == nil,
+            let header = request.value(forHTTPHeaderField: "Dropbox-API-Arg"),
+            let object = try? JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any]
         else { return nil }
         switch route {
         case "start":
             guard object.count == 1, flag(object["close"], false) else { return nil }
         default:
             guard let cursor = object["cursor"] as? [String: Any],
-                  let offset = cursor["offset"] as? NSNumber, CFGetTypeID(offset) != CFBooleanGetTypeID(),
-                  ["s", "i", "l", "q", "S", "I", "L", "Q"].contains(String(cString: offset.objCType)),
-                  let count = offset as? Int, count >= 0 else { return nil }
+                let offset = cursor["offset"] as? NSNumber, CFGetTypeID(offset) != CFBooleanGetTypeID(),
+                ["s", "i", "l", "q", "S", "I", "L", "Q"].contains(String(cString: offset.objCType)),
+                let count = offset as? Int, count >= 0
+            else { return nil }
             if route == "append_v2", let close = object["close"], !flag(close, false) { return nil }
             if route == "finish" {
                 guard let commit = object["commit"] as? [String: Any],
-                      flag(commit["strict_conflict"], true), flag(commit["autorename"], false) else { return nil }
+                    flag(commit["strict_conflict"], true), flag(commit["autorename"], false)
+                else { return nil }
             }
         }
         return object
@@ -2632,8 +2727,10 @@ private enum UploadWire {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            func valid(_ offset: String = "0", _ close: String = "false",
-                       _ rename: String = "false", _ strict: String = "true") -> Bool {
+            func valid(
+                _ offset: String = "0", _ close: String = "false",
+                _ rename: String = "false", _ strict: String = "true"
+            ) -> Bool {
                 let cursor = #"{"session_id":"fixture","offset":\#(offset)}"#
                 let commit = #"{"mode":{".tag":"add"},"path":"/file","autorename":\#(rename),"strict_conflict":\#(strict)}"#
                 let header: String
@@ -2673,11 +2770,15 @@ private enum UploadWire {
 
 extension ConnectedMatrixTests {
     private nonisolated static var freshCases: [String] {
-        let fields = ["ID", "Name", "Lower", "Display", "Size", "Hash", "Revision", "Folder", "Deleted",
-                      "CaseLower", "CaseDisplay", "MissingID", "MissingName", "MissingLower", "MissingDisplay", "MissingSize", "MissingHash", "MissingRevision"]
-        let ordinary = ["start", "valid", "untagged", "identity", "lost"] + ["Finish", "First", "Final"].flatMap { point in
-            fields.filter { point != "Finish" || $0 != "ID" }.map { point + $0 }
-        }
+        let fields = [
+            "ID", "Name", "Lower", "Display", "Size", "Hash", "Revision", "Folder", "Deleted",
+            "CaseLower", "CaseDisplay", "MissingID", "MissingName", "MissingLower", "MissingDisplay", "MissingSize", "MissingHash", "MissingRevision",
+        ]
+        let ordinary =
+            ["start", "valid", "untagged", "identity", "lost"]
+            + ["Finish", "First", "Final"].flatMap { point in
+                fields.filter { point != "Finish" || $0 != "ID" }.map { point + $0 }
+            }
         let nested = ["Finish", "First", "Final"].flatMap { point in
             (0..<3).flatMap { index in ["Display", "Lower"].map { point + "Part" + String(index) + $0 } }
         }
@@ -2691,11 +2792,12 @@ extension ConnectedMatrixTests {
 
     nonisolated private static func matchesMoveRPC(_ request: URLRequest, route: String, path: String) -> Bool {
         guard request.httpMethod == "POST", request.url?.absoluteString == "https://fixture.invalid/files/" + route,
-              request.value(forHTTPHeaderField: "Content-Type") == "application/json",
-              request.value(forHTTPHeaderField: "Dropbox-API-Path-Root") == nil,
-              let data = request.httpBody, let object = try? JSONSerialization.jsonObject(with: data) as? NSDictionary
+            request.value(forHTTPHeaderField: "Content-Type") == "application/json",
+            request.value(forHTTPHeaderField: "Dropbox-API-Path-Root") == nil,
+            let data = request.httpBody, let object = try? JSONSerialization.jsonObject(with: data) as? NSDictionary
         else { return false }
-        let expected: [String: Any] = route == "list_folder"
+        let expected: [String: Any] =
+            route == "list_folder"
             ? ["path": path, "recursive": false, "include_deleted": true, "limit": 2000]
             : ["path": path, "include_deleted": false]
         for key in ["include_deleted", "recursive"] where expected[key] != nil {
@@ -2711,7 +2813,8 @@ extension ConnectedMatrixTests {
             var request = URLRequest(url: try #require(URL(string: "https://fixture.invalid/files/" + route)))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: Any] = route == "list_folder"
+            let body: [String: Any] =
+                route == "list_folder"
                 ? ["path": target, "recursive": false, "include_deleted": true, "limit": 2000]
                 : ["path": target, "include_deleted": false]
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -2733,20 +2836,23 @@ extension ConnectedMatrixTests {
         let source = try scratch.file("Source.TXT", "incoming")
         let selected = DropboxItem(id: "id:selected", name: "Selected", tag: "folder", path: "/Docs/Selected")
         let folder = DropboxLocation(accountID: account, itemID: nested ? selected.id : "").url
-        let existing = DropboxItem(id: "id:existing", name: "Source.TXT", path: nested ? "/Docs/Selected/Source.TXT" : "/Source.TXT", rev: "old",
-                                   size: 3, contentHash: DropboxContentHash.hash(Data("old".utf8)))
+        let existing = DropboxItem(
+            id: "id:existing", name: "Source.TXT", path: nested ? "/Docs/Selected/Source.TXT" : "/Source.TXT", rev: "old",
+            size: 3, contentHash: DropboxContentHash.hash(Data("old".utf8)))
         let target = DropboxLocation(accountID: account, itemID: existing.id).url
         let base = URL(string: "https://fixture.invalid")!
-        let config = DropboxConfiguration(appKey: "fixture", loopbackPort: 0, authorizationURL: base,
-                                          tokenURL: base.appendingPathComponent("token"), apiURL: base,
-                                          contentURL: base, notifyURL: base)
+        let config = DropboxConfiguration(
+            appKey: "fixture", loopbackPort: 0, authorizationURL: base,
+            tokenURL: base.appendingPathComponent("token"), apiURL: base,
+            contentURL: base, notifyURL: base)
         let storage = Locked<URL?>(nil)
         let starts = Locked(0), finishes = Locked(0), confirmations = Locked(0)
         let uploaded = Locked(Data())
         let bytes = Data("incoming".utf8)
-        let accepted = DropboxItem(id: replacing && scenario != "identity" ? existing.id : "id:created",
-                                   name: existing.name, path: existing.pathDisplay, rev: "new", size: Int64(bytes.count),
-                                   contentHash: DropboxContentHash.hash(bytes))
+        let accepted = DropboxItem(
+            id: replacing && scenario != "identity" ? existing.id : "id:created",
+            name: existing.name, path: existing.pathDisplay, rev: "new", size: Int64(bytes.count),
+            contentHash: DropboxContentHash.hash(bytes))
         let reply: @Sendable (String) throws -> Data = { point in
             var item = accepted
             let field = scenario.hasPrefix(point) ? String(scenario.dropFirst(point.count)) : ""
@@ -2820,7 +2926,9 @@ extension ConnectedMatrixTests {
                     try #require(replacing && Self.matchesMoveRPC(request, route: "get_metadata", path: existing.id))
                     return (try JSONEncoder().encode(existing), response)
                 }
-                let read = confirmations.change { $0 += 1; return $0 }
+                let read = confirmations.change {
+                    $0 += 1; return $0
+                }
                 try #require(read <= 2)
                 let directory = try #require(storage.value)
                 let records = try CloudJournal<CloudTransferRecord>(folder: directory).all()
@@ -2885,8 +2993,9 @@ extension ConnectedMatrixTests {
         storage.change { $0 = journal.folder }
         RemoteFS.use(provider, for: folder)
         defer { RemoteFS.use(nil, for: folder) }
-        let job = RemoteTransferJob(kind: .move, sources: [source], destination: folder,
-                                    control: JobControl(), rule: .replace, options: .init())
+        let job = RemoteTransferJob(
+            kind: .move, sources: [source], destination: folder,
+            control: JobControl(), rule: .replace, options: .init())
         job.cloudBatchID = batch
         if success {
             let destination = DropboxLocation(accountID: account, itemID: accepted.id).url
@@ -2952,18 +3061,25 @@ extension ConnectedMatrixTests {
                     let prefix = expectedPath.value + "/"
                     try #require(Self.matchesS3(request, location.replacingKey(prefix), method: "GET", listing: true))
                     let name = try list()
-                    let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>\(prefix)\(name)</Key><Size>1</Size><ETag>\"first\"</ETag></Contents></ListBucketResult>"
+                    let xml =
+                        "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>\(prefix)\(name)</Key><Size>1</Size><ETag>\"first\"</ETag></Contents></ListBucketResult>"
                     return (Data(xml.utf8), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
                 }
                 try #require((adapter as? S3Provider)?.client.location == location)
             } else {
-                adapter = try ConnectedOutageTests.adapter(root: root, scratch: scratch.url, extract: { _, _ in
-                    Issue.record("Unexpected extraction")
-                }) { action, arguments in
+                adapter = try ConnectedOutageTests.adapter(
+                    root: root, scratch: scratch.url,
+                    extract: { _, _ in
+                        Issue.record("Unexpected extraction")
+                    }
+                ) { action, arguments in
                     try #require(action == "list")
-                    try #require(Self.matchesRemote(arguments, scheme: scheme, host: host, folder: expectedPath.value, file: nil, scratch: scratch.url))
+                    try #require(
+                        Self.matchesRemote(arguments, scheme: scheme, host: host, folder: expectedPath.value, file: nil, scratch: scratch.url))
                     let name = try list()
-                    let entry = scheme == "sftp" ? "ff\t1\t1680000000.0\t644\towner\tgroup\t\t\(name)\0__GNU__\n"
+                    let entry =
+                        scheme == "sftp"
+                        ? "ff\t1\t1680000000.0\t644\towner\tgroup\t\t\(name)\0__GNU__\n"
                         : "-rw-r--r-- 1 owner group 1 Jan 12 2025 \(name)\n"
                     return Data(entry.utf8)
                 }
@@ -3083,15 +3199,19 @@ struct DriveEditRestartTests {
             let path = "/drive/v3/files/" + item
             switch (request.httpMethod, parts.percentEncodedPath) {
             case ("GET", path):
-                let media = try #require(ConnectedCloudRequest.preview(request, provider: .googleDrive, account: account,
-                                                                      item: item, revision: revision, size: bytes.count))
+                let media = try #require(
+                    ConnectedCloudRequest.preview(
+                        request, provider: .googleDrive, account: account,
+                        item: item, revision: revision, size: bytes.count))
                 if media {
                     actions.append("read-" + revision)
                     return reply(bytes)
                 }
-                return try json(["id": item, "name": name, "parents": ["root"], "mimeType": "text/plain",
-                                 "headRevisionId": revision, "version": version, "size": String(bytes.count),
-                                 "md5Checksum": try DriveClient.md5(remote), "capabilities": ["canDownload": true, "canEdit": true]])
+                return try json([
+                    "id": item, "name": name, "parents": ["root"], "mimeType": "text/plain",
+                    "headRevisionId": revision, "version": version, "size": String(bytes.count),
+                    "md5Checksum": try DriveClient.md5(remote), "capabilities": ["canDownload": true, "canEdit": true],
+                ])
             case ("GET", "/drive/v2/files/" + item):
                 actions.append("tag-" + revision)
                 return try json(["id": item, "headRevisionId": revision, "etag": tag])
@@ -3127,9 +3247,10 @@ struct DriveEditRestartTests {
         let credentials = MemoryCredentials()
         try credentials.save("fixture", clientID: config.clientID, accountID: account)
         let tokens = DriveTokenManager(configuration: config, accountID: account, credentials: credentials, http: http)
-        let client = DriveClient(accountID: account, tokens: tokens, http: http,
-                                 mutationJournal: .init(folder: root.appendingPathComponent("journal")),
-                                 metadataDirectory: root.appendingPathComponent("metadata"))
+        let client = DriveClient(
+            accountID: account, tokens: tokens, http: http,
+            mutationJournal: .init(folder: root.appendingPathComponent("journal")),
+            metadataDirectory: root.appendingPathComponent("metadata"))
         defer { withExtendedLifetime(client) {} }
         let store = client.edits
         let pending = await store.pending()

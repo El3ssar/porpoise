@@ -202,7 +202,9 @@ import Testing
         let scratch = try Scratch(), c = controller(scratch)
         let file = try scratch.file("src/a", "original"), folder = try scratch.folder("out")
         let dialogs = FileOperationsDialogs()
-        dialogs.presentRisk = { _, reply in Issue.record("Unexpected consent request"); reply(.abort) }
+        dialogs.presentRisk = { _, reply in
+            Issue.record("Unexpected consent request"); reply(.abort)
+        }
         c.ui = dialogs
         let results = try await c.perform(.move, [file], to: folder)
         #expect(results.count == 1)

@@ -49,12 +49,15 @@ struct ConnectedProviderBoundaryTests {
             let scratch = try Scratch()
             let data = Data(repeating: 65, count: size)
             let local = try scratch.file("stage", String(decoding: data, as: UTF8.self))
-            let location = S3Location(bucket: "fixture", endpoint: URL(string: "https://fixture.r2.cloudflarestorage.com")!,
-                                      region: "auto", accountID: UUID())
+            let location = S3Location(
+                bucket: "fixture", endpoint: URL(string: "https://fixture.r2.cloudflarestorage.com")!,
+                region: "auto", accountID: UUID())
             let stage = location.replacingKey("stage").url, target = location.replacingKey("target").url
             let calls = Locked<[String]>([])
-            let provider = try ConnectedOutageTests.s3Adapter(location: location, directory: scratch.path("records"),
-                                                               multipartCopyThreshold: 4) { request in
+            let provider = try ConnectedOutageTests.s3Adapter(
+                location: location, directory: scratch.path("records"),
+                multipartCopyThreshold: 4
+            ) { request in
                 let event = (request.httpMethod ?? "?") + " " + (request.url?.path ?? "?")
                 calls.append(event)
                 let url = try #require(request.url)
@@ -103,8 +106,11 @@ struct ConnectedProviderBoundaryTests {
                     try #require(calls.value == ["PUT /fixture/stage"])
                     try provider.publishTransferFile(stage, to: target, modified: nil)
                     let observed = calls.value.map { $0 == "GET /fixture/" ? "GET /fixture" : $0 }
-                    #expect(observed == ["PUT /fixture/stage", "HEAD /fixture/stage", "HEAD /fixture/target",
-                                         "HEAD /fixture/target", "GET /fixture", "PUT /fixture/target", "DELETE /fixture/stage"])
+                    #expect(
+                        observed == [
+                            "PUT /fixture/stage", "HEAD /fixture/stage", "HEAD /fixture/target",
+                            "HEAD /fixture/target", "GET /fixture", "PUT /fixture/target", "DELETE /fixture/stage",
+                        ])
                 }
             }
             #expect(try Data(contentsOf: local) == data)

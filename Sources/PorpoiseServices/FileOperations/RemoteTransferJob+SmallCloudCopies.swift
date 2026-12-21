@@ -6,7 +6,9 @@ extension RemoteTransferJob {
     /// Moves, folders, duplicate names, replacements and resumed batches retain the ordered transfer path.
     func runSmallCloudCopies() -> Bool {
         guard control.policy.exclusions.isEmpty else { return false }
-        guard kind == .copy, sources.count > 1, completed.isEmpty, cloudOperations.isEmpty, let destination, destination.isFileURL else { return false }
+        guard kind == .copy, sources.count > 1, completed.isEmpty, cloudOperations.isEmpty, let destination, destination.isFileURL else {
+            return false
+        }
         var items: [FileItem] = []
         var names: Set<String> = []
         for source in sources {

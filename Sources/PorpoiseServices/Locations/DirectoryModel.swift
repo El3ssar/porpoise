@@ -924,8 +924,9 @@ public final class DirectoryModel {
         if !preparesLocalRows,
             (traits.prunesSelection && keepSelection && !selection.isEmpty) || (traits.clearsCurrentItem && currentURL != nil)
         {
-            reconcileSelection(with: Set(allLoadedURLs()), prune: traits.prunesSelection && keepSelection,
-                               clearCurrent: traits.clearsCurrentItem)
+            reconcileSelection(
+                with: Set(allLoadedURLs()), prune: traits.prunesSelection && keepSelection,
+                clearCurrent: traits.clearsCurrentItem)
         }
         rebuild()
         guard token == loadToken else { return }

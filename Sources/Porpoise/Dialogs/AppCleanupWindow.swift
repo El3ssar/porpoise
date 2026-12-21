@@ -39,7 +39,8 @@ final class AppCleanupWindow: DiskUtilityWindow {
             let catalog = AppCleanupScanner.catalog(roots: catalogRoots, including: installedURLs, cancellation: token)
             let paths = Set(applications.map { $0.standardizedFileURL.path })
             let selected = catalog.applications.filter { paths.contains($0.url.standardizedFileURL.path) }
-            let review = AppCleanupScanner.scan(applications: selected, installed: catalog, libraries: libraries, cancellation: token, progress: progress)
+            let review = AppCleanupScanner.scan(
+                applications: selected, installed: catalog, libraries: libraries, cancellation: token, progress: progress)
             let candidates = try ReviewedTrash.Items(review.candidates.filter(\.canRemove).map(\.url), cancellation: token)
             return (review, originalItems, candidates)
         }) { [weak self] result in
@@ -47,7 +48,9 @@ final class AppCleanupWindow: DiskUtilityWindow {
             let (review, originals, candidates) = result
             self.snapshots = (originals, candidates)
             self.review = review; self.errors = review.errors
-            self.rows = review.candidates.map { ["", $0.url.path, FileFormat.size($0.bytes), $0.canRemove ? $0.reason : "Kept — ownership uncertain"] }
+            self.rows = review.candidates.map {
+                ["", $0.url.path, FileFormat.size($0.bytes), $0.canRemove ? $0.reason : "Kept — ownership uncertain"]
+            }
             self.table.reloadData(); self.trashButton.isEnabled = true
             self.progress.superview?.isHidden = true
             self.status.stringValue =
@@ -79,13 +82,16 @@ final class AppCleanupWindow: DiskUtilityWindow {
         // immutable inputs only, since the review window closes before dispatch.
         let testing = Settings.isTesting
         perform({ [catalogRoots, marked, applications] _, _ in
-            try ReviewedTrash.cleanup(originals: snapshots.originals, candidates: snapshots.candidates,
-                review: review, selected: marked, running: {
+            try ReviewedTrash.cleanup(
+                originals: snapshots.originals, candidates: snapshots.candidates,
+                review: review, selected: marked,
+                running: {
                     if testing { return [] }
                     return DispatchQueue.main.sync {
                         NSWorkspace.shared.runningApplications.compactMap(\.bundleURL).filter { $0.pathExtension.lowercased() == "app" }
                     }
-                }) { token, running in
+                }
+            ) { token, running in
                 AppCleanupScanner.catalog(roots: catalogRoots, including: applications + running, cancellation: token)
             }
         }) { [weak self] review in self?.finish(review) }

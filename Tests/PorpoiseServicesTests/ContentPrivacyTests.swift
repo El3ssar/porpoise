@@ -9,8 +9,10 @@ import Testing
 
 @MainActor @Suite(.serialized) struct ContentPrivacyTests {
     private func candidates(_ index: SearchIndex, _ root: URL) -> Set<String> {
-        index.contentPlan(scope: FilePath.canonical(root.path), query: "harbor", pattern: false,
-                          useIndex: true, cancelled: { false }).candidates
+        index.contentPlan(
+            scope: FilePath.canonical(root.path), query: "harbor", pattern: false,
+            useIndex: true, cancelled: { false }
+        ).candidates
     }
 
     @Test func legacyOptInDoesNotGrowWithLaterSelectionsOrPermissions() async throws {
@@ -267,8 +269,10 @@ import Testing
         let plan = ContentSearch.Plan(configuration: IndexConfiguration(), storage: s.path("store").path, placeholders: [])
         let result = await Task.detached {
             var final: ContentSearch.Batch?
-            ContentSearch.run(scope: home, plan: plan, everywhere: true, query: "harbor", pattern: false,
-                              limit: 100, cancelled: { false }) { batch, done in
+            ContentSearch.run(
+                scope: home, plan: plan, everywhere: true, query: "harbor", pattern: false,
+                limit: 100, cancelled: { false }
+            ) { batch, done in
                 if done { final = batch }
             }
             return final
@@ -276,7 +280,7 @@ import Testing
         let batch = try #require(result)
         #expect(batch.budgetLimited)
         #expect(batch.checked == 1)
-        #expect(batch.visited <= 4) // two children plus dot entries
+        #expect(batch.visited <= 4)  // two children plus dot entries
         #expect(batch.items.isEmpty)
     }
 
@@ -294,12 +298,15 @@ import Testing
         index.configure(config)
         defer { index.configure(IndexConfiguration()) }
         try await index.waitUntilReady()
-        let plan = index.contentPlan(scope: FilePath.canonical(home.path), query: "harbor", pattern: false,
-                                     useIndex: true, cancelled: { false })
+        let plan = index.contentPlan(
+            scope: FilePath.canonical(home.path), query: "harbor", pattern: false,
+            useIndex: true, cancelled: { false })
         try #require(!plan.tables.isEmpty && plan.candidates.isEmpty)
         var result: ContentSearch.Batch?
-        ContentSearch.run(scope: home, plan: plan, everywhere: true, query: "harbor", pattern: false,
-                          limit: 100, entryLimit: 16, cancelled: { false }) { batch, done in
+        ContentSearch.run(
+            scope: home, plan: plan, everywhere: true, query: "harbor", pattern: false,
+            limit: 100, entryLimit: 16, cancelled: { false }
+        ) { batch, done in
             if done { result = batch }
         }
         let batch = try #require(result)
@@ -340,7 +347,7 @@ import Testing
         #expect(results?.map(\.path) == [FilePath.canonical(hit.path)])
         #expect(runner.usedIndex && runner.checkedFiles == 1)
         #expect(runner.visitedEntries > 16_384)
-        #expect(runner.isTruncated) // oversized direct files were skipped
+        #expect(runner.isTruncated)  // oversized direct files were skipped
     }
 
     @Test func everywhereLimitsReadsAndReportsPartialResults() async throws {
@@ -421,13 +428,13 @@ import Testing
         let visible = try #require(shown)
         let root = ContentScanner.physicalPath(home.path)
         runner.enqueueBodyChanges(Set((0..<2048).map { root + "/unrelated-\($0)" }))
-        runner.enqueueBodyChanges([root]) // A root loss with both versions still current.
+        runner.enqueueBodyChanges([root])  // A root loss with both versions still current.
         try await Task.sleep(for: .milliseconds(1200))
         #expect(deliveries == 1)
         try s.file("home/" + visible, "harbor updated")
         try #require(await eventually { runner.snippets.values.first == "harbor updated" })
         #expect(shown == visible && runner.isTruncated)
-        #expect(runner.checkedFiles == 4) // Initial pair, then edited hit and spare.
+        #expect(runner.checkedFiles == 4)  // Initial pair, then edited hit and spare.
         let omitted = visible == "first" ? "second" : "first"
         try s.file("home/" + omitted, "gone")
         try #require(await eventually { deliveries >= 3 && !runner.isTruncated })

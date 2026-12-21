@@ -75,14 +75,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var args = arguments
         desktopOnlyLaunch = loginLaunch && args.isEmpty && windows.isEmpty
         let drivesActive: Bool
-        if let startupEffects { drivesActive = startupEffects.startDrives() }
-        else {
+        if let startupEffects {
+            drivesActive = startupEffects.startDrives()
+        } else {
             DriveMenu.shared.start()
             drivesActive = DriveMenu.shared.keepsRunning
         }
         if desktopOnlyLaunch && !Settings.shared.desktopModeEnabled && !drivesActive {
-            if let startupEffects { startupEffects.terminate() }
-            else { desktopMode.start(); NSApp.terminate(nil) }
+            if let startupEffects { startupEffects.terminate() } else { desktopMode.start(); NSApp.terminate(nil) }
             return
         }
         if startupEffects == nil {
@@ -177,7 +177,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // A file argument opens its folder with the file selected (Dolphin's --select).
             if let startupEffects {
                 startupEffects.showLayout(WindowLayout(tabs: args.map { TabLayout(primary: PaneLayout(url: $0.folder)) }))
-            } else { newWindow(urls: args.map(\.folder)) }
+            } else {
+                newWindow(urls: args.map(\.folder))
+            }
             if let file = args.first?.select { windows.last?.view.pendingSelect = file }
         } else if !windows.isEmpty {
             // Launched to open folders or reveal files ("Show in Finder" from another app): those windows only.
@@ -186,7 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             if let startupEffects {
                 startupEffects.showLayout(WindowLayout(tabs: [TabLayout(primary: PaneLayout(url: Settings.shared.homeURL))]))
-            } else { newWindow(at: Settings.shared.homeURL) }
+            } else {
+                newWindow(at: Settings.shared.homeURL)
+            }
             if skippedRestore {
                 windows.last?.view.messageBar.show(
                     "Porpoise quit while reopening your last windows, so it opened your home folder instead.", error: false)
@@ -226,8 +230,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !session.windows.isEmpty else { return false }
         store.set(true, forKey: Self.restoringKey)
         for layout in session.windows {
-            if let startupEffects { startupEffects.showLayout(layout) }
-            else if let wc = MainWindowController(layout: layout) { show(add(wc, cascading: layout.frame == nil)) }
+            if let startupEffects {
+                startupEffects.showLayout(layout)
+            } else if let wc = MainWindowController(layout: layout) {
+                show(add(wc, cascading: layout.frame == nil))
+            }
         }
         if let message = SessionState.missingMessage(missing) { windows.last?.view.messageBar.show(message, error: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restoreSettleTime) { store.removeObject(forKey: Self.restoringKey) }

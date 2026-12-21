@@ -100,7 +100,9 @@ struct FilenameScaleTests {
                     #expect(index.storageBytes == flat.storageBytes)
                     #expect(bytes.count == flatBytes)
                 }
-                print("\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[3]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak)")
+                print(
+                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[3]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak)"
+                )
 
                 // Alternate order. Allow 10% build/single-query jitter, with a
                 // 15 microsecond scheduling floor for short parallel scans.
@@ -142,7 +144,9 @@ struct FilenameScaleTests {
                         }
                     }
                     let median = times.sorted()[10], reference = flatTimes.sorted()[10]
-                    print("\(label) query=\(text) hits=\(truth.count) medianMs=\(median) baselineMedianMs=\(reference) searchProcessPeakRSSBytes=\(searchPeak) baselineSearchProcessPeakRSSBytes=\(flatPeak)")
+                    print(
+                        "\(label) query=\(text) hits=\(truth.count) medianMs=\(median) baselineMedianMs=\(reference) searchProcessPeakRSSBytes=\(searchPeak) baselineSearchProcessPeakRSSBytes=\(flatPeak)"
+                    )
                     #expect(median <= reference + max(0.015, reference * 0.10), "\(label) query regression for \(text)")
                     total += median
                     baselineTotal += reference
@@ -207,8 +211,9 @@ struct FilenameScaleTests {
         var index = build(4096, repeatSlots: 99, into: NameIndex.self)
         #expect(!index.foldedIDs.isEmpty)
         for id in 4096..<20480 {
-            index.append(parent: 0, name: Array("unique-\(id)".utf8), folded: nil, size: 0, mtime: 0,
-                         directory: false, symlink: false, contentGrams: nil)
+            index.append(
+                parent: 0, name: Array("unique-\(id)".utf8), folded: nil, size: 0, mtime: 0,
+                directory: false, symlink: false, contentGrams: nil)
         }
         #expect(index.foldedIDs.isEmpty)
         let restored = try NameIndex(encoded: index.encoded())
@@ -272,14 +277,14 @@ struct FilenameScaleTests {
             80, 79, 82, 80, 73, 68, 88, 50,
             1, 0, 0, 0, 0, 0, 0, 0,  // entry count
             2, 0, 0, 0, 0, 0, 0, 0,  // folded bytes
-            255, 255, 255, 255,       // root parent
+            255, 255, 255, 255,  // root parent
             0, 0, 0, 0, 0, 0, 0, 0,  // folded and original offsets
             0, 0, 0, 0, 0, 0, 0, 0,  // size
-            0, 0, 0, 0, 1, 114, 0,   // mtime, directory, r followed by NUL
+            0, 0, 0, 0, 1, 114, 0,  // mtime, directory, r followed by NUL
             3, 0, 0, 0, 0, 0, 0, 0, 47, 114, 0,
             0, 0, 0, 0, 0, 0, 0, 0,  // content keys
             0, 0, 0, 0, 0, 0, 0, 0,  // posting bytes
-            0, 0, 0, 0,              // terminal posting offset
+            0, 0, 0, 0,  // terminal posting offset
         ])
         let old = try NameIndex(encoded: legacy)
         #expect(old.path(0) == "/r")

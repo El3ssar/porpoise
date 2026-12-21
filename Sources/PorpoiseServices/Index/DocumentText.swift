@@ -40,9 +40,10 @@ struct DocumentBody {
         remaining -= length
         // A stray glyph control should separate words without triggering the
         // binary-file detector used for ordinary streamed text.
-        data.append(contentsOf: text.utf8.lazy.map { byte in
-            byte < 32 && byte != 9 && byte != 10 && byte != 13 ? 32 : byte
-        })
+        data.append(
+            contentsOf: text.utf8.lazy.map { byte in
+                byte < 32 && byte != 9 && byte != 10 && byte != 13 ? 32 : byte
+            })
     }
 }
 
@@ -51,7 +52,7 @@ enum DocumentText {
     // standalone slide shows and macro-enabled variants get explicit skips.
     private static let unsupported: Set<String> = [
         "doc", "xls", "ppt", "docm", "xlsm", "pptm", "xlsb", "dotx", "dotm",
-        "xlt", "xltx", "xltm", "ppsx", "ppsm", "potx", "potm", "rtfd"
+        "xlt", "xltx", "xltm", "ppsx", "ppsm", "potx", "potm", "rtfd",
     ]
     static let extensions = unsupported.union(["pdf", "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp"])
     struct Gates: Sendable {
@@ -96,7 +97,7 @@ enum DocumentText {
                 if ext == "pdf" {
                     guard let pdf = reader.pdf else { return .skipped("PDF reader unavailable") }
                     guard let header = data.prefix(1024).range(of: Data("%PDF-".utf8)),
-                          data[header.upperBound...].range(of: Data("%%EOF".utf8), options: .backwards) != nil
+                        data[header.upperBound...].range(of: Data("%%EOF".utf8), options: .backwards) != nil
                     else { throw DocumentFailure.invalid }
                     var pages = 0
                     try pdf(data, cancelled) { page in
@@ -153,12 +154,14 @@ enum RTFText {
 
     // Decode single-byte Windows fonts only. A multibyte charset needs
     // state across escapes, so never guess CP1252 for its high bytes.
-    private static let charsets = [0: 1252, 238: 1250, 204: 1251, 161: 1253, 162: 1254,
-                                   128: 932, 129: 949, 134: 936, 136: 950]
+    private static let charsets = [
+        0: 1252, 238: 1250, 204: 1251, 161: 1253, 162: 1254,
+        128: 932, 129: 949, 134: 936, 136: 950,
+    ]
     private static let decodingTables: [Int: [UInt16?]] = {
         let encodings: [Int: String.Encoding] = [
             1250: .windowsCP1250, 1251: .windowsCP1251, 1252: .windowsCP1252,
-            1253: .windowsCP1253, 1254: .windowsCP1254
+            1253: .windowsCP1253, 1254: .windowsCP1254,
         ]
         return encodings.mapValues { encoding in
             (128...255).map { String(bytes: [UInt8($0)], encoding: encoding)?.utf16.first }
@@ -169,12 +172,12 @@ enum RTFText {
         "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "objdata", "fldinst",
         "filetbl", "listtable", "listoverridetable", "generator", "annotation", "datastore",
         "xmlnstbl", "themedata", "revtbl", "rsidtbl", "shp", "datafield", "private", "deleted",
-        "nonshppict", "pntext", "listtext", "latentstyles", "colorschememapping", "docvar"
+        "nonshppict", "pntext", "listtext", "latentstyles", "colorschememapping", "docvar",
     ]
     private static let symbols: [String: UInt16] = [
         "par": 10, "line": 10, "page": 10, "row": 10, "cell": 9, "tab": 9,
         "emdash": 8212, "endash": 8211, "bullet": 8226, "lquote": 8216, "rquote": 8217,
-        "ldblquote": 8220, "rdblquote": 8221
+        "ldblquote": 8220, "rdblquote": 8221,
     ]
 
     static func extract(_ bytes: [UInt8], cancelled: () -> Bool) throws -> String {
@@ -188,8 +191,7 @@ enum RTFText {
         var i = 0
         var skip = 0
         func emit(_ unit: UInt16) {
-            if skip > 0 { skip -= 1 }
-            else if !state.ignored && !state.hidden { output.append(unit) }
+            if skip > 0 { skip -= 1 } else if !state.ignored && !state.hidden { output.append(unit) }
         }
         func ansi(_ byte: UInt8) throws {
             if skip > 0 { skip -= 1; return }
@@ -279,9 +281,11 @@ enum RTFText {
                 let number = Int(String(decoding: bytes[numberStart..<i], as: UTF8.self))
                 if i < bytes.count && bytes[i] == 32 { i += 1 }
                 if word == "fonttbl" { state.fontTable = true }
-                if destinations.contains(word) { state.ignored = true }
-                else if let value = symbols[word] { emit(value) }
-                else {
+                if destinations.contains(word) {
+                    state.ignored = true
+                } else if let value = symbols[word] {
+                    emit(value)
+                } else {
                     switch word {
                     case "v": state.hidden = number != 0
                     case "plain": state.hidden = false; state.font = nil
@@ -290,8 +294,7 @@ enum RTFText {
                     case "fcharset", "cpg":
                         if state.fontTable, let font = state.font, let number {
                             guard fontPages.count < 4096 || fontPages[font] != nil else { throw DocumentFailure.limit }
-                            fontPages[font] = word == "cpg" ? number :
-                                (number == 1 ? state.codePage : charsets[number] ?? 0)
+                            fontPages[font] = word == "cpg" ? number : (number == 1 ? state.codePage : charsets[number] ?? 0)
                         }
                     case "uc":
                         guard let number, (0...16).contains(number) else { throw DocumentFailure.invalid }

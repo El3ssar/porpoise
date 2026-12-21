@@ -20,8 +20,7 @@ import PorpoiseCore
     func setHold(_ id: UUID, _ pending: Bool) {
         var ids = Set(defaults.stringArray(forKey: Self.pendingHoldsKey) ?? [])
         if pending { ids.insert(id.uuidString) } else { ids.remove(id.uuidString) }
-        if ids.isEmpty { defaults.removeObject(forKey: Self.pendingHoldsKey) }
-        else { defaults.set(Array(ids), forKey: Self.pendingHoldsKey) }
+        if ids.isEmpty { defaults.removeObject(forKey: Self.pendingHoldsKey) } else { defaults.set(Array(ids), forKey: Self.pendingHoldsKey) }
     }
     static var defaultDirectory: URL {
         if CredentialStores.isIsolated, !Settings.isTesting {
@@ -73,7 +72,8 @@ import PorpoiseCore
         let client = DropboxClient(
             accountID: account.id, configuration: configuration, tokens: tokens,
             namespaceID: account.rootNamespaceID, directory: directory.appendingPathComponent(account.id.uuidString),
-            http: http, eligible: { [defaults] in
+            http: http,
+            eligible: { [defaults] in
                 let current = fixed ?? .selected(defaults: defaults)
                 return current.isConfigured && current.appKey == configuration.appKey
             })

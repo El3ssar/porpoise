@@ -1,8 +1,9 @@
 import Foundation
-import Testing
-import ServiceManagement
 import PorpoiseServices
 import PorpoiseServicesTestSupport
+import ServiceManagement
+import Testing
+
 @testable import Porpoise
 
 struct DriveRequestsTests {
@@ -10,18 +11,23 @@ struct DriveRequestsTests {
         for desktop in [false, true] {
             Settings.shared.desktopModeEnabled = desktop
             var starts = 0
-            let app = AppDelegate(startupEffects: .init(
-                terminate: { Issue.record("Unexpected termination") }, startDesktop: {},
-                interactive: { Issue.record("Started browser services") }, activate: {},
-                showLayout: { _ in Issue.record("Opened a browser") }, startDrives: { starts += 1; return true }))
+            let app = AppDelegate(
+                startupEffects: .init(
+                    terminate: { Issue.record("Unexpected termination") }, startDesktop: {},
+                    interactive: { Issue.record("Started browser services") }, activate: {},
+                    showLayout: { _ in Issue.record("Opened a browser") },
+                    startDrives: {
+                        starts += 1; return true
+                    }))
             app.routeStartup(login: true, arguments: [])
             #expect(starts == 1 && app.desktopOnlyLaunch && app.windows.isEmpty)
         }
     }
 
     private func volume(_ id: UInt64, _ format: String = "apfs", mounted: Bool = false) -> DriveEntry {
-        DriveEntry(attachment: id, name: "Backup", format: format,
-                   mountedAt: mounted ? URL(fileURLWithPath: "/synthetic/Backup") : nil, ejectable: true, wholeAttachment: 99)
+        DriveEntry(
+            attachment: id, name: "Backup", format: format,
+            mountedAt: mounted ? URL(fileURLWithPath: "/synthetic/Backup") : nil, ejectable: true, wholeAttachment: 99)
     }
 
     @Test func mountRequiresFreshNativeConsent() throws {
@@ -134,9 +140,14 @@ struct DriveRequestsTests {
         Settings.shared.desktopModeEnabled = false
         var status = SMAppService.Status.notRegistered
         var changes = [Bool]()
-        let login = DesktopLoginItem(available: { true }, status: { status },
-                                    register: { changes.append(true); status = .enabled },
-                                    unregister: { changes.append(false); status = .notRegistered })
+        let login = DesktopLoginItem(
+            available: { true }, status: { status },
+            register: {
+                changes.append(true); status = .enabled
+            },
+            unregister: {
+                changes.append(false); status = .notRegistered
+            })
         await login.setEnabled(true)
         #expect(login.statusLine.1.contains("Drives") && login.statusLine.1.contains("Desktop Mode"))
         await login.setEnabled(true)

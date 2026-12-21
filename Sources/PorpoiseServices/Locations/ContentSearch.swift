@@ -74,8 +74,9 @@ enum ContentSearch {
 
         func candidate(_ path: String, name: String, info: stat, parent: Coverage?) -> Bool? {
             guard !tables.isEmpty, info.st_ctimespec.tv_nsec != 0,
-                  let entry = tables[path] ?? parent, configuration.indexesContent(path),
-                  let id = entry.buckets?.record(in: entry.table, name: name, info: info) else { return nil }
+                let entry = tables[path] ?? parent, configuration.indexesContent(path),
+                let id = entry.buckets?.record(in: entry.table, name: name, info: info)
+            else { return nil }
             return entry.hits?.contains(UInt32(id)) ?? true
         }
 
@@ -86,7 +87,10 @@ enum ContentSearch {
                 for record in entry.table.bodies where entry.hits?.contains(UInt32(record.id)) != false {
                     let path = entry.table.path(record.id)
                     if FilePath.contains(path: path, in: entry.scope), configuration.indexesContent(path),
-                       coverage(path)?.path == entry.path { result.insert(path) }
+                        coverage(path)?.path == entry.path
+                    {
+                        result.insert(path)
+                    }
                 }
             }
             return result
@@ -97,7 +101,8 @@ enum ContentSearch {
     // escapes and inline options fall back to verifying all indexed bodies.
     static func requiredLiteral(_ pattern: String) -> String {
         guard pattern.utf8.allSatisfy({ $0 < 128 }),
-              !pattern.contains(where: { "|()\\".contains($0) }) else { return "" }
+            !pattern.contains(where: { "|()\\".contains($0) })
+        else { return "" }
         var prefix = pattern.prefix { $0.isLetter || $0.isNumber || $0 == " " }
         if let next = pattern.dropFirst(prefix.count).first, "*?{".contains(next) {
             prefix = prefix.dropLast()
@@ -121,14 +126,18 @@ enum ContentSearch {
             // Everywhere starts at home. Prune before opening system directories
             // and before accepting any events, including loss notifications.
             excludeSystem = everywhere && config.excludeSystemFolders
-            generated = everywhere ? GeneratedPathExclusions(gitObjects: config.excludeGitObjects,
-                nodeModules: config.excludeNodeModules, buildOutput: config.excludeBuildOutput) : nil
+            generated =
+                everywhere
+                ? GeneratedPathExclusions(
+                    gitObjects: config.excludeGitObjects,
+                    nodeModules: config.excludeNodeModules, buildOutput: config.excludeBuildOutput) : nil
             let user = config.exclusions.map(ContentScanner.physicalPath).filter {
                 $0 != root && FilePath.contains(path: $0, in: root)
             }
-            let mounts = config.policy?.volumes.map(\.path).filter {
-                $0 != root && FilePath.contains(path: $0, in: root)
-            } ?? []
+            let mounts =
+                config.policy?.volumes.map(\.path).filter {
+                    $0 != root && FilePath.contains(path: $0, in: root)
+                } ?? []
             boundaries = Set(mounts + plan.unavailable)
             // Disjoint storage and unavailable roots cannot exclude any child.
             exclusions = ([plan.storage] + user + Array(boundaries)).filter {
@@ -142,8 +151,11 @@ enum ContentSearch {
         func watch(_ callback: @escaping ([String], UInt64, Bool) -> Void) -> [IndexEvents] {
             let library = root + "/Library"
             let quiet = excludeSystem ? [library, root + "/.Trash"] : []
-            var streams = [IndexEvents(roots: [root], since: 0, excluding: quiet + exclusions,
-                                       bodySearch: true, callback: callback)]
+            var streams = [
+                IndexEvents(
+                    roots: [root], since: 0, excluding: quiet + exclusions,
+                    bodySearch: true, callback: callback)
+            ]
             if excludeSystem, !excluded(library), !placeholders.contains(library) {
                 let clouds = IndexConfiguration.libraryKept.map { library + "/" + $0 }.filter { path in
                     var info = stat()
@@ -152,8 +164,10 @@ enum ContentSearch {
                         && info.st_mode & S_IFMT == S_IFDIR && info.st_flags & LocalIndexPolicy.dataless == 0
                 }
                 if !clouds.isEmpty {
-                    streams.append(IndexEvents(roots: clouds, since: 0, excluding: exclusions,
-                                               bodySearch: true, callback: callback))
+                    streams.append(
+                        IndexEvents(
+                            roots: clouds, since: 0, excluding: exclusions,
+                            bodySearch: true, callback: callback))
                 }
             }
             return streams
@@ -169,14 +183,15 @@ enum ContentSearch {
         func directoryInfo() -> stat? {
             var info = stat()
             guard !excluded(root), !placeholders.contains(root),
-                  fstatat(AT_FDCWD, root, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
-                  info.st_mode & S_IFMT == S_IFDIR, info.st_flags & LocalIndexPolicy.dataless == 0 else { return nil }
+                fstatat(AT_FDCWD, root, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+                info.st_mode & S_IFMT == S_IFDIR, info.st_flags & LocalIndexPolicy.dataless == 0
+            else { return nil }
             return info
         }
 
         func acceptsEvent(_ path: String) -> Bool {
             guard FilePath.contains(path: path, in: root), !excluded(path),
-                  !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+                !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
             else { return false }
             var parent = root
             for part in path.dropFirst(root.count).split(separator: "/") {
@@ -187,8 +202,8 @@ enum ContentSearch {
                 if fstatat(AT_FDCWD, parent, &info, AT_SYMLINK_NOFOLLOW_ANY) != 0 { return true }
                 if parent == path { return true }
                 guard info.st_mode & S_IFMT == S_IFDIR, !placeholders.contains(parent),
-                      info.st_flags & LocalIndexPolicy.dataless == 0, !name.hasSuffix(".icloud"),
-                      !Array(name.utf8).withUnsafeBufferPointer({ IndexCrawler.Walk.isPackage($0, path: parent) })
+                    info.st_flags & LocalIndexPolicy.dataless == 0, !name.hasSuffix(".icloud"),
+                    !Array(name.utf8).withUnsafeBufferPointer({ IndexCrawler.Walk.isPackage($0, path: parent) })
                 else { return false }
             }
             return true
@@ -280,16 +295,19 @@ enum ContentSearch {
         if query.isEmpty || query.utf8.contains(0) || query.utf8.count > (pattern ? 512 : 4096) {
             return "Enter a nonempty query up to \(pattern ? 512 : 4096) UTF-8 bytes."
         }
-        if pattern && (query.utf8.contains(10) || query.utf8.contains(13) ||
-                       (try? NSRegularExpression(pattern: query, options: .caseInsensitive)) == nil) {
+        if pattern
+            && (query.utf8.contains(10) || query.utf8.contains(13) || (try? NSRegularExpression(pattern: query, options: .caseInsensitive)) == nil)
+        {
             return "Invalid pattern. Check brackets and escapes, or turn off Pattern to search literally."
         }
         return nil
     }
 
-    static func run(scope: URL, plan: Plan, everywhere: Bool, query: String, pattern: Bool, limit: Int,
-                    entryLimit: Int = everywhereEntryLimit, previous: Batch? = nil, changes: Set<String> = [],
-                    cancelled: () -> Bool, publish: (Batch, Bool) -> Void) {
+    static func run(
+        scope: URL, plan: Plan, everywhere: Bool, query: String, pattern: Bool, limit: Int,
+        entryLimit: Int = everywhereEntryLimit, previous: Batch? = nil, changes: Set<String> = [],
+        cancelled: () -> Bool, publish: (Batch, Bool) -> Void
+    ) {
         guard !plan.pending else { return }
         let root = ContentScanner.physicalPath(scope.path)
         let filter = Filter(root: root, plan: plan, everywhere: everywhere)
@@ -319,8 +337,10 @@ enum ContentSearch {
             if let expression {
                 var range: NSRange?
                 let deadline = ContinuousClock.now + .milliseconds(10)
-                expression.enumerateMatches(in: line, options: .reportProgress,
-                    range: NSRange(location: 0, length: line.utf16.count)) { result, _, stop in
+                expression.enumerateMatches(
+                    in: line, options: .reportProgress,
+                    range: NSRange(location: 0, length: line.utf16.count)
+                ) { result, _, stop in
                     if let result { range = result.range }
                     if range != nil || cancelled() || ContinuousClock.now > deadline { stop.pointee = true }
                 }
@@ -340,9 +360,11 @@ enum ContentSearch {
         // The final send follows the join of all workers.
         func send(_ done: Bool) {
             let snapshot: Batch? = lock.withLock {
-                guard !publishing, done || (lastBatch == 0 && !batch.items.isEmpty)
-                    || batch.items.count >= max(64, lastBatch * 2)
-                    || lastProgress.duration(to: .now) > .milliseconds(200) else { return nil }
+                guard !publishing,
+                    done || (lastBatch == 0 && !batch.items.isEmpty)
+                        || batch.items.count >= max(64, lastBatch * 2)
+                        || lastProgress.duration(to: .now) > .milliseconds(200)
+                else { return nil }
                 publishing = true
                 return batch
             }
@@ -351,7 +373,8 @@ enum ContentSearch {
             guard !cancelled() else { return }
             var current = stat()
             guard fstatat(AT_FDCWD, root, &current, AT_SYMLINK_NOFOLLOW_ANY) == 0,
-                  original.st_dev == current.st_dev, original.st_ino == current.st_ino else {
+                original.st_dev == current.st_dev, original.st_ino == current.st_ino
+            else {
                 if done { publish(Batch(), true) }
                 return
             }
@@ -423,8 +446,7 @@ enum ContentSearch {
                 }
             }
         }
-        let hasCoverage = everywhere && (!indexedPaths.isEmpty ||
-            (plan.coverage(root) != nil && plan.configuration.indexesContent(root)))
+        let hasCoverage = everywhere && (!indexedPaths.isEmpty || (plan.coverage(root) != nil && plan.configuration.indexesContent(root)))
         var directEntries = 0
         var directExhausted = false
         func reserveEntry(covered: Bool) -> Bool {
@@ -446,8 +468,10 @@ enum ContentSearch {
         func fail(_ path: String, _ reason: String) {
             lock.withLock { batch.failures[path] = reason }
         }
-        func visit(_ path: String, name: String, info: stat, directory: Int32 = -1,
-                   buffer: UnsafeMutableRawBufferPointer? = nil, parent: Coverage? = nil) {
+        func visit(
+            _ path: String, name: String, info: stat, directory: Int32 = -1,
+            buffer: UnsafeMutableRawBufferPointer? = nil, parent: Coverage? = nil
+        ) {
             if info.st_dev != original.st_dev {
                 fail(path, "Other volume")
             } else if info.st_mode & S_IFMT == S_IFLNK {
@@ -483,9 +507,11 @@ enum ContentSearch {
                 autoreleasepool {
                     let result: ContentScanResult
                     if let buffer, info.st_size >= 0, info.st_size <= buffer.count,
-                       !DocumentText.extensions.contains((name as NSString).pathExtension.lowercased()) {
-                        result = small.scan(directory: directory, name: name, path: path, info: info,
-                                            buffer: buffer, cancelled: cancelled)
+                        !DocumentText.extensions.contains((name as NSString).pathExtension.lowercased())
+                    {
+                        result = small.scan(
+                            directory: directory, name: name, path: path, info: info,
+                            buffer: buffer, cancelled: cancelled)
                     } else {
                         let url = URL(fileURLWithPath: path, isDirectory: false)
                         result = ContentScanner.scan(url, query: query, regex: pattern, cancelled: cancelled)
@@ -514,7 +540,8 @@ enum ContentSearch {
                 guard !hasChangedParent(path, changes: changes) else { continue }
                 var info = stat()
                 guard filter.acceptsEvent(path),
-                      fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 else { continue }
+                    fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0
+                else { continue }
                 visit(path, name: (path as NSString).lastPathComponent, info: info, parent: plan.coverage(path))
             }
         }
@@ -526,7 +553,8 @@ enum ContentSearch {
             let fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
             var directory = stat()
             guard fd >= 0, fstat(fd, &directory) == 0, directory.st_dev == original.st_dev,
-                  directory.st_flags & LocalIndexPolicy.dataless == 0, let stream = fdopendir(fd) else {
+                directory.st_flags & LocalIndexPolicy.dataless == 0, let stream = fdopendir(fd)
+            else {
                 if fd >= 0 { close(fd) }
                 fail(folder, "Unreadable folder")
                 return
@@ -550,8 +578,10 @@ enum ContentSearch {
             // name. Otherwise validate the path and exclusions before opening.
             let needsPath = filter.needsEntryPath
             var textSuffix: String?
-            func readDirect(_ bytes: UnsafeBufferPointer<UInt8>, inode: ino_t,
-                            buffer: UnsafeMutableRawBufferPointer) -> Bool {
+            func readDirect(
+                _ bytes: UnsafeBufferPointer<UInt8>, inode: ino_t,
+                buffer: UnsafeMutableRawBufferPointer
+            ) -> Bool {
                 guard let base = bytes.baseAddress, !bytes.isEmpty else { return false }
                 let ascii = bytes.allSatisfy { $0 > 0 && $0 < 128 }
                 var fullPath: String?
@@ -562,7 +592,7 @@ enum ContentSearch {
                     fullPath = path
                     if !ascii {
                         guard !name.hasSuffix(".icloud"),
-                              !DocumentText.extensions.contains((name as NSString).pathExtension.lowercased())
+                            !DocumentText.extensions.contains((name as NSString).pathExtension.lowercased())
                         else { return false }
                     }
                 }
@@ -571,7 +601,7 @@ enum ContentSearch {
                 if ascii, let dot = bytes.lastIndex(of: 46) {
                     let suffix = bytes[(dot + 1)...]
                     guard dot > 0, !suffix.isEmpty, suffix.count <= 15,
-                          suffix.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) })
+                        suffix.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) })
                     else { return false }
                     let ext = String(decoding: suffix, as: UTF8.self)
                     if textSuffix != ext {
@@ -585,12 +615,14 @@ enum ContentSearch {
                 defer { close(file) }
                 var info = stat()
                 guard fstat(file, &info) == 0, info.st_ino == inode, info.st_dev == original.st_dev,
-                      info.st_mode & S_IFMT == S_IFREG, info.st_flags & LocalIndexPolicy.dataless == 0,
-                      info.st_size >= 0, info.st_size <= buffer.count else { return false }
+                    info.st_mode & S_IFMT == S_IFREG, info.st_flags & LocalIndexPolicy.dataless == 0,
+                    info.st_size >= 0, info.st_size <= buffer.count
+                else { return false }
                 directChecks += 1
                 func path() -> String { fullPath ?? (prefix + String(decoding: bytes, as: UTF8.self)) }
-                let result = small.scan(fd: file, path: path(), info: info, buffer: buffer,
-                                        direct: true, cancelled: cancelled)
+                let result = small.scan(
+                    fd: file, path: path(), info: info, buffer: buffer,
+                    direct: true, cancelled: cancelled)
                 if result.snippet != nil || result.skipReason != nil {
                     flushChecks()
                     autoreleasepool { accept(result, path: path()) }
@@ -618,10 +650,15 @@ enum ContentSearch {
                 let length = Int(entry.pointee.d_namlen)
                 let inode = entry.pointee.d_ino
                 if !everywhere, plan.tables.isEmpty, let buffer, entry.pointee.d_type == UInt8(DT_REG),
-                   withUnsafePointer(to: &entry.pointee.d_name, { ptr in
-                       let base = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)
-                       return readDirect(UnsafeBufferPointer(start: base, count: length), inode: inode, buffer: buffer)
-                   }) { continue }
+                    withUnsafePointer(
+                        to: &entry.pointee.d_name,
+                        { ptr in
+                            let base = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)
+                            return readDirect(UnsafeBufferPointer(start: base, count: length), inode: inode, buffer: buffer)
+                        })
+                {
+                    continue
+                }
                 guard let name = withUnsafeBytes(of: entry.pointee.d_name, { String(validating: $0.prefix(length), as: UTF8.self) }) else {
                     fail(folder, "Invalid filename")
                     continue

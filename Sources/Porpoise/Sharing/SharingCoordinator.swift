@@ -38,9 +38,10 @@ private struct SharingSource: @unchecked Sendable {
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
             let keys = (parts.queryItems ?? []).filter { $0.name == "resourceKey" }
             guard keys.count <= 1, keys.allSatisfy({ DriveLink.isValidID($0.value ?? "") }),
-                  let location = DriveLocation(url: url), location.accountID == drive.accountID,
-                  let client = drive.client, !client.isOffline, client.accountID == location.accountID,
-                  case let .folder(id, driveID) = location.collection else { return nil }
+                let location = DriveLocation(url: url), location.accountID == drive.accountID,
+                let client = drive.client, !client.isOffline, client.accountID == location.accountID,
+                case let .folder(id, driveID) = location.collection
+            else { return nil }
             let (file, hash) = try await client.sharingMetadata(id, resourceKey: location.resourceKey)
             guard file.driveId == driveID, let version = file.version ?? file.headRevisionId else { return nil }
             return SharingIdentity(id: file.id, version: version, checksum: .sha256(hash))
@@ -48,10 +49,13 @@ private struct SharingSource: @unchecked Sendable {
         if let dropbox = provider as? DropboxProvider {
             let location = try dropbox.location(url)
             let client = try dropbox.scoped(url)
-            guard !client.isOffline, !location.itemID.isEmpty, location.namespaceID == nil || location.namespaceID == client.namespaceID else { return nil }
+            guard !client.isOffline, !location.itemID.isEmpty, location.namespaceID == nil || location.namespaceID == client.namespaceID else {
+                return nil
+            }
             let file = try await client.metadata(location.itemID)
             guard file.id == location.itemID, file.tag == "file", file.isDownloadable != false,
-                  let rev = file.rev, let hash = file.contentHash else { return nil }
+                let rev = file.rev, let hash = file.contentHash
+            else { return nil }
             return SharingIdentity(id: file.id, version: rev, checksum: .dropbox(hash))
         }
         if let drive = provider as? OneDriveProvider {
@@ -60,7 +64,8 @@ private struct SharingSource: @unchecked Sendable {
             guard !client.isOffline, !location.itemID.isEmpty else { return nil }
             let file = try await client.metadata(location.itemID)
             guard file.id == location.itemID, file.driveID == client.driveID, file.canDownload,
-                  let rev = file.revision, let hash = file.quickXorHash else { return nil }
+                let rev = file.revision, let hash = file.quickXorHash
+            else { return nil }
             return SharingIdentity(id: file.id, version: rev, checksum: .quickXor(hash))
         }
         if let box = provider as? BoxProvider {
@@ -77,7 +82,8 @@ private struct SharingSource: @unchecked Sendable {
         var result = [SharingIdentity]()
         for source in sources {
             guard !Task.isCancelled, let identity = try? await source.identity(),
-                  !identity.id.isEmpty, !identity.version.isEmpty else { return nil }
+                !identity.id.isEmpty, !identity.version.isEmpty
+            else { return nil }
             result.append(identity)
         }
         return result
@@ -192,19 +198,21 @@ private struct SharingSource: @unchecked Sendable {
     ) {
         validatesSources = generation == nil && (presenter == nil || confirm != nil)
         self.cleanup = cleanup
-        self.generation = generation ?? { url in
-            if presenter != nil && confirm == nil && !url.isFileURL { return 0 }
-            return Self.readGeneration(url)
-        }
-        self.confirm = confirm ?? { urls, mode in
-            if presenter != nil { return true }
-            let alert = NSAlert()
-            alert.messageText = mode == .airDrop ? "Prepare these items for AirDrop?" : "Prepare these items to share?"
-            alert.informativeText = urls.map(Self.displayName).joined(separator: "\n")
-            alert.addButton(withTitle: "Continue")
-            alert.addButton(withTitle: "Cancel")
-            return alert.runModal() == .alertFirstButtonReturn
-        }
+        self.generation =
+            generation ?? { url in
+                if presenter != nil && confirm == nil && !url.isFileURL { return 0 }
+                return Self.readGeneration(url)
+            }
+        self.confirm =
+            confirm ?? { urls, mode in
+                if presenter != nil { return true }
+                let alert = NSAlert()
+                alert.messageText = mode == .airDrop ? "Prepare these items for AirDrop?" : "Prepare these items to share?"
+                alert.informativeText = urls.map(Self.displayName).joined(separator: "\n")
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Cancel")
+                return alert.runModal() == .alertFirstButtonReturn
+            }
         self.prepare = prepare ?? { try await FileOperationsController.shared.prepareForSharing($0, window: $1) }
         self.presenter = presenter
         self.successfulShareRetention = successfulShareRetention
@@ -287,8 +295,9 @@ private struct SharingSource: @unchecked Sendable {
                 session.prepared = prepared
                 if validatesSources {
                     guard let files = await SharingSource.verify(prepared.urls, originals: urls, identities: identities),
-                          await SharingSource.identities(bindings) == identities,
-                          files.allSatisfy({ $0.current }) else { refuse(); return }
+                        await SharingSource.identities(bindings) == identities,
+                        files.allSatisfy({ $0.current })
+                    else { refuse(); return }
                 }
                 // Validate the entire selection after the last suspension.
                 guard current() else { refuse(); return }

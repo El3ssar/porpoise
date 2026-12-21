@@ -31,7 +31,9 @@ struct ShareBinding: Codable, Equatable, Sendable {
             var info = stat()
             if lstat(parent.path, &info) == 0 {
                 guard info.st_mode & S_IFMT != S_IFLNK else { return false }
-            } else if errno != ENOENT { return false }
+            } else if errno != ENOENT {
+                return false
+            }
         }
         return true
     }

@@ -41,7 +41,8 @@ public final class CompositeCloudBackend: CloudBackend {
         _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
     ) -> () -> Void {
         guard selection == nil || provider.qualifiedForProduction,
-              let backend = backends[provider] else { done(.failure(.failed("This provider is not available."))); return {} }
+            let backend = backends[provider]
+        else { done(.failure(.failed("This provider is not available."))); return {} }
         return backend.connect(provider, openBrowser: openBrowser, done: done)
     }
     public func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () ->
@@ -72,7 +73,8 @@ public final class CompositeCloudBackend: CloudBackend {
     public func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) {
         if selection != nil, let descriptor = CloudProviderDescriptor.linkProvider(text) {
             guard descriptor.provider.qualifiedForProduction,
-                  let backend = backends[descriptor.provider] else { done(.noAccess); return }
+                let backend = backends[descriptor.provider]
+            else { done(.noAccess); return }
             backend.resolveLink(text, done: done)
             return
         }

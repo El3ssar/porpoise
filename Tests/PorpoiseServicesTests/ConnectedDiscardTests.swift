@@ -61,8 +61,9 @@ struct ConnectedDiscardTests {
             case "destination": replacement.destinationFolder = DropboxLocation(accountID: UUID()).url
             case "topLevel": replacement.topLevel = false
             case "operation":
-                var other = CloudTransferRecord(operationID: UUID(), kind: original.kind,
-                                                source: original.source, destinationFolder: original.destinationFolder)
+                var other = CloudTransferRecord(
+                    operationID: UUID(), kind: original.kind,
+                    source: original.source, destinationFolder: original.destinationFolder)
                 other.batchID = original.batchID
                 other.topLevel = true
                 other.phase = original.phase
@@ -85,8 +86,10 @@ struct ConnectedDiscardTests {
         }
     }
 
-    @Test(arguments: ["child", "missingChild", "sameStatChild", "download", "pendingRemoval", "committed",
-                      "done", "staging", "revision", "receipt", "target", "native", "skip", "active"])
+    @Test(arguments: [
+        "child", "missingChild", "sameStatChild", "download", "pendingRemoval", "committed",
+        "done", "staging", "revision", "receipt", "target", "native", "skip", "active",
+    ])
     func changedGenerationPreservesEvidence(_ change: String) throws {
         let scratch = try Scratch()
         let stamp = Date(timeIntervalSince1970: 1_700_000_000)
@@ -314,8 +317,9 @@ struct ConnectedDiscardTests {
         for kind in ["copy", "move"] {
             let scratch = try Scratch()
             let (controller, origin, record, plan) = try fixture(scratch, kind: kind)
-            var sibling = CloudTransferRecord(operationID: UUID(), kind: kind, source: record.source,
-                                              destinationFolder: record.destinationFolder)
+            var sibling = CloudTransferRecord(
+                operationID: UUID(), kind: kind, source: record.source,
+                destinationFolder: record.destinationFolder)
             sibling.batchID = record.batchID
             sibling.topLevel = true
             sibling.phase = .transferring

@@ -25,9 +25,10 @@ import Testing
         for contents in [false, true, false] {
             bar.contents = contents
             let expected = contents ? "body.txt" : "needle.txt"
-            try #require(await eventually {
-                pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == [expected]
-            })
+            try #require(
+                await eventually {
+                    pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == [expected]
+                })
             #expect(bar.field.stringValue == "needle")
         }
     }

@@ -55,7 +55,7 @@ public enum FileChecksums {
         try token.check()
         var live = stat()
         guard stat(parent.path, &live) == 0, live.st_dev == bound.st_dev, live.st_ino == bound.st_ino,
-              (try? PhysicalTreeScanner.entry(url)) == existing, existing?.symlink != true, existing?.directory != true
+            (try? PhysicalTreeScanner.entry(url)) == existing, existing?.symlink != true, existing?.directory != true
         else { throw FileChecksumError.changed(url.lastPathComponent) }
         let flags = existing == nil ? UInt32(RENAME_EXCL) : 0
         guard renameatx_np(folder, staged, folder, url.lastPathComponent, flags) == 0 else {

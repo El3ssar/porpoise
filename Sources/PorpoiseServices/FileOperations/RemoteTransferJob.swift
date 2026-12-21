@@ -103,8 +103,7 @@ final class RemoteTransferJob {
         var rejected = Set<URL>()
         if kind == .move || kind == .copy, let destination {
             for source in remaining {
-                do { _ = try retainedTransfer(source, folder: destination) }
-                catch {
+                do { _ = try retainedTransfer(source, folder: destination) } catch {
                     rejected.insert(source)
                     firstError = firstError ?? error
                     let message = source.lastPathComponent + ": " + error.localizedDescription
@@ -255,7 +254,8 @@ final class RemoteTransferJob {
         if isExcluded(source) { control.recordExcluded(source); return nil }
         let retained = try retainedTransfer(source, folder: folder)
         if let retained, RemoteFS.provider(for: folder) is DropboxProvider,
-           retained.phase == .transferring || retained.phase == .committed {
+            retained.phase == .transferring || retained.phase == .committed
+        {
             if kind == .move, source.isFileURL { moveRemovals[source] = try captureRemoval(source) }
             return try transferCloud(source, into: folder)
         }
@@ -638,8 +638,9 @@ final class RemoteTransferJob {
                 }
             }
             try control.checkpoint()
-            do { try shareCheck?("publication", source, target) }
-            catch { removeStage = false; stageFolders[target.deletingLastPathComponent()] = nil; stageJournal?.release(stageFolder); throw error }
+            do { try shareCheck?("publication", source, target) } catch {
+                removeStage = false; stageFolders[target.deletingLastPathComponent()] = nil; stageJournal?.release(stageFolder); throw error
+            }
             if replacing {
                 var info = stat()
                 guard lstat(target.path, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else {

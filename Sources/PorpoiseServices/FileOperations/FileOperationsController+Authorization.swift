@@ -184,31 +184,34 @@ extension FileOperationsController {
     ) {
         let elevate = Self.elevate
         let probe = transferProbe
-        authorize(verb: verb, items: items, commands: commands, kind: kind, window: window, run: { viaHelper in
-            if kind == .copy || kind == .move {
-                // With no operands or ownership changes there is no filesystem transfer.
-                // Let the backend report its own diagnostic or cancellation in that case.
-                let tool = kind == .copy ? "/bin/cp" : "/bin/mv"
-                if handOver.isEmpty && commands.allSatisfy({ $0 == [tool] }) {
-                    return elevate(commands, viaHelper, [])
+        authorize(
+            verb: verb, items: items, commands: commands, kind: kind, window: window,
+            run: { viaHelper in
+                if kind == .copy || kind == .move {
+                    // With no operands or ownership changes there is no filesystem transfer.
+                    // Let the backend report its own diagnostic or cancellation in that case.
+                    let tool = kind == .copy ? "/bin/cp" : "/bin/mv"
+                    if handOver.isEmpty && commands.allSatisfy({ $0 == [tool] }) {
+                        return elevate(commands, viaHelper, [])
+                    }
+                    let batch = AdministratorTransferBatch(kind: kind, commands: commands, probe: probe, elevate: elevate)
+                    return batch.runExplicit(viaHelper: viaHelper)
                 }
-                let batch = AdministratorTransferBatch(kind: kind, commands: commands, probe: probe, elevate: elevate)
-                return batch.runExplicit(viaHelper: viaHelper)
-            }
-            // Trash may require authorization, but shell mv must never fall back to copy/delete.
-            for command in commands where command.first == "/bin/cp" || command.first == "/bin/mv" {
-                guard kind == .trash, command.count == 4, command.prefix(2) == ["/bin/mv", "--"],
-                    handOver.contains(command[3])
-                else { return .failed("The administrator transfer could not be verified.") }
-                let source = URL(fileURLWithPath: command[2])
-                let trash = URL(fileURLWithPath: command[3]).deletingLastPathComponent()
-                guard probe.crossVolume(source, trash) == false else {
-                    return .failed("Cannot move “\(source.lastPathComponent)” to the Trash as administrator. "
-                        + "The item and the Trash must be on the same volume. The original was kept.")
+                // Trash may require authorization, but shell mv must never fall back to copy/delete.
+                for command in commands where command.first == "/bin/cp" || command.first == "/bin/mv" {
+                    guard kind == .trash, command.count == 4, command.prefix(2) == ["/bin/mv", "--"],
+                        handOver.contains(command[3])
+                    else { return .failed("The administrator transfer could not be verified.") }
+                    let source = URL(fileURLWithPath: command[2])
+                    let trash = URL(fileURLWithPath: command[3]).deletingLastPathComponent()
+                    guard probe.crossVolume(source, trash) == false else {
+                        return .failed(
+                            "Cannot move “\(source.lastPathComponent)” to the Trash as administrator. "
+                                + "The item and the Trash must be on the same volume. The original was kept.")
+                    }
                 }
-            }
-            return elevate(commands, viaHelper, handOver)
-        }, done: done)
+                return elevate(commands, viaHelper, handOver)
+            }, done: done)
     }
 
     private static let authorizationQueue = DispatchQueue(

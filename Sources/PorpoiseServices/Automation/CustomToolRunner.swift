@@ -17,7 +17,7 @@ public struct CustomToolTargets: Equatable, Sendable {
         if let message = tool.unavailableReason(in: context) { throw CustomToolError.invalid(message) }
         let paths = tool.selection == .folder ? [context.folder] : context.items.map(\.url)
         guard Set(paths).count == paths.count,
-              let entries = AutomationTransferSnapshot.captureNow(sources: paths, destination: context.folder)
+            let entries = AutomationTransferSnapshot.captureNow(sources: paths, destination: context.folder)
         else { throw stale }
         // Unlike a file move, a user-supplied program may follow a selected link.
         let followed = paths.compactMap { path -> URL? in
@@ -77,7 +77,8 @@ public struct CustomToolTargets: Equatable, Sendable {
     public init() {}
     static func notify() { NotificationCenter.default.post(name: changed, object: nil) }
     /// Re-reads the settings by ID: callers cannot smuggle an executable in through a menu or external request.
-    @discardableResult public func start(id: UUID, context: CustomToolContext, value: String? = nil, confirmedLargeSelection: Bool = false,
+    @discardableResult public func start(
+        id: UUID, context: CustomToolContext, value: String? = nil, confirmedLargeSelection: Bool = false,
         approvedTool: CustomTool? = nil, approvedTargets: CustomToolTargets? = nil,
         stillCurrent: @MainActor () -> Bool = { true }
     )

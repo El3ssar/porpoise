@@ -29,7 +29,8 @@ struct DriveRequests {
     private var awaitingUnmount = false
     mutating func begin(_ action: Action, selected: DriveEntry, current: DriveEntry?, confirmed: Bool) -> Bool {
         guard pending == nil, confirmed, selected.attachment != 0, selected == current,
-              action == .mount ? selected.canMount : selected.canEject else { return false }
+            action == .mount ? selected.canMount : selected.canEject
+        else { return false }
         nonce = UUID()
         awaitingUnmount = action == .eject
         pending = selected
@@ -37,7 +38,8 @@ struct DriveRequests {
     }
     mutating func advanceToEject(_ operation: UUID, liveWhole: UInt64?) -> Bool {
         guard nonce == operation, awaitingUnmount, let liveWhole,
-              pending?.wholeAttachment == liveWhole else { return false }
+            pending?.wholeAttachment == liveWhole
+        else { return false }
         awaitingUnmount = false
         return true
     }
@@ -78,12 +80,16 @@ struct DriveRequests {
         item = status
         guard let session = DASessionCreate(nil) else { notice = "Disk discovery unavailable. Turn Drives off and on to retry."; return }
         self.session = session
-        DARegisterDiskAppearedCallback(session, nil, { disk, _ in
-            MainActor.assumeIsolated { DriveMenu.shared.arrived(disk) }
-        }, nil)
-        DARegisterDiskDisappearedCallback(session, nil, { disk, _ in
-            MainActor.assumeIsolated { DriveMenu.shared.removed(disk) }
-        }, nil)
+        DARegisterDiskAppearedCallback(
+            session, nil,
+            { disk, _ in
+                MainActor.assumeIsolated { DriveMenu.shared.arrived(disk) }
+            }, nil)
+        DARegisterDiskDisappearedCallback(
+            session, nil,
+            { disk, _ in
+                MainActor.assumeIsolated { DriveMenu.shared.removed(disk) }
+            }, nil)
         DASessionSetDispatchQueue(session, .main)
     }
 
@@ -102,7 +108,9 @@ struct DriveRequests {
             session = nil
             disks.removeAll()
             notice = nil
-        } else { start() }
+        } else {
+            start()
+        }
     }
 
     private static func identity(_ disk: DADisk) -> UInt64? {
@@ -116,24 +124,27 @@ struct DriveRequests {
 
     private static func entry(_ disk: DADisk) -> DriveEntry? {
         guard let d = DADiskCopyDescription(disk) as? [String: Any],
-              d[kDADiskDescriptionDeviceInternalKey as String] as? Bool == false,
-              d[kDADiskDescriptionVolumeNetworkKey as String] as? Bool != true,
-              d[kDADiskDescriptionDeviceProtocolKey as String] as? String != "Virtual Interface",
-              let id = identity(disk), let bsd = DADiskGetBSDName(disk) else { return nil }
+            d[kDADiskDescriptionDeviceInternalKey as String] as? Bool == false,
+            d[kDADiskDescriptionVolumeNetworkKey as String] as? Bool != true,
+            d[kDADiskDescriptionDeviceProtocolKey as String] as? String != "Virtual Interface",
+            let id = identity(disk), let bsd = DADiskGetBSDName(disk)
+        else { return nil }
         let format = d[kDADiskDescriptionVolumeKindKey as String] as? String ?? ""
         guard !format.isEmpty || d[kDADiskDescriptionMediaLeafKey as String] as? Bool == true else { return nil }
         let name = d[kDADiskDescriptionVolumeNameKey as String] as? String ?? String(cString: bsd)
-        return DriveEntry(attachment: id, name: name, format: format,
-                          mountedAt: d[kDADiskDescriptionVolumePathKey as String] as? URL,
-                          ejectable: d[kDADiskDescriptionMediaEjectableKey as String] as? Bool == true,
-                          mountable: d[kDADiskDescriptionVolumeMountableKey as String] as? Bool == true,
-                          wholeAttachment: DADiskCopyWholeDisk(disk).flatMap(identity))
+        return DriveEntry(
+            attachment: id, name: name, format: format,
+            mountedAt: d[kDADiskDescriptionVolumePathKey as String] as? URL,
+            ejectable: d[kDADiskDescriptionMediaEjectableKey as String] as? Bool == true,
+            mountable: d[kDADiskDescriptionVolumeMountableKey as String] as? Bool == true,
+            wholeAttachment: DADiskCopyWholeDisk(disk).flatMap(identity))
     }
 
     private func fresh(_ disk: DADisk, id: UInt64) -> DADisk? {
         guard let session, let name = DADiskGetBSDName(disk),
-              let current = DADiskCreateFromBSDName(nil, session, name),
-              Self.identity(current) == id else { return nil }
+            let current = DADiskCreateFromBSDName(nil, session, name),
+            Self.identity(current) == id
+        else { return nil }
         return current
     }
 
@@ -180,7 +191,8 @@ struct DriveRequests {
         let login = DesktopLoginItem.shared
         if login.isAvailable {
             add(login.statusLine.1)
-            add(login.isRegistered ? "Turn Off Login Startup…" : "Start Porpoise at Login…",
+            add(
+                login.isRegistered ? "Turn Off Login Startup…" : "Start Porpoise at Login…",
                 action: login.isChanging ? nil : #selector(changeLogin(_:)))
             menu.items.last?.representedObject = !login.isRegistered
             if login.status == .requiresApproval { add("Open Login Items…", action: #selector(showLoginItems)) }
@@ -195,10 +207,12 @@ struct DriveRequests {
     @objc private func changeLogin(_ sender: NSMenuItem) {
         let login = DesktopLoginItem.shared
         guard let enable = sender.representedObject as? Bool, login.isAvailable, !login.isChanging,
-              enable != login.isRegistered else { return }
+            enable != login.isRegistered
+        else { return }
         let alert = NSAlert()
         alert.messageText = enable ? "Start Porpoise at login?" : "Stop starting Porpoise at login?"
-        alert.informativeText = "Drives and Desktop Mode share one login item. At login, only enabled features start. No browser windows open. Changing this setting affects both features at the next login."
+        alert.informativeText =
+            "Drives and Desktop Mode share one login item. At login, only enabled features start. No browser windows open. Changing this setting affects both features at the next login."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: enable ? "Start at Login" : "Turn Off Login Startup")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -212,31 +226,36 @@ struct DriveRequests {
         guard let entry = sender.representedObject as? DriveEntry else { return }
         let alert = NSAlert()
         alert.messageText = action == .mount ? "Mount “\(entry.name)”?" : "Eject the drive containing “\(entry.name)”?"
-        alert.informativeText = action == .mount
+        alert.informativeText =
+            action == .mount
             ? "macOS will mount this volume with its normal access permissions."
             : "This unmounts all volumes on the drive. Save changes and close open files first."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: action == .mount ? "Mount" : "Eject")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         guard let prior = disks[entry.attachment], let disk = fresh(prior, id: entry.attachment),
-              requests.begin(action, selected: entry, current: Self.entry(disk), confirmed: true),
-              let nonce = requests.nonce
+            requests.begin(action, selected: entry, current: Self.entry(disk), confirmed: true),
+            let nonce = requests.nonce
         else { notice = "Drive changed. Select it again."; return }
         notice = nil
         let op = DriveOperation(nonce)
         if action == .mount {
             DADiskMount(disk, nil, 0, driveFinished, op.context)
         } else if let expected = entry.wholeAttachment, let whole = DADiskCopyWholeDisk(disk),
-                  let live = fresh(whole, id: expected) {
+            let live = fresh(whole, id: expected)
+        {
             DADiskUnmount(live, DADiskUnmountOptions(kDADiskUnmountOptionWhole), driveUnmounted, op.context)
-        } else { finish(nonce, error: "Couldn’t identify the whole drive.") }
+        } else {
+            finish(nonce, error: "Couldn’t identify the whole drive.")
+        }
     }
 
     fileprivate func unmounted(_ disk: DADisk, error: DADissenter?, operation: DriveOperation) {
         guard requests.nonce == operation.nonce else { return }
         guard error == nil, let expected = requests.pending?.wholeAttachment,
-              let live = fresh(disk, id: expected),
-              requests.advanceToEject(operation.nonce, liveWhole: Self.identity(live)) else {
+            let live = fresh(disk, id: expected),
+            requests.advanceToEject(operation.nonce, liveWhole: Self.identity(live))
+        else {
             finish(operation.nonce, error: "The drive changed or is busy. Close open files and try again.")
             return
         }

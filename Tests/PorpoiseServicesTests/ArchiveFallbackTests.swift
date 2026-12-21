@@ -2,13 +2,17 @@ import Foundation
 import PorpoiseCore
 import PorpoiseTestSupport
 import Testing
+
 @testable import PorpoiseServices
 
 struct ArchiveFallbackTests {
     @Test func fallbackCancelsBeforePublicationAndReusesVerifiedCopy() async throws {
         let scratch = try Scratch()
         let url = scratch.path("example.zip")
-        let bytes = Data(base64Encoded: "UEsDBBQAAAAAALNilV2GphA2BQAAAAUAAAAJAAAAaGVsbG8udHh0aGVsbG9QSwECFAMUAAAAAACzYpVdhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAAgAEAAAAAaGVsbG8udHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA==")!
+        let bytes = Data(
+            base64Encoded:
+                "UEsDBBQAAAAAALNilV2GphA2BQAAAAUAAAAJAAAAaGVsbG8udHh0aGVsbG9QSwECFAMUAAAAAACzYpVdhqYQNgUAAAAFAAAACQAAAAAAAAAAAAAAgAEAAAAAaGVsbG8udHh0UEsFBgAAAAABAAEANwAAACwAAAAAAA=="
+        )!
         try bytes.write(to: url)
         let item = FileItem(url: url, name: "example.zip", isDirectory: false)
         let cache = scratch.path("cache")
@@ -25,9 +29,10 @@ struct ArchiveFallbackTests {
             if visits == 2 { throw CancellationError() }
         })
         await #expect(throws: CancellationError.self) { try await open(interrupted) }
-        #expect(!(try FileManager.default.subpathsOfDirectory(atPath: cache.path)).contains {
-            $0.contains(".partial-") || $0.hasSuffix("hello.txt")
-        })
+        #expect(
+            !(try FileManager.default.subpathsOfDirectory(atPath: cache.path)).contains {
+                $0.contains(".partial-") || $0.hasSuffix("hello.txt")
+            })
         let first = try await open(DiskCancellation())
         #expect(try String(contentsOf: first.appendingPathComponent("hello.txt"), encoding: .utf8) == "hello")
         let hit = try await open(DiskCancellation())

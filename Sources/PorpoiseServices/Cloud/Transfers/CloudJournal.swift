@@ -46,19 +46,20 @@ public final class CloudJournal<Record: CloudJournalRecord>: @unchecked Sendable
         }
         var before = stat(), after = stat(), current = stat()
         guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_nlink == 1,
-              let bytes = try file.readToEnd(), bytes.count == before.st_size,
-              fstat(fd, &after) == 0, lstat(path, &current) == 0,
-              stamp(before) == stamp(after), stamp(after) == stamp(current)
+            let bytes = try file.readToEnd(), bytes.count == before.st_size,
+            fstat(fd, &after) == 0, lstat(path, &current) == 0,
+            stamp(before) == stamp(after), stamp(after) == stamp(current)
         else { throw CloudJournalError.invalidRecord }
         let record = try JSONDecoder().decode(Record.self, from: bytes)
         guard record.version == 1, record.operationID == id else { throw CloudJournalError.invalidRecord }
         // The API permits untagged typed responses. A durable completion must
         // retain the explicit tag written by our encoder, never infer it.
         if let job = record as? DropboxOperation, job.phase == "done",
-           job.kind == "upload" || job.kind == "files/move_v2" {
+            job.kind == "upload" || job.kind == "files/move_v2"
+        {
             let raw = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
             guard let tag = (raw?["result"] as? [String: Any])?[".tag"] as? String,
-                  tag == "file" || (job.kind == "files/move_v2" && tag == "folder")
+                tag == "file" || (job.kind == "files/move_v2" && tag == "folder")
             else { throw CloudJournalError.invalidRecord }
         }
         return Snapshot(record: record, owner: ObjectIdentifier(self), bytes: bytes, generation: stamp(before))
@@ -74,7 +75,8 @@ public final class CloudJournal<Record: CloudJournalRecord>: @unchecked Sendable
 
     private func matches(_ snapshot: Snapshot) throws -> Bool {
         guard snapshot.owner == ObjectIdentifier(self),
-              let current = try read(snapshot.record.operationID) else { return false }
+            let current = try read(snapshot.record.operationID)
+        else { return false }
         return snapshot.generation == current.generation && snapshot.bytes == current.bytes
     }
 
@@ -125,12 +127,14 @@ public final class CloudJournal<Record: CloudJournalRecord>: @unchecked Sendable
     func snapshots() throws -> [Snapshot] {
         try lock.withLock {
             let files: [URL]
-            do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
-            catch where CloudMetadataOwnership.missing(error) { return [] }
+            do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) } catch
+                where CloudMetadataOwnership.missing(error)
+            { return [] }
             return try files.filter { $0.pathExtension == "json" }.map { file in
                 guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
-                      file.lastPathComponent == url(id).lastPathComponent,
-                      let item = try read(id) else { throw CloudJournalError.invalidRecord }
+                    file.lastPathComponent == url(id).lastPathComponent,
+                    let item = try read(id)
+                else { throw CloudJournalError.invalidRecord }
                 return item
             }
         }

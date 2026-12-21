@@ -118,9 +118,11 @@ public enum AppCleanupScanner {
                     continue
                 }
                 guard metadata.st_mode & S_IFMT == S_IFDIR,
-                      let contents = fm.enumerator(
+                    let contents = fm.enumerator(
                         at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
-                        errorHandler: { _, _ in complete = false; return true })
+                        errorHandler: { _, _ in
+                            complete = false; return true
+                        })
                 else { complete = false; continue }
                 for case let child as URL in contents {
                     if cancellation.isCancelled { complete = false; break }
@@ -197,13 +199,15 @@ public enum AppCleanupScanner {
             if lstat(metadata.path, &info) != 0 { return errno == ENOENT }
             guard let data = try? RegularFileData.read(metadata, limit: 2 * 1024 * 1024),
                 let value = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-                let id = value["MCMMetadataIdentifier"] as? String else { return false }
+                let id = value["MCMMetadataIdentifier"] as? String
+            else { return false }
             return category == .groups ? owner.groups.contains(id) : owner.bundleID == id
         }
         guard category == .agents else { return true }
         guard let data = try? RegularFileData.read(url, limit: 2 * 1024 * 1024),
-              let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-              plist["Label"] as? String == owner.bundleID else { return false }
+            let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+            plist["Label"] as? String == owner.bundleID
+        else { return false }
         guard let associated = plist["AssociatedBundleIdentifiers"] else { return true }
         return (associated as? [String])?.allSatisfy { $0 == owner.bundleID } == true
     }

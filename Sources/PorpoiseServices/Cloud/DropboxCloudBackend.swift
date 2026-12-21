@@ -28,8 +28,10 @@ public final class DropboxCloudBackend: CloudBackend {
         quotaRefresh = CloudQuotaRefresh { [weak self] in self?.refreshQuotas() }
         store.onChange = { [weak self] in self?.install() }
         install()
-        settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
-            object: nil, queue: .main) { [weak self] _ in
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reconcileSettings() }
         }
         // In-memory defaults and external settings writers need not post change notifications.

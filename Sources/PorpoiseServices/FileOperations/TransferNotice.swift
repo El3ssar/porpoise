@@ -49,7 +49,8 @@ public struct TransferNotice: Sendable, Equatable {
         if kind == .move && !sourceWritable { return "Cannot remove the original from its folder. Move blocked." }
         if kind == .copy && !sourceReadable { return "Cannot read the source. Copy blocked." }
         if !canProceed { return "Cannot verify the copy. The original will stay in place." }
-        var result = requiresCopyThenRemoval
+        var result =
+            requiresCopyThenRemoval
             ? "Copy to the other volume, verify the copy, then remove the original only if verification succeeds."
             : kind == .copy ? "Copy and keep the original." : "Move on the same volume."
         if replacing {
@@ -146,11 +147,14 @@ struct TransferProbe {
         let crossing = crossVolume(source, folder)
         let copies = kind == .copy || crossing != false
         let type = entry.st_mode & S_IFMT
-        let readable = type == S_IFLNK || ((type == S_IFREG || type == S_IFDIR)
-            && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
+        let readable =
+            type == S_IFLNK
+            || ((type == S_IFREG || type == S_IFDIR)
+                && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
         let destination = knownTarget && writable(folder) && (!replacing || (conflict && removable(target, existing)))
         let removesTree = kind == .move && copies && type == S_IFDIR
-        let sourceWritable = found && removable(source, entry)
+        let sourceWritable =
+            found && removable(source, entry)
             && (!removesTree || removableTree(source, cancellation: scan ?? DiskCancellation()))
         return TransferNotice(
             kind: kind, crossVolume: crossing ?? true, sourceWritable: sourceWritable,

@@ -39,9 +39,11 @@ import PorpoiseServices
     private let confirm: @MainActor (Role, Choice, Choice) async -> Bool
     private let coordinator: Coordinator
 
-    init(store: Store, bundleID: String, app: URL, read: @escaping (Role) throws -> Choice,
-         write: @escaping @MainActor (Role, Choice) async throws -> Void,
-         confirm: @escaping @MainActor (Role, Choice, Choice) async -> Bool, coordinator: Coordinator) {
+    init(
+        store: Store, bundleID: String, app: URL, read: @escaping (Role) throws -> Choice,
+        write: @escaping @MainActor (Role, Choice) async throws -> Void,
+        confirm: @escaping @MainActor (Role, Choice, Choice) async -> Bool, coordinator: Coordinator
+    ) {
         self.store = store
         self.bundleID = bundleID
         self.app = app
@@ -79,7 +81,8 @@ import PorpoiseServices
 
     private func record(_ role: Role) -> Record? {
         guard coordinator.pending == nil, let (choice, history) = try? observed(role),
-              choice == target(role) else { return nil }
+            choice == target(role)
+        else { return nil }
         return history[role.rawValue]
     }
 
@@ -108,8 +111,7 @@ import PorpoiseServices
         }
         coordinator.refresh()
         let result: Outcome
-        do { result = try await request(role, action) }
-        catch { result = .failed }
+        do { result = try await request(role, action) } catch { result = .failed }
         coordinator.results[role] = result
         return result
     }
@@ -132,16 +134,14 @@ import PorpoiseServices
         var history = latest
         if enable {
             history[key] = Record(previous: from, target: to, owned: false)
-            do { try save(history) }
-            catch {
+            do { try save(history) } catch {
                 // No suspension since the last merged observation.
                 try? save(latest)
                 return .failed
             }
         }
         var failure: Outcome?
-        do { try await write(role, to) }
-        catch {
+        do { try await write(role, to) } catch {
             let outer = error as NSError
             let code = (outer.userInfo[NSUnderlyingErrorKey] as? NSError)?.code ?? outer.code
             switch code {
@@ -161,7 +161,8 @@ import PorpoiseServices
         // user selects Porpoise later, restoration still needs explicit recovery.
         if enable, failure != nil, observedChoice == nil { return .failed }
         if enable || (observedChoice != nil && observedChoice != from) {
-            settled[key] = enable && (observedChoice == nil || observedChoice == to)
+            settled[key] =
+                enable && (observedChoice == nil || observedChoice == to)
                 ? Record(previous: from, target: to, owned: true) : nil
             try save(settled)
         }
@@ -194,7 +195,8 @@ import PorpoiseServices
             addArrangedSubview(label)
             addArrangedSubview(button)
             browser.coordinator.rows.add(self)
-            NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(refresh),
                 name: NSApplication.didBecomeActiveNotification, object: nil)
             refresh()
         }
@@ -206,7 +208,8 @@ import PorpoiseServices
             let selected = choice == browser.target(role)
             let state = browser.coordinator
             let result = state.pending == role ? "Pending" : state.results[role]?.rawValue.capitalized
-            label.stringValue = role.rawValue.capitalized + " — " + (selected ? "Porpoise" : choice?.description ?? "Unavailable")
+            label.stringValue =
+                role.rawValue.capitalized + " — " + (selected ? "Porpoise" : choice?.description ?? "Unavailable")
                 + (recovering ? " · Ownership unknown" : "")
                 + (result.map { " · " + $0 } ?? "")
             label.toolTip = choice?.description

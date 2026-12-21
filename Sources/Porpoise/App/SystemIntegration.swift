@@ -13,51 +13,60 @@ enum SystemIntegration {
     @MainActor static let browser: BrowserIntegration = {
         let key = "browserRoleHistory"
         let coordinator = BrowserIntegration.Coordinator()
-        let store = BrowserIntegration.Store(read: {
-            guard let raw = Settings.store.object(forKey: key) else { return nil }
-            guard let bytes = raw as? Data else { throw CocoaError(.fileReadCorruptFile) }
-            return bytes
-        }, write: { Settings.store.set($0, forKey: key) }, synchronize: { Settings.store.synchronize() })
-        return BrowserIntegration(store: store, bundleID: bundleID, app: Bundle.main.bundleURL, read: { role in
-            guard !Settings.isTesting else { throw CocoaError(.fileReadUnknown) }
-            if role == .reveal {
-                guard synchronizeViewer() else { throw CocoaError(.fileReadUnknown) }
-                guard let raw = CFPreferencesCopyValue("NSFileViewer" as CFString, kCFPreferencesAnyApplication,
-                    kCFPreferencesCurrentUser, kCFPreferencesAnyHost) else { return .unset }
-                guard let id = raw as? String, !id.isEmpty else { throw CocoaError(.fileReadUnknown) }
-                return .app(id, nil)
-            }
-            guard let url = NSWorkspace.shared.urlForApplication(toOpen: role == .folder ? UTType.folder : UTType.volume),
-                  let id = Bundle(url: url)?.bundleIdentifier else { throw CocoaError(.fileReadUnknown) }
-            return .app(id, url)
-        }, write: { role, choice in
-            guard !Settings.isTesting else { throw CocoaError(.fileWriteUnknown) }
-            if role == .reveal {
-                var value: CFString?
-                if case let .app(id, _) = choice { value = id as CFString }
-                CFPreferencesSetValue("NSFileViewer" as CFString, value, kCFPreferencesAnyApplication,
-                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-                guard synchronizeViewer() else { throw CocoaError(.fileWriteUnknown) }
-            } else {
-                guard case let .app(id, url?) = choice, Bundle(url: url)?.bundleIdentifier == id
-                else { throw CocoaError(.fileNoSuchFile) }
-                let type: UTType = role == .folder ? .folder : .volume
-                try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
-                    NSWorkspace.shared.setDefaultApplication(at: url, toOpen: type) { error in
-                        if let error { reply.resume(throwing: error) }
-                        else { reply.resume(returning: ()) }
+        let store = BrowserIntegration.Store(
+            read: {
+                guard let raw = Settings.store.object(forKey: key) else { return nil }
+                guard let bytes = raw as? Data else { throw CocoaError(.fileReadCorruptFile) }
+                return bytes
+            }, write: { Settings.store.set($0, forKey: key) }, synchronize: { Settings.store.synchronize() })
+        return BrowserIntegration(
+            store: store, bundleID: bundleID, app: Bundle.main.bundleURL,
+            read: { role in
+                guard !Settings.isTesting else { throw CocoaError(.fileReadUnknown) }
+                if role == .reveal {
+                    guard synchronizeViewer() else { throw CocoaError(.fileReadUnknown) }
+                    guard
+                        let raw = CFPreferencesCopyValue(
+                            "NSFileViewer" as CFString, kCFPreferencesAnyApplication,
+                            kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    else { return .unset }
+                    guard let id = raw as? String, !id.isEmpty else { throw CocoaError(.fileReadUnknown) }
+                    return .app(id, nil)
+                }
+                guard let url = NSWorkspace.shared.urlForApplication(toOpen: role == .folder ? UTType.folder : UTType.volume),
+                    let id = Bundle(url: url)?.bundleIdentifier
+                else { throw CocoaError(.fileReadUnknown) }
+                return .app(id, url)
+            },
+            write: { role, choice in
+                guard !Settings.isTesting else { throw CocoaError(.fileWriteUnknown) }
+                if role == .reveal {
+                    var value: CFString?
+                    if case let .app(id, _) = choice { value = id as CFString }
+                    CFPreferencesSetValue(
+                        "NSFileViewer" as CFString, value, kCFPreferencesAnyApplication,
+                        kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    guard synchronizeViewer() else { throw CocoaError(.fileWriteUnknown) }
+                } else {
+                    guard case let .app(id, url?) = choice, Bundle(url: url)?.bundleIdentifier == id
+                    else { throw CocoaError(.fileNoSuchFile) }
+                    let type: UTType = role == .folder ? .folder : .volume
+                    try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+                        NSWorkspace.shared.setDefaultApplication(at: url, toOpen: type) { error in
+                            if let error { reply.resume(throwing: error) } else { reply.resume(returning: ()) }
+                        }
                     }
                 }
-            }
-        }, confirm: { role, from, to in
-            let alert = NSAlert()
-            alert.messageText = "Change the " + role.rawValue + " handler?"
-            let warning = coordinator.recovering ? "Ownership is unknown. Recover the previous choice?\n" : ""
-            alert.informativeText = warning + "From " + from.description + "\nTo " + to.description
-            alert.addButton(withTitle: "Change")
-            alert.addButton(withTitle: "Cancel")
-            return alert.runModal() == .alertFirstButtonReturn
-        }, coordinator: coordinator)
+            },
+            confirm: { role, from, to in
+                let alert = NSAlert()
+                alert.messageText = "Change the " + role.rawValue + " handler?"
+                let warning = coordinator.recovering ? "Ownership is unknown. Recover the previous choice?\n" : ""
+                alert.informativeText = warning + "From " + from.description + "\nTo " + to.description
+                alert.addButton(withTitle: "Change")
+                alert.addButton(withTitle: "Cancel")
+                return alert.runModal() == .alertFirstButtonReturn
+            }, coordinator: coordinator)
     }()
 
     private static func synchronizeViewer() -> Bool {
@@ -79,8 +88,10 @@ enum SystemIntegration {
     }
 
     @MainActor @discardableResult
-    static func setDefaultBrowser(_ on: Bool, using browser: BrowserIntegration,
-                                  done: @escaping (Error?) -> Void) -> Task<Void, Never> {
+    static func setDefaultBrowser(
+        _ on: Bool, using browser: BrowserIntegration,
+        done: @escaping (Error?) -> Void
+    ) -> Task<Void, Never> {
         Task {
             var complete = true
             for role in BrowserIntegration.Role.allCases {

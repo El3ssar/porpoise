@@ -229,11 +229,12 @@ public struct DesktopSystemSettings {
         static let retired = "desktopRetiredSettings"
         static let origin = "desktopCompletionOrigin"
         static func binding(_ key: String) -> String { "desktopCompletionActivation." + key }
-        static let journalKeys = [
-            savedKey, ownerKey, activationKey, "desktopFirstOriginals", "desktopFirstOriginalsSHA256",
-            "desktopVisibilityBaseline", "desktopRestorationVerified", "desktopRequiresConsent", preparing,
-            pendingKey, completed, restoring, retired, origin,
-        ] + (hiddenKeys + [finderKey]).map(binding)
+        static let journalKeys =
+            [
+                savedKey, ownerKey, activationKey, "desktopFirstOriginals", "desktopFirstOriginalsSHA256",
+                "desktopVisibilityBaseline", "desktopRestorationVerified", "desktopRequiresConsent", preparing,
+                pendingKey, completed, restoring, retired, origin,
+            ] + (hiddenKeys + [finderKey]).map(binding)
 
         typealias Ambiguity = DesktopRecoveryController.Ambiguity
         typealias Resolution = DesktopRecoveryController.Resolution
@@ -265,8 +266,11 @@ public struct DesktopSystemSettings {
         }
 
         var needsRecovery: Bool {
-            if preparingInitialSave || restorationVerified || j.read(Self.pendingKey) != nil ||
-                j.read(Self.restoring) != nil || j.read(Self.retired) != nil { return true }
+            if preparingInitialSave || restorationVerified || j.read(Self.pendingKey) != nil || j.read(Self.restoring) != nil
+                || j.read(Self.retired) != nil
+            {
+                return true
+            }
             guard pending else { return false }
             guard let entries = originals(), origin != nil else { return true }
             return !entries.keys.allSatisfy(confirmed)
@@ -274,9 +278,10 @@ public struct DesktopSystemSettings {
 
         private func ask(_ key: String, original: Bool?, current: Bool?, restoring: Bool) -> Bool {
             guard requireConsent() else { return false }
-            review = Dictionary(uniqueKeysWithValues: Self.journalKeys.compactMap { name in
-                j.read(name).map { (name, $0) }
-            })
+            review = Dictionary(
+                uniqueKeysWithValues: Self.journalKeys.compactMap { name in
+                    j.read(name).map { (name, $0) }
+                })
             ambiguity = Ambiguity(key: key, original: original, current: current, restoring: restoring)
             return false
         }
@@ -290,7 +295,8 @@ public struct DesktopSystemSettings {
 
         func valid(_ proposal: Ambiguity, evidence: [String: Any]) -> Bool {
             guard DesktopRecoveryStore.matchesPersistedJournal(cached: j.read, persisted: evidence),
-                  let current = snapshot() else { return false }
+                let current = snapshot()
+            else { return false }
             return current[proposal.key] == proposal.current
         }
 
@@ -302,8 +308,9 @@ public struct DesktopSystemSettings {
 
         private func processID(_ raw: Any?) -> Int32? {
             guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  ["s", "i", "l", "q"].contains(String(cString: number.objCType)),
-                  let pid = Int32(exactly: number.int64Value), pid > 0 else { return nil }
+                ["s", "i", "l", "q"].contains(String(cString: number.objCType)),
+                let pid = Int32(exactly: number.int64Value), pid > 0
+            else { return nil }
             return pid
         }
 
@@ -314,7 +321,8 @@ public struct DesktopSystemSettings {
                 guard keys.contains(key) else { return nil }
                 if entry.isEmpty { entries[key] = [:]; continue }
                 guard entry.count == 1, let value = entry["value"] as? NSNumber,
-                      (CFGetTypeID(value) == CFBooleanGetTypeID() || (legacy && (value.doubleValue == 0 || value.doubleValue == 1))), value.boolValue == (key == finderKey)
+                    (CFGetTypeID(value) == CFBooleanGetTypeID() || (legacy && (value.doubleValue == 0 || value.doubleValue == 1))),
+                    value.boolValue == (key == finderKey)
                 else { return nil }
                 entries[key] = ["value": value.boolValue]
             }
@@ -345,8 +353,9 @@ public struct DesktopSystemSettings {
         // digest-verified copy. Sentinels still require matches() below.
         var recoveryIdentity: RecoveryIdentity? {
             guard let pid = ownerPID, let raw = j.read(activationKey) as? String,
-                  let id = UUID(uuidString: raw), raw == id.uuidString,
-                  let digest = j.read(integrity) as? Data, originals() != nil else { return nil }
+                let id = UUID(uuidString: raw), raw == id.uuidString,
+                let digest = j.read(integrity) as? Data, originals() != nil
+            else { return nil }
             return RecoveryIdentity(pid: pid, activation: id, digest: digest)
         }
 
@@ -356,8 +365,9 @@ public struct DesktopSystemSettings {
             let record = ownership
             if pid == nil && activation == nil { return true }
             guard let pid, let activation, record.pid == pid, record.activation == activation.uuidString,
-                  let saved = record.saved, let digest = j.read(integrity) as? Data,
-                  let data = encode(saved), Data(SHA256.hash(data: data)) == digest else { return false }
+                let saved = record.saved, let digest = j.read(integrity) as? Data,
+                let data = encode(saved), Data(SHA256.hash(data: data)) == digest
+            else { return false }
             return true
         }
 
@@ -384,10 +394,14 @@ public struct DesktopSystemSettings {
             if let raw = j.read(integrity) {
                 guard let digest = raw as? Data else { return nil }
                 if let data = j.read(backup) as? Data, Data(SHA256.hash(data: data)) == digest,
-                   let decoded = try? JSONDecoder().decode(Entries.self, from: data),
-                   let entries = dictionary(decoded), encode(entries) == data { return entries }
+                    let decoded = try? JSONDecoder().decode(Entries.self, from: data),
+                    let entries = dictionary(decoded), encode(entries) == data
+                {
+                    return entries
+                }
                 guard let saved = dictionary(j.read(savedKey)), let data = encode(saved),
-                      Data(SHA256.hash(data: data)) == digest else { return nil }
+                    Data(SHA256.hash(data: data)) == digest
+                else { return nil }
                 return saved
             }
             return legacyOriginals()
@@ -395,7 +409,8 @@ public struct DesktopSystemSettings {
 
         func legacyOriginals() -> Entries? {
             guard j.read(integrity) == nil, j.read(backup) == nil, j.read(activationKey) == nil,
-                  j.read(baseline) == nil, origin == nil, ownerPID != nil else { return nil }
+                j.read(baseline) == nil, origin == nil, ownerPID != nil
+            else { return nil }
             return dictionary(j.read(savedKey), legacy: true)
         }
 
@@ -424,12 +439,12 @@ public struct DesktopSystemSettings {
         }
 
         func write(_ key: String, _ value: Bool?, original: NSNumber? = nil, legacyRestore: Bool = false) -> Bool {
-            if let original { p.write(domain(key), key, original) }
-            else { p.write(domain(key), key, value) }
+            if let original { p.write(domain(key), key, original) } else { p.write(domain(key), key, value) }
             guard p.synchronize() else { return false }
             let actual = p.read(domain(key), key)
             if legacyRestore, let unchanged = actual as? NSNumber,
-               unchanged.doubleValue == (key == finderKey ? 0 : 1) {
+                unchanged.doubleValue == (key == finderKey ? 0 : 1)
+            {
                 // A synchronized refusal leaves the original legacy obligation
                 // intact. A failed sync or invalid read retains the intent instead.
                 _ = save(Self.restoring, nil)
@@ -439,23 +454,27 @@ public struct DesktopSystemSettings {
                 guard let number = actual as? NSNumber, number.doubleValue == (value ? 1 : 0) else { return false }
                 if let original, CFGetTypeID(original) == CFNumberGetTypeID() {
                     guard CFGetTypeID(number) == CFNumberGetTypeID(),
-                          CFNumberIsFloatType(number) == CFNumberIsFloatType(original) else { return false }
+                        CFNumberIsFloatType(number) == CFNumberIsFloatType(original)
+                    else { return false }
                 }
-            } else if actual != nil { return false }
+            } else if actual != nil {
+                return false
+            }
             if key == finderKey { p.relaunchFinder() }
             return true
         }
 
         private func matchesBaseline(_ values: [String: Bool]) -> Bool {
             guard let raw = j.read(baseline) as? [String: NSNumber],
-                  raw.values.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() }) else { return false }
+                raw.values.allSatisfy({ CFGetTypeID($0) == CFBooleanGetTypeID() })
+            else { return false }
             return raw.mapValues { $0.boolValue } == values
         }
 
         func unchanged() -> Bool {
             guard let values = snapshot(), let entries = originals() else { return false }
-            return matchesBaseline(values) && entries.keys.allSatisfy { values[$0] == ($0 != finderKey) } &&
-                values[finderKey] == false && hiddenKeys.suffix(2).allSatisfy { values[$0] == true }
+            return matchesBaseline(values) && entries.keys.allSatisfy { values[$0] == ($0 != finderKey) } && values[finderKey] == false
+                && hiddenKeys.suffix(2).allSatisfy { values[$0] == true }
         }
 
         struct InterruptedSave {
@@ -475,7 +494,8 @@ public struct DesktopSystemSettings {
                 guard j.read(Self.preparing) as? String == preparation.uuidString else { return false }
             } else {
                 guard !preparingInitialSave, j.read(integrity) as? Data == save.digest,
-                      originals() != nil, matchesBaseline(save.baseline) else { return false }
+                    originals() != nil, matchesBaseline(save.baseline)
+                else { return false }
             }
             let raw = j.read(activationKey)
             if let retained = save.retainedActivation {
@@ -484,8 +504,10 @@ public struct DesktopSystemSettings {
             return raw == nil
         }
 
-        func apply(_ pid: Int32, _ id: UUID, fresh: Bool,
-                   interruptedSave: (InterruptedSave) -> Void = { _ in }, ready: () -> Bool) -> Bool {
+        func apply(
+            _ pid: Int32, _ id: UUID, fresh: Bool,
+            interruptedSave: (InterruptedSave) -> Void = { _ in }, ready: () -> Bool
+        ) -> Bool {
             _ = matches(nil, nil)
             sentHide = nil
             notSent = nil
@@ -537,8 +559,10 @@ public struct DesktopSystemSettings {
             j.write(ownerKey, Int(pid))
             j.write(activationKey, id.uuidString)
             j.write(pause, false)
-            guard j.synchronize(), adopting || origin == id.uuidString, matchesBaseline(intended), matches(pid, id), j.read(backup) as? Data == originalData, originals() == entries,
-                  j.read(savedKey) as? Entries == entries, j.read(pause) as? Bool == false else {
+            guard j.synchronize(), adopting || origin == id.uuidString, matchesBaseline(intended), matches(pid, id),
+                j.read(backup) as? Data == originalData, originals() == entries,
+                j.read(savedKey) as? Entries == entries, j.read(pause) as? Bool == false
+            else {
                 // A failed transfer can leave an already hidden desktop under the new
                 // identity. Roll it back under this same lock before releasing protection.
                 if adopting { _ = restore() }
@@ -552,7 +576,8 @@ public struct DesktopSystemSettings {
                     // The owner write was dropped. Our fresh UUID and the
                     // verified predecessor bind the other half of the transfer.
                     guard let predecessor, recordedPID == predecessor.pid,
-                          predecessor.digest == digest, raw as? String == id.uuidString else { return false }
+                        predecessor.digest == digest, raw as? String == id.uuidString
+                    else { return false }
                     retained = id
                 } else if raw == nil {
                     retained = nil
@@ -562,11 +587,13 @@ public struct DesktopSystemSettings {
                     // A complete adoption uses normal guarded rollback. A
                     // dropped UUID write requires a distinct previous owner.
                     guard let predecessor, predecessor.pid != pid, predecessor.digest == digest,
-                          raw as? String == predecessor.activation.uuidString else { return false }
+                        raw as? String == predecessor.activation.uuidString
+                    else { return false }
                     retained = predecessor.activation
                 }
-                let save = InterruptedSave(pid: recordedPID, retainedActivation: retained, digest: digest,
-                                           baseline: intended, preparation: adopting ? nil : id)
+                let save = InterruptedSave(
+                    pid: recordedPID, retainedActivation: retained, digest: digest,
+                    baseline: intended, preparation: adopting ? nil : id)
                 if matchesInterruptedSave(save) { interruptedSave(save) }
                 return false
             }
@@ -581,7 +608,8 @@ public struct DesktopSystemSettings {
                     }
                     if index == 0 {
                         guard j.read(Self.preparing) as? String == id.uuidString,
-                              save(Self.preparing, nil) else {
+                            save(Self.preparing, nil)
+                        else {
                             _ = retireJournal()
                             return false
                         }
@@ -593,9 +621,10 @@ public struct DesktopSystemSettings {
                     notSent = nil
                     sentHide = key
                     guard write(key, key != finderKey),
-                          save(Self.binding(key), id.uuidString),
-                          save(Self.completed, Array(targets.prefix(index + 1))),
-                          save(Self.pendingKey, nil) else {
+                        save(Self.binding(key), id.uuidString),
+                        save(Self.completed, Array(targets.prefix(index + 1))),
+                        save(Self.pendingKey, nil)
+                    else {
                         _ = restore()
                         return false
                     }
@@ -630,7 +659,8 @@ public struct DesktopSystemSettings {
                 // A missing binding cannot turn a damaged modern record into
                 // a legacy record or grant write authority to the entire map.
                 guard let origin, UUID(uuidString: origin)?.uuidString == origin,
-                      let owner = activation ?? self.origin, UUID(uuidString: owner)?.uuidString == owner else { return false }
+                    let owner = activation ?? self.origin, UUID(uuidString: owner)?.uuidString == owner
+                else { return false }
                 identity = owner
             }
             let pendingHide = disputed
@@ -639,7 +669,8 @@ public struct DesktopSystemSettings {
             if j.read(Self.retired) != nil && j.read(Self.retired) as? [String: String] == nil { return false }
             if j.read(Self.restoring) != nil && interrupted.count != 1 { return false }
             guard interrupted.allSatisfy({ entries[$0.key] != nil && $0.value == identity }),
-                  settled.allSatisfy({ entries[$0.key] != nil && $0.value == identity }) else { return false }
+                settled.allSatisfy({ entries[$0.key] != nil && $0.value == identity })
+            else { return false }
 
             let disputedRestore = interrupted.keys.first
             let interruptedHide = pendingHide.flatMap { entries[$0] == nil || confirmed($0) ? nil : $0 }
@@ -648,8 +679,7 @@ public struct DesktopSystemSettings {
             let unsent = live ? notSent : nil
             let currentDecision = decision?.0
             let unchangedBeforeRestore = !legacy && matchesBaseline(values)
-            if !unchangedBeforeRestore || interruptedHide != nil || !interrupted.isEmpty ||
-                !settled.isEmpty || needsRecovery {
+            if !unchangedBeforeRestore || interruptedHide != nil || !interrupted.isEmpty || !settled.isEmpty || needsRecovery {
                 guard requireConsent() else { return false }
             }
 
@@ -682,8 +712,7 @@ public struct DesktopSystemSettings {
                     if unsent != key { unresolved = key }
                     continue
                 }
-                let authorized = legacy || confirmed(key) || knownHide == key ||
-                    wasRestoring || explicitlyDecided || knownRestored
+                let authorized = legacy || confirmed(key) || knownHide == key || wasRestoring || explicitlyDecided || knownRestored
                 guard authorized else {
                     // A missing list entry may be a torn save, not an untouched
                     // preference. Keep all originals until each orphaned receipt
@@ -702,8 +731,11 @@ public struct DesktopSystemSettings {
                     }
                     guard let checked = snapshot() else { return false }
                     if checked[key] == hidden {
-                        guard write(key, original, original: legacy ? raw?[key]?["value"] as? NSNumber : nil,
-                                    legacyRestore: legacy) else {
+                        guard
+                            write(
+                                key, original, original: legacy ? raw?[key]?["value"] as? NSNumber : nil,
+                                legacyRestore: legacy)
+                        else {
                             if explicitlyDecided { liveRestore = nil }
                             return false
                         }

@@ -1,7 +1,7 @@
 import AppKit
 import PorpoiseCore
-import PorpoiseTestSupport
 import PorpoiseServicesTestSupport
+import PorpoiseTestSupport
 import Testing
 
 @testable import Porpoise
@@ -11,24 +11,26 @@ import Testing
 private enum UploadWire {
     static func argument(_ request: URLRequest, route: String) -> [String: Any]? {
         guard ["start", "append_v2", "finish"].contains(route), request.httpMethod == "POST",
-              request.url?.absoluteString == "https://content.dropboxapi.com/2/files/upload_session/" + route,
-              request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream",
-              request.httpBodyStream == nil,
-              let header = request.value(forHTTPHeaderField: "Dropbox-API-Arg"),
-              let object = try? JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any]
+            request.url?.absoluteString == "https://content.dropboxapi.com/2/files/upload_session/" + route,
+            request.value(forHTTPHeaderField: "Content-Type") == "application/octet-stream",
+            request.httpBodyStream == nil,
+            let header = request.value(forHTTPHeaderField: "Dropbox-API-Arg"),
+            let object = try? JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any]
         else { return nil }
         switch route {
         case "start":
             guard object.count == 1, flag(object["close"], false) else { return nil }
         default:
             guard let cursor = object["cursor"] as? [String: Any],
-                  let offset = cursor["offset"] as? NSNumber, CFGetTypeID(offset) != CFBooleanGetTypeID(),
-                  ["s", "i", "l", "q", "S", "I", "L", "Q"].contains(String(cString: offset.objCType)),
-                  let count = offset as? Int, count >= 0 else { return nil }
+                let offset = cursor["offset"] as? NSNumber, CFGetTypeID(offset) != CFBooleanGetTypeID(),
+                ["s", "i", "l", "q", "S", "I", "L", "Q"].contains(String(cString: offset.objCType)),
+                let count = offset as? Int, count >= 0
+            else { return nil }
             if route == "append_v2", let close = object["close"], !flag(close, false) { return nil }
             if route == "finish" {
                 guard let commit = object["commit"] as? [String: Any],
-                      flag(commit["strict_conflict"], true), flag(commit["autorename"], false) else { return nil }
+                    flag(commit["strict_conflict"], true), flag(commit["autorename"], false)
+                else { return nil }
             }
         }
         return object
@@ -46,8 +48,10 @@ private enum UploadWire {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            func valid(_ offset: String = "0", _ close: String = "false",
-                       _ rename: String = "false", _ strict: String = "true") -> Bool {
+            func valid(
+                _ offset: String = "0", _ close: String = "false",
+                _ rename: String = "false", _ strict: String = "true"
+            ) -> Bool {
                 let cursor = #"{"session_id":"fixture","offset":\#(offset)}"#
                 let commit = #"{"mode":{".tag":"add"},"path":"/file","autorename":\#(rename),"strict_conflict":\#(strict)}"#
                 let header: String
@@ -98,8 +102,10 @@ struct ConnectedUploadIntent: Equatable {
         request.httpBodyStream == nil && (request.httpBody?.isEmpty ?? true)
     }
 
-    func accepts(_ finish: URLRequest, destination: String, update: String?, id: UUID,
-                 prepared: UUID?, sent: Data) -> Bool {
+    func accepts(
+        _ finish: URLRequest, destination: String, update: String?, id: UUID,
+        prepared: UUID?, sent: Data
+    ) -> Bool {
         Self.emptyBody(finish) && destination == path && update == revision && sent == bytes
             && id == (operation ?? prepared) && (prepared == nil || prepared == id) && !excluding.contains(id)
     }
@@ -113,8 +119,9 @@ struct ConnectedUploadIntent: Equatable {
 
     init(_ id: UUID) throws {
         defaults = try #require(Settings.store as? MemoryDefaults)
-        account = DropboxAccount(id: id, accountID: "fixture", email: "", displayName: "Fixture",
-                                 rootNamespaceID: "home", homeNamespaceID: "home")
+        account = DropboxAccount(
+            id: id, accountID: "fixture", email: "", displayName: "Fixture",
+            rootNamespaceID: "home", homeNamespaceID: "home")
     }
 
     private var records: CloudAccountRecords<DropboxAccount> {
@@ -264,14 +271,17 @@ extension ProviderReleaseTests {
                 }
                 let op = try #require(DropboxClient.uploading)
                 try #require(prepared.value.count <= 1)
-                try #require(expected.accepts(request, destination: path, update: revision, id: op,
-                                             prepared: prepared.value.first, sent: bytes))
+                try #require(
+                    expected.accepts(
+                        request, destination: path, update: revision, id: op,
+                        prepared: prepared.value.first, sent: bytes))
                 finished.change { $0 = true }
                 observeUpload?(path, revision, op, bytes)
                 if let failure = finishFailure?() { return try response(failure.1, status: failure.0) }
                 let identity = path == "/draft.txt" ? "id:pending" : path == "/second.txt" ? "id:other" : "id:completed"
-                let item = DropboxItem(id: identity, name: (path as NSString).lastPathComponent, path: path,
-                                       rev: "new", size: Int64(bytes.count), contentHash: DropboxContentHash.hash(bytes))
+                let item = DropboxItem(
+                    id: identity, name: (path as NSString).lastPathComponent, path: path,
+                    rev: "new", size: Int64(bytes.count), contentHash: DropboxContentHash.hash(bytes))
                 return try response(JSONEncoder().encode(finishResponse?(item) ?? item))
             default:
                 record(url.lastPathComponent)
@@ -339,19 +349,23 @@ extension ProviderReleaseTests {
     Settings.store.set("fixture", forKey: "dropboxAppKey")
     let operation = UUID()
     let permitted = Locked<ConnectedUploadIntent?>(nil)
-    let backend = try ProviderReleaseTests.savedDropbox(id: id, directory: scratch.url, editing: coordinator,
-        expectedUpload: { permitted.value }, prepare: { client in
-        let folder = DropboxEditEngine(client: client).directory
-        try #require(folder.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let local = folder.appendingPathComponent("draft.txt")
-        try marker.write(to: local)
-        var edit = DropboxEditStore.Session(id: editID, localURL: local,
-            file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
-        edit.state = .unsent("Saved changes have not reached the cloud.")
-        edit.uploadOperation = operation
-        try JSONEncoder().encode(edit).write(to: folder.appendingPathComponent(editID.uuidString + ".json"))
-    }) { calls.append($0) }
+    let backend = try ProviderReleaseTests.savedDropbox(
+        id: id, directory: scratch.url, editing: coordinator,
+        expectedUpload: { permitted.value },
+        prepare: { client in
+            let folder = DropboxEditEngine(client: client).directory
+            try #require(folder.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let local = folder.appendingPathComponent("draft.txt")
+            try marker.write(to: local)
+            var edit = DropboxEditStore.Session(
+                id: editID, localURL: local,
+                file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
+            edit.state = .unsent("Saved changes have not reached the cloud.")
+            edit.uploadOperation = operation
+            try JSONEncoder().encode(edit).write(to: folder.appendingPathComponent(editID.uuidString + ".json"))
+        }
+    ) { calls.append($0) }
     let client = try #require(backend.store.client(for: id))
     client.reached(URLError(.notConnectedToInternet))
     coordinator.restoresAtLaunch = true
@@ -408,13 +422,16 @@ struct StartupReleaseAcceptanceTests {
         var calls = [CloudProvider]()
         let fakeDrive = DemoCloudBackend(), fakeDropbox = DemoCloudBackend()
         let effects = Locked<[String]>([])
-        AppDelegate.withIsolatedLaunchEffects(drive: {
-            calls.append(.googleDrive)
-            return fakeDrive
-        }, dropbox: {
-            calls.append(.dropbox)
-            return fakeDropbox
-        }, nonCloud: { effects.append($0) }) {
+        AppDelegate.withIsolatedLaunchEffects(
+            drive: {
+                calls.append(.googleDrive)
+                return fakeDrive
+            },
+            dropbox: {
+                calls.append(.dropbox)
+                return fakeDropbox
+            }, nonCloud: { effects.append($0) }
+        ) {
             app.connectServices()
         }
         #expect(!effects.value.isEmpty)
@@ -438,8 +455,7 @@ struct StartupReleaseAcceptanceTests {
         accounts.backend = backend
         #expect(created == 0)
         for enabled in [false, true, false] {
-            if enabled { Settings.store.set("fixture", forKey: "dropboxAppKey") }
-            else { Settings.store.removeObject(forKey: "dropboxAppKey") }
+            if enabled { Settings.store.set("fixture", forKey: "dropboxAppKey") } else { Settings.store.removeObject(forKey: "dropboxAppKey") }
             let before = dropbox.browserRequests.count
             var refused = false
             let cancel = accounts.connect(.dropbox, openBrowser: { _ in Issue.record("Browser requested") }) {
@@ -503,7 +519,8 @@ struct StartupReleaseAcceptanceTests {
                     result.tag = tag
                     replies.append(tag)
                     return result
-                }, prepare: { _ in }) { calls.append($0) }
+                }, prepare: { _ in }
+            ) { calls.append($0) }
             let client = try #require(backend.store.client(for: id))
             if tag == "file" {
                 let item = try await client.upload(local, to: "/example.txt", operationID: operation)
@@ -545,18 +562,22 @@ struct StartupReleaseAcceptanceTests {
             coordinator.restoresAtLaunch = false
             CloudEditCoordinator.shared.restoresAtLaunch = previous
         }
-        let dropbox = try ProviderReleaseTests.savedDropbox(id: id, directory: scratch.url, editing: coordinator, prepare: { client in
-            let folder = DropboxEditEngine(client: client).directory
-            try #require(folder.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let local = folder.appendingPathComponent("draft.txt")
-            try marker.write(to: local)
-            var edit = DropboxEditStore.Session(id: editID, localURL: local,
-                file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
-            edit.state = state
-            edit.uploadOperation = operation
-            try JSONEncoder().encode(edit).write(to: folder.appendingPathComponent(editID.uuidString + ".json"))
-        }) { calls.append($0) }
+        let dropbox = try ProviderReleaseTests.savedDropbox(
+            id: id, directory: scratch.url, editing: coordinator,
+            prepare: { client in
+                let folder = DropboxEditEngine(client: client).directory
+                try #require(folder.standardizedFileURL.path.hasPrefix(scratch.url.standardizedFileURL.path + "/"))
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let local = folder.appendingPathComponent("draft.txt")
+                try marker.write(to: local)
+                var edit = DropboxEditStore.Session(
+                    id: editID, localURL: local,
+                    file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
+                edit.state = state
+                edit.uploadOperation = operation
+                try JSONEncoder().encode(edit).write(to: folder.appendingPathComponent(editID.uuidString + ".json"))
+            }
+        ) { calls.append($0) }
         let persistedRegistration = try SavedRegistration(id)
         let initialRegistration = try persistedRegistration.checkedBytes()
         func verifyPending(_ active: DropboxClient) async throws {
@@ -673,8 +694,10 @@ struct StartupReleaseAcceptanceTests {
             var calls = [String]()
             let target = URL(string: "gdrive://fixture/my-drive/")!
             init(_ saved: [CloudAccount]) { accounts = saved }
-            func connect(_ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
-                         done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void) -> () -> Void {
+            func connect(
+                _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
+                done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
+            ) -> () -> Void {
                 calls.append("connect:" + provider.title)
                 openBrowser(target)
                 if let account = accounts.first(where: { $0.provider == provider }) { done(.success(account)) }
@@ -684,15 +707,19 @@ struct StartupReleaseAcceptanceTests {
                 calls.append("resolve:" + text)
                 done(.folder(target))
             }
-            func requestWriteAccess(_ id: String, openBrowser: @escaping (URL) -> Void,
-                                    done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () -> Void {
+            func requestWriteAccess(
+                _ id: String, openBrowser: @escaping (URL) -> Void,
+                done: @escaping (Result<Void, CloudConnectError>) -> Void
+            ) -> () -> Void {
                 calls.append("write:" + id)
                 openBrowser(target)
                 done(.success(()))
                 return {}
             }
-            func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void,
-                             done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () -> Void {
+            func signInAgain(
+                _ id: String, openBrowser: @escaping (URL) -> Void,
+                done: @escaping (Result<Void, CloudConnectError>) -> Void
+            ) -> () -> Void {
                 calls.append("reauth")
                 return {}
             }
@@ -721,9 +748,11 @@ struct StartupReleaseAcceptanceTests {
             built.append(provider)
             return spy
         }
-        for (provider, link) in [(CloudProvider.box, "https://app.box.com/s/fixture"),
-                                 (.oneDrive, "https://1drv.ms/f/fixture"),
-                                 (.googleDrive, "https://drive.google.com/drive/folders/fixture")] {
+        for (provider, link) in [
+            (CloudProvider.box, "https://app.box.com/s/fixture"),
+            (.oneDrive, "https://1drv.ms/f/fixture"),
+            (.googleDrive, "https://drive.google.com/drive/folders/fixture"),
+        ] {
             try #require(configured.contains { $0.provider == provider && $0.available })
             try #require(CloudProviderDescriptor.linkProvider(link)?.provider == provider)
             let item = try #require(accounts.accounts.first { $0.provider == provider })
@@ -741,8 +770,10 @@ struct StartupReleaseAcceptanceTests {
                     case .failure: completions.append(false)
                     }
                 }
-                let cancel = direct ? accounts.connect(provider, openBrowser: open, done: done)
-                                    : composite.connect(provider, openBrowser: open, done: done)
+                let cancel =
+                    direct
+                    ? accounts.connect(provider, openBrowser: open, done: done)
+                    : composite.connect(provider, openBrowser: open, done: done)
                 cancel()
                 #expect(completions == [released])
                 #expect(browsers == (released ? [spy.target] : []))
@@ -756,8 +787,10 @@ struct StartupReleaseAcceptanceTests {
                     case .failure: outcomes.append(false)
                     }
                 }
-                let stop = direct ? accounts.requestWriteAccess(item.id, openBrowser: open, done: finish)
-                                  : composite.requestWriteAccess(item.id, openBrowser: open, done: finish)
+                let stop =
+                    direct
+                    ? accounts.requestWriteAccess(item.id, openBrowser: open, done: finish)
+                    : composite.requestWriteAccess(item.id, openBrowser: open, done: finish)
                 stop()
                 #expect(outcomes == [released])
                 #expect(browsers == (released ? [spy.target] : []))
@@ -766,8 +799,7 @@ struct StartupReleaseAcceptanceTests {
                 #expect(effects.value.isEmpty)
                 spy.calls.removeAll()
                 var results = [CloudLinkResult]()
-                if direct { accounts.resolveLink(link) { results.append($0) } }
-                else { composite.resolveLink(link) { results.append($0) } }
+                if direct { accounts.resolveLink(link) { results.append($0) } } else { composite.resolveLink(link) { results.append($0) } }
                 #expect(results == (released ? [.folder(spy.target)] : [.noAccess]))
                 #expect(spy.calls == (released ? ["resolve:" + link] : []))
                 #expect(effects.value.isEmpty)
@@ -833,8 +865,9 @@ struct ConnectSheetAcceptanceTests {
         #expect(fields.compactMap { $0 as? ClosureTextField }.count == 1)
         #expect(!CloudProvider.dropbox.descriptor.canConnectInProduction)
         // AppKit sends text changes from a field editor. A detached field has none.
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 640),
-                              styleMask: .borderless, backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 720, height: 640),
+            styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = form.view
@@ -864,8 +897,7 @@ struct ConnectSheetAcceptanceTests {
         defer { CloudProviderDescriptor.observeBlockedAccess = nil }
         try verifyAccessCounters(accesses)
         for key in ["oneDriveClientID", "boxClientID", "boxClientSecret", "dropboxAppKey"] {
-            if configured { Settings.store.set("fixture", forKey: key) }
-            else { Settings.store.removeObject(forKey: key) }
+            if configured { Settings.store.set("fixture", forKey: key) } else { Settings.store.removeObject(forKey: key) }
         }
         let previous = CloudAccounts.shared.backend
         let demo = DemoCloudBackend()
@@ -876,16 +908,19 @@ struct ConnectSheetAcceptanceTests {
         let cloud: [CloudProvider] = configured ? [.googleDrive, .dropbox] : [.googleDrive]
         let servers = ConnectSheet.ServerKind.allCases
         let tileIDs = cloud.map { "tile-" + $0.rawValue } + servers.map { "tile-" + $0.rawValue }
-        let limits = [
-            "Box is unavailable in this build.",
-            "OneDrive is unavailable in this build.",
-            "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
-            "Android requires adb and USB debugging on an authorized device.",
-            "S3 copies cannot preserve modification dates. Compare by content or size.",
-            "Remote files open as read-only copies unless editing is supported.",
-        ] + (configured ? [] : ["Dropbox requires an app key in Settings."])
-        let captions = ["Connect", "Add a cloud account or a server. It appears in the sidebar.", "CLOUD ACCOUNTS",
-                        "SERVERS", "Tip: you can also paste a server address or a share link in the location bar."]
+        let limits =
+            [
+                "Box is unavailable in this build.",
+                "OneDrive is unavailable in this build.",
+                "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
+                "Android requires adb and USB debugging on an authorized device.",
+                "S3 copies cannot preserve modification dates. Compare by content or size.",
+                "Remote files open as read-only copies unless editing is supported.",
+            ] + (configured ? [] : ["Dropbox requires an app key in Settings."])
+        let captions = [
+            "Connect", "Add a cloud account or a server. It appears in the sidebar.", "CLOUD ACCOUNTS",
+            "SERVERS", "Tip: you can also paste a server address or a share link in the location bar.",
+        ]
         for (index, provider) in cloud.enumerated() {
             sheet.show(.pick)
             await drainEvents()
@@ -909,7 +944,9 @@ struct ConnectSheetAcceptanceTests {
                 frames.append(rect)
                 for text in [control.toolTip, control.accessibilityLabel(), control.accessibilityHelp()].compactMap({ $0 }) {
                     #expect(!text.contains("fixture"))
-                    if text.localizedCaseInsensitiveContains("OneDrive") || text.range(of: #"\bbox\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                    if text.localizedCaseInsensitiveContains("OneDrive")
+                        || text.range(of: #"\bbox\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+                    {
                         #expect(limits.contains(text))
                     }
                 }
@@ -1022,8 +1059,9 @@ extension ConnectSheetAcceptanceTests {
     }
     if text.attribute(.font, at: 0, effectiveRange: nil) == nil { text.addAttribute(.font, value: font, range: range) }
     let width = label.bounds.width
-    let needed = text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
-                                   options: [.usesLineFragmentOrigin, .usesFontLeading])
+    let needed = text.boundingRect(
+        with: NSSize(width: width, height: .greatestFiniteMagnitude),
+        options: [.usesLineFragmentOrigin, .usesFontLeading])
     let actual = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10000))
     #expect(ceil(max(needed.width, actual.width)) <= width + 1)
     #expect(ceil(max(needed.height, actual.height)) <= label.bounds.height + 1)
@@ -1044,7 +1082,8 @@ extension ConnectSheetAcceptanceTests {
         guard row.enclosingScrollView?.documentView === document else { return nil }
         let rect = row.convert(row.bounds, to: document)
         guard !rect.isEmpty, document.bounds.contains(rect),
-              !placed.contains(where: { $0.rect.intersects(rect) }) else { return nil }
+            !placed.contains(where: { $0.rect.intersects(rect) })
+        else { return nil }
         placed.append((row, rect))
     }
     return placed.sorted {
@@ -1139,8 +1178,9 @@ private enum DraftRecovery {
     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     defer { window.close() }
-    let controller = ActivityWindowController(controller: makeController(ScriptedUI()), cloudEditing: coordinator, progressWindow: window,
-                                              showFolder: { _ in Issue.record("Unexpected navigation") })
+    let controller = ActivityWindowController(
+        controller: makeController(ScriptedUI()), cloudEditing: coordinator, progressWindow: window,
+        showFolder: { _ in Issue.record("Unexpected navigation") })
     defer { withExtendedLifetime(controller) {} }
     for width: CGFloat in [640, 440] {
         window.setContentSize(NSSize(width: width, height: 320))
@@ -1203,10 +1243,12 @@ extension ConnectSheetAcceptanceTests {
         _ = NSApplication.shared
         Settings.store.set("fixture", forKey: "dropboxAppKey")
         let id = UUID()
-        let current = CloudAccount(id: id.uuidString.lowercased(), provider: provider,
-                                   email: "pane@example.invalid", displayName: "Pane")
-        let other = CloudAccount(id: UUID().uuidString.lowercased(), provider: provider,
-                                 email: "other@example.invalid", displayName: "Other")
+        let current = CloudAccount(
+            id: id.uuidString.lowercased(), provider: provider,
+            email: "pane@example.invalid", displayName: "Pane")
+        let other = CloudAccount(
+            id: UUID().uuidString.lowercased(), provider: provider,
+            email: "other@example.invalid", displayName: "Other")
         let backend = DemoCloudBackend(accounts: otherFirst ? [other, current] : [current, other])
         let old = CloudAccounts.shared.backend
         CloudAccounts.shared.backend = backend
@@ -1356,19 +1398,26 @@ extension ConnectSheetAcceptanceTests {
         func info(for url: URL) -> CloudItemInfo? { nil }
         func avatar(_ id: String, done: @escaping (Data?) -> Void) { done(nil) }
         func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) { done(.noAccess) }
-        func connect(_ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
-                     done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void) -> () -> Void {
+        func connect(
+            _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
+            done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
+        ) -> () -> Void {
             Issue.record("Unexpected connection"); return {}
         }
-        func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void,
-                         done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () -> Void {
+        func signInAgain(
+            _ id: String, openBrowser: @escaping (URL) -> Void,
+            done: @escaping (Result<Void, CloudConnectError>) -> Void
+        ) -> () -> Void {
             Issue.record("Unexpected authentication"); return {}
         }
         func remove(_ id: String, done: @escaping (Error?) -> Void) { Issue.record("Unexpected removal") }
     }
 
-    @Test(arguments: ["driveFirst", "dropboxFirst", "driveOnly", "dropboxOnly", "plainDropboxOnly", "unrelated", "empty", "demoDriveOnly", "demoDropboxOnly"],
-          ["save", "keepBoth", "openBoth", "replaceWithMine", "show"])
+    @Test(
+        arguments: [
+            "driveFirst", "dropboxFirst", "driveOnly", "dropboxOnly", "plainDropboxOnly", "unrelated", "empty", "demoDriveOnly", "demoDropboxOnly",
+        ],
+        ["save", "keepBoth", "openBoth", "replaceWithMine", "show"])
     func editIdentitySurvivesAccountCollision(_ scenario: String, _ command: String) async throws {
         _ = NSApplication.shared
         let scratch = try Scratch(), editing = EditCommands()
@@ -1393,8 +1442,10 @@ extension ConnectSheetAcceptanceTests {
         case "empty": records = []
         default: Issue.record("Unknown account scenario"); return
         }
-        let titles = ["save": "Send Now", "keepBoth": "Keep Both", "openBoth": "Open Both",
-                      "replaceWithMine": "Replace with Mine", "show": "Show in Folder"]
+        let titles = [
+            "save": "Send Now", "keepBoth": "Keep Both", "openBoth": "Open Both",
+            "replaceWithMine": "Replace with Mine", "show": "Show in Folder",
+        ]
         let title = try #require(titles[command])
         let mark: CloudEditMark = command == "show" ? .saving : command == "save" ? .unsent("Offline.") : .conflict
         let driveFolder = DriveLocation(accountID: shared, collection: .folder("drive-parent")).url
@@ -1427,8 +1478,9 @@ extension ConnectSheetAcceptanceTests {
         func draft(_ provider: CloudProvider, _ url: URL) throws -> CloudEditEntry {
             let local = try scratch.file(provider.rawValue + "/report.txt", "local")
             let remote = try scratch.file(provider.rawValue + "/remote/report.txt", "remote")
-            return CloudEditEntry(id: UUID(), account: shared, fileID: "report", name: "report.txt", localURL: local,
-                                  conflictURL: mark == .conflict ? remote : nil, mark: mark, location: url, provider: provider)
+            return CloudEditEntry(
+                id: UUID(), account: shared, fileID: "report", name: "report.txt", localURL: local,
+                conflictURL: mark == .conflict ? remote : nil, mark: mark, location: url, provider: provider)
         }
         let a = try draft(.googleDrive, driveFile), b = try draft(.dropbox, dropboxFile)
         try #require(a.id != b.id && a.account == b.account && a.fileID == b.fileID && a.name == b.name)
@@ -1439,8 +1491,9 @@ extension ConnectSheetAcceptanceTests {
         let root = try #require(window.contentView)
         var opened = [URL](), expectedFolders = [URL](), expectedCalls = [String]()
         editing.entries = [a, b]
-        let controller = ActivityWindowController(controller: makeController(ScriptedUI()), cloudEditing: editing,
-                                                  progressWindow: window, showFolder: { opened.append($0) })
+        let controller = ActivityWindowController(
+            controller: makeController(ScriptedUI()), cloudEditing: editing,
+            progressWindow: window, showFolder: { opened.append($0) })
         for order in [[a, b], [b, a]] {
             editing.entries = order
             controller.reload()
@@ -1463,8 +1516,11 @@ extension ConnectSheetAcceptanceTests {
                     try #require(editing.calls == expectedCalls && opened == expectedFolders)
                     try #require(centerHit(button, in: window) === button)
                     button.performClick(nil)
-                    if command == "show" { expectedFolders.append(item.provider == .dropbox ? dropboxFolder : driveFolder) }
-                    else { expectedCalls.append("\(command):\(item.id)") }
+                    if command == "show" {
+                        expectedFolders.append(item.provider == .dropbox ? dropboxFolder : driveFolder)
+                    } else {
+                        expectedCalls.append("\(command):\(item.id)")
+                    }
                     await Task.yield()
                     try #require(editing.calls == expectedCalls && opened == expectedFolders)
                     #expect(!window.isVisible)
@@ -1544,23 +1600,30 @@ extension ConnectSheetAcceptanceTests {
     ) async throws {
         _ = NSApplication.shared
         let scratch = try Scratch(), editing = EditCommands()
-        let why = identical ? "\(provider.title) is offline.\nThe connection was interrupted.\nNo changes have reached the server." : "\(provider.title) offline."
+        let why =
+            identical
+            ? "\(provider.title) is offline.\nThe connection was interrupted.\nNo changes have reached the server." : "\(provider.title) offline."
         let unsent = CloudEditMark.unsent(why)
         let showing = command == "show"
         let conflict = command != "save" && !showing
         var parents = [URL: URL]()
         func entry(_ name: String) throws -> CloudEditEntry {
             let account = UUID()
-            let location = provider == .dropbox ? DropboxLocation(accountID: account, itemID: "id:report", namespaceID: "901").url
+            let location =
+                provider == .dropbox
+                ? DropboxLocation(accountID: account, itemID: "id:report", namespaceID: "901").url
                 : DriveLocation(accountID: account, collection: .folder("report")).url
             let parent = UUID().uuidString
-            parents[location] = provider == .dropbox ? DropboxLocation(accountID: account, itemID: "id:" + parent, namespaceID: "901").url
+            parents[location] =
+                provider == .dropbox
+                ? DropboxLocation(accountID: account, itemID: "id:" + parent, namespaceID: "901").url
                 : DriveLocation(accountID: account, collection: .folder(parent)).url
             let remote = try scratch.file(account.uuidString + "/remote/" + name, "remote")
-            return CloudEditEntry(id: UUID(), account: account, fileID: "id:report", name: name,
-                                  localURL: try scratch.file(account.uuidString + "/" + name, "local"),
-                                  conflictURL: conflict ? remote : nil,
-                                  mark: showing ? .saving : conflict ? .conflict : unsent, location: location, provider: provider)
+            return CloudEditEntry(
+                id: UUID(), account: account, fileID: "id:report", name: name,
+                localURL: try scratch.file(account.uuidString + "/" + name, "local"),
+                conflictURL: conflict ? remote : nil,
+                mark: showing ? .saving : conflict ? .conflict : unsent, location: location, provider: provider)
         }
         let other = try entry(identical ? "report.txt" : "other.txt")
         var selected = try entry("report.txt")
@@ -1569,15 +1632,18 @@ extension ConnectSheetAcceptanceTests {
         let emails = [selected.account: "personal@example.invalid", other.account: "work@example.invalid"]
         let accountOrder = accountFirst ? [selected, other] : [other, selected]
         let accounts = try accountOrder.map { item in
-            CloudAccount(id: item.account.uuidString.lowercased(), provider: provider,
-                         email: try #require(emails[item.account]), displayName: "Same Name")
+            CloudAccount(
+                id: item.account.uuidString.lowercased(), provider: provider,
+                email: try #require(emails[item.account]), displayName: "Same Name")
         }
         let old = CloudAccounts.shared.backend
         let backend = DemoCloudBackend(accounts: accounts)
         backend.ancestry = parents.mapValues { [$0] }
         CloudAccounts.shared.backend = backend
         defer { CloudAccounts.shared.backend = old }
-        let commands = ["save": "Send Now", "keepBoth": "Keep Both", "openBoth": "Open Both", "replaceWithMine": "Replace with Mine", "show": "Show in Folder"]
+        let commands = [
+            "save": "Send Now", "keepBoth": "Keep Both", "openBoth": "Open Both", "replaceWithMine": "Replace with Mine", "show": "Show in Folder",
+        ]
         let title = try #require(commands[command])
         let frame = CGRect(x: 0, y: 0, width: 640, height: 320)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -1586,8 +1652,9 @@ extension ConnectSheetAcceptanceTests {
         let root = try #require(window.contentView)
         var opened = [URL](), expectedFolders = [URL]()
         editing.entries = [other]
-        let controller = ActivityWindowController(controller: makeController(ScriptedUI()), cloudEditing: editing, progressWindow: window,
-                                                  showFolder: { opened.append($0) })
+        let controller = ActivityWindowController(
+            controller: makeController(ScriptedUI()), cloudEditing: editing, progressWindow: window,
+            showFolder: { opened.append($0) })
         func rows() -> [EditActivityRowView] { activityDescendants(root).compactMap { $0 as? EditActivityRowView } }
         func inspect(_ entry: CloudEditEntry) throws -> [NSButton] {
             let ids = CloudAccounts.shared.accounts.map(\.id)
@@ -1596,9 +1663,12 @@ extension ConnectSheetAcceptanceTests {
             let expected = editing.entries.filter { $0.mark.needsAttention || $0.mark == .saving }.map(\.id)
             try #require(ordered.compactMap(\.editID) == expected)
             let changing = entry.mark == .conflict
-            let detail = entry.mark == .saving ? "Saving to \(provider.title)…" : changing
-                ? "Both versions are kept. Keep both as separate files, compare them, or make yours the current version."
-                : "\(why) Your changes are kept on this Mac and sent when they can be."
+            let detail =
+                entry.mark == .saving
+                ? "Saving to \(provider.title)…"
+                : changing
+                    ? "Both versions are kept. Keep both as separate files, compare them, or make yours the current version."
+                    : "\(why) Your changes are kept on this Mac and sent when they can be."
             if identical && !changing && entry.mark != .saving { try #require(detail.components(separatedBy: "\n").count >= 3) }
             let email = try #require(emails[entry.account])
             return try inspectEditRow(entry, in: window, detail: detail, email: email)
@@ -1630,8 +1700,7 @@ extension ConnectSheetAcceptanceTests {
                 try #require(centerHit(button, in: window) === button)
                 button.performClick(nil)
                 await drainEvents()
-                if showing { expectedFolders.append(try #require(parents[item.location])) }
-                else { expected.append("\(command):\(item.id)") }
+                if showing { expectedFolders.append(try #require(parents[item.location])) } else { expected.append("\(command):\(item.id)") }
                 try #require(editing.calls == expected && opened == expectedFolders)
                 #expect(!window.isVisible && backend.browserRequests.isEmpty)
             }
@@ -1684,19 +1753,22 @@ extension ConnectSheetAcceptanceTests {
         }
         func readable(_ label: NSTextField) -> Bool {
             guard label.window === window, !label.isHiddenOrHasHiddenAncestor,
-                  let cell = label.cell, let font = label.font, font.pointSize >= 10,
-                  let color = label.textColor, color.alphaComponent >= 0.5 else { return false }
+                let cell = label.cell, let font = label.font, font.pointSize >= 10,
+                let color = label.textColor, color.alphaComponent >= 0.5
+            else { return false }
             let size = cell.cellSize
             let text = label.attributedStringValue.size()
             guard label.bounds.width >= max(size.width, text.width),
-                  label.bounds.height >= max(size.height, text.height),
-                  !label.bounds.isEmpty, label.visibleRect.contains(label.bounds) else { return false }
+                label.bounds.height >= max(size.height, text.height),
+                !label.bounds.isEmpty, label.visibleRect.contains(label.bounds)
+            else { return false }
             var ancestor: NSView? = label
             var opacity: CGFloat = 1
             while let view = ancestor {
                 opacity *= min(view.alphaValue, CGFloat(view.layer?.opacity ?? 1))
                 guard opacity >= 0.5, view.layer?.isHidden != true,
-                      view.bounds.contains(label.convert(label.bounds, to: view)) else { return false }
+                    view.bounds.contains(label.convert(label.bounds, to: view))
+                else { return false }
                 if view === card { return true }
                 ancestor = view.superview
             }
@@ -1849,11 +1921,12 @@ extension ConnectSheetAcceptanceTests {
             #expect(bytes == Data((recovered.value ? "returned-current" : "original").utf8))
             rendered.append(url.path)
             let fresh = bytes == Data("returned-current".utf8)
-            done(NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
-                (fresh ? NSColor.green : NSColor.red).setFill()
-                NSBezierPath(rect: rect).fill()
-                return true
-            })
+            done(
+                NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+                    (fresh ? NSColor.green : NSColor.red).setFill()
+                    NSBezierPath(rect: rect).fill()
+                    return true
+                })
         }
         let fm = FileManager.default
         thumbs.beforeMediaCheck = { stage, input in
@@ -1865,8 +1938,11 @@ extension ConnectSheetAcceptanceTests {
                 if !symlink { identity.change { $0 = "B" } }
                 let displaced = swap == "child" ? photo : local
                 try fm.moveItem(at: displaced, to: saved)
-                if symlink { try fm.createSymbolicLink(at: displaced, withDestinationURL: swap == "child" ? other : outside) }
-                else { try fm.copyItem(at: outside, to: displaced) }
+                if symlink {
+                    try fm.createSymbolicLink(at: displaced, withDestinationURL: swap == "child" ? other : outside)
+                } else {
+                    try fm.copyItem(at: outside, to: displaced)
+                }
                 if swap == "child" {
                     try fm.moveItem(at: warmPhoto, to: warmSaved)
                     try fm.createSymbolicLink(at: warmPhoto, withDestinationURL: otherWarm)
@@ -1994,8 +2070,11 @@ extension ConnectSheetAcceptanceTests {
             } catch { Issue.record(error) }
         }
         func rendered(_ width: Int) throws -> Data {
-            let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: width,
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let bitmap = try #require(
+                NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: width,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+                ))
             return try #require(bitmap.representation(using: .png, properties: [:]))
         }
         let stale = try rendered(8), fresh = try rendered(16)
@@ -2046,10 +2125,12 @@ extension ConnectSheetAcceptanceTests {
         let pane = ViewContainer(url: DriveLocation(accountID: UUID()).url, loadsWhenShown: true, workspaceNotifications: NotificationCenter())
         pane.shareOperations = controller
         let remote = try #require(URL(string: "smb://test.invalid/share"))
-        pane.mountEffects = NetworkMounts.Effects(volumes: { [(root, remote)] }, attach: { _, reply in
-            Issue.record("Unexpected attachment")
-            reply(.failure(URLError(.cannotConnectToHost)))
-        })
+        pane.mountEffects = NetworkMounts.Effects(
+            volumes: { [(root, remote)] },
+            attach: { _, reply in
+                Issue.record("Unexpected attachment")
+                reply(.failure(URLError(.cannotConnectToHost)))
+            })
         let info = InformationPanel(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
         let video = VideoPreview.shared
         let previous = video.mediaEffects, renderer = Thumbnails.shared.localRenderer
@@ -2066,26 +2147,30 @@ extension ConnectSheetAcceptanceTests {
         let order = interrupted == "player" ? ["asset", "tracks", "player"] : ["asset", "tracks", "probe", "convert", "retry", "player"]
         let calls = Locked<[String]>([]), lost = Locked(false), recovered = Locked(false)
         let fm = FileManager.default
-        video.mediaEffects = VideoPreview.MediaEffects(beforeRead: { step in
-            guard step == interrupted && !lost.value && !recovered.value else { return }
-            do {
-                identity.change { $0 = "B" }
-                try fm.moveItem(at: root, to: saved)
-                try fm.copyItem(at: outside, to: root)
-                lost.change { $0 = true }
-            } catch { Issue.record(error) }
-        }, perform: { step, input in
-            calls.append(step)
-            #expect(input == file)
-            #expect(identity.value == "A" && (try? Data(contentsOf: input)) == Data("original".utf8))
-            return step == "asset" ? interrupted == "player" : step != "convert"
-        })
+        video.mediaEffects = VideoPreview.MediaEffects(
+            beforeRead: { step in
+                guard step == interrupted && !lost.value && !recovered.value else { return }
+                do {
+                    identity.change { $0 = "B" }
+                    try fm.moveItem(at: root, to: saved)
+                    try fm.copyItem(at: outside, to: root)
+                    lost.change { $0 = true }
+                } catch { Issue.record(error) }
+            },
+            perform: { step, input in
+                calls.append(step)
+                #expect(input == file)
+                #expect(identity.value == "A" && (try? Data(contentsOf: input)) == Data("original".utf8))
+                return step == "asset" ? interrupted == "player" : step != "convert"
+            })
         pane.setURL(remote)
         try #require(await poll { pane.model.items.map(\.url) == [file] })
         pane.model.selection = [file]
         info.show(hovered: nil, container: pane)
-        try #require(await poll(timeout: 8) { lost.value && !info.previewStatus.isHidden &&
-            info.previewStatus.stringValue.localizedCaseInsensitiveContains("offline") })
+        try #require(
+            await poll(timeout: 8) {
+                lost.value && !info.previewStatus.isHidden && info.previewStatus.stringValue.localizedCaseInsensitiveContains("offline")
+            })
         #expect(calls.value == Array(order.prefix(while: { $0 != interrupted })))
         #expect(scratch.read("share/movie.mp4") == "replaced")
         try fm.moveItem(at: root, to: scratch.path("displaced"))
@@ -2123,17 +2208,18 @@ extension ConnectSheetAcceptanceTests {
         }
         let reads = Locked<[String]>([])
         controller.observeShareRead = { kind, url in
-            if kind == "list" { listings.append(url.standardizedFileURL.path) }
-            else { reads.append(kind + ":" + url.lastPathComponent) }
+            if kind == "list" { listings.append(url.standardizedFileURL.path) } else { reads.append(kind + ":" + url.lastPathComponent) }
         }
         let pane = ViewContainer(url: DriveLocation(accountID: UUID()).url, loadsWhenShown: true, workspaceNotifications: NotificationCenter())
         pane.shareOperations = controller
         let address = try #require(URL(string: scheme + "://fixture@test.invalid:14000/export"))
         let remote = NetworkMounts.mountURL(address)
-        pane.mountEffects = NetworkMounts.Effects(volumes: { [(root, remote)] }, attach: { _, reply in
-            Issue.record("Existing export should be reused")
-            reply(.failure(URLError(.cannotConnectToHost)))
-        })
+        pane.mountEffects = NetworkMounts.Effects(
+            volumes: { [(root, remote)] },
+            attach: { _, reply in
+                Issue.record("Existing export should be reused")
+                reply(.failure(URLError(.cannotConnectToHost)))
+            })
         let thumbnails = Thumbnails.shared
         let previous = thumbnails.localRenderer
         thumbnails.localRenderer = { url, done in
@@ -2167,20 +2253,22 @@ extension ConnectSheetAcceptanceTests {
             info.show(hovered: nil, container: pane)
             column.show(file, container: pane)
             if offline {
-                try #require(await poll {
-                    [space.status, binary.status, info.previewStatus, column.information.previewStatus].allSatisfy {
-                        !$0.isHidden && $0.stringValue.localizedCaseInsensitiveContains("offline")
-                    }
-                })
+                try #require(
+                    await poll {
+                        [space.status, binary.status, info.previewStatus, column.information.previewStatus].allSatisfy {
+                            !$0.isHidden && $0.stringValue.localizedCaseInsensitiveContains("offline")
+                        }
+                    })
                 await drainEvents()
                 #expect(reads.value.isEmpty && rendered.value.isEmpty)
                 #expect([space.code, info.codePreview, column.information.codePreview].allSatisfy { $0.document == nil && !$0.isLoading })
             } else {
-                try #require(await poll {
-                    [space.code, info.codePreview, column.information.codePreview].allSatisfy {
-                        $0.document?.text == "original" && !$0.isLoading
-                    } && rendered.value == [pdf] && reads.value.contains("details:preview.txt")
-                })
+                try #require(
+                    await poll {
+                        [space.code, info.codePreview, column.information.codePreview].allSatisfy {
+                            $0.document?.text == "original" && !$0.isLoading
+                        } && rendered.value == [pdf] && reads.value.contains("details:preview.txt")
+                    })
                 #expect(reads.value.filter { $0 == "code:preview.txt" }.count >= 3)
                 #expect(reads.value.contains("quickLook:document.pdf"))
             }
@@ -2206,7 +2294,9 @@ extension ConnectSheetAcceptanceTests {
         var opener = LocalFileOpening()
         var completed = false
         opener.open = { _ in Issue.record("Opened an unavailable share") }
-        opener.applications = { _ in Issue.record("Looked up apps for an unavailable share"); return [] }
+        opener.applications = { _ in
+            Issue.record("Looked up apps for an unavailable share"); return []
+        }
         opener.open(original, secondApplication: true, window: nil) { completed = true }
         #expect(completed)
         try await exercisePanels(offline: true)
@@ -2217,8 +2307,11 @@ extension ConnectSheetAcceptanceTests {
         try #require(await poll { thumbnails.outstanding == 0 && !checks.value.isEmpty })
         #expect(previews.value.isEmpty)
         pane.reload()
-        try #require(await poll { !pane.model.isLoading && !pane.model.isRefreshing && !pane.messageBar.isHidden &&
-            pane.messageBar.text.localizedCaseInsensitiveContains("offline") })
+        try #require(
+            await poll {
+                !pane.model.isLoading && !pane.model.isRefreshing && !pane.messageBar.isHidden
+                    && pane.messageBar.text.localizedCaseInsensitiveContains("offline")
+            })
         #expect(!pane.model.items.map(\.name).contains("unrelated.txt"))
         #expect(!pane.model.rows.contains { $0.item.name == "unrelated.txt" })
         #expect(listings.value.isEmpty && previews.value.isEmpty)
@@ -2233,7 +2326,8 @@ extension ConnectSheetAcceptanceTests {
         identity.change { $0 = "A" }
         _ = try scratch.file("share/inside/returned.txt", "new")
         pane.reload()
-        try #require(await poll { !pane.model.isLoading && pane.model.items.map(\.name).sorted() == ["document.pdf", "preview.txt", "returned.txt"] })
+        try #require(
+            await poll { !pane.model.isLoading && pane.model.items.map(\.name).sorted() == ["document.pdf", "preview.txt", "returned.txt"] })
         #expect(listings.value.contains(inside.standardizedFileURL.path) && pane.model.loadError == nil)
         #expect(pane.messageBar.isHidden || !pane.messageBar.text.localizedCaseInsensitiveContains("offline"))
         try await exercisePanels(offline: false)
@@ -2257,8 +2351,11 @@ extension ConnectSheetAcceptanceTests {
         try FileManager.default.createSymbolicLink(atPath: scratch.path("share/inside/relative").path, withDestinationPath: "../../share-other")
         let text = scheme + "://fixture@test.invalid:14000/export"
         let remote = NetworkMounts.mountURL(try #require(URL(string: text)))
-        for suffix in ["../share-other", "%2E%2e/share-other", "inside/%2e%2E/../share-other",
-                       "..%2fshare-other", "%2e%2e%2Fshare-other", "inside%2Fchild", "inside%2fchild", "inside%5Cchild", "link", "link/inner", "inside/relative/inner"] {
+        for suffix in [
+            "../share-other", "%2E%2e/share-other", "inside/%2e%2E/../share-other",
+            "..%2fshare-other", "%2e%2e%2Fshare-other", "inside%2Fchild", "inside%2fchild", "inside%5Cchild", "link", "link/inner",
+            "inside/relative/inner",
+        ] {
             let request = try #require(URL(string: text + "/" + suffix))
             #expect(NetworkMounts.path(of: NetworkMounts.mountURL(request), onVolume: root, mountedFrom: remote) == nil)
             let original = DriveLocation(accountID: UUID()).url
@@ -2266,17 +2363,21 @@ extension ConnectSheetAcceptanceTests {
             let controller = makeController(ui)
             controller.volumeRoots = { [] }
             let registrations = Locked<[URL]>([])
-            controller.mountIdentity = { url in registrations.append(url); return "A" }
+            controller.mountIdentity = { url in
+                registrations.append(url); return "A"
+            }
             pane.shareOperations = controller
             pane.model.sourceFactory = { url, _ in
                 if url.isFileURL { Issue.record("Escaping URL became local navigation") }
                 return HeldSource(location: url)
             }
             var attached = 0
-            pane.mountEffects = NetworkMounts.Effects(volumes: { existing ? [(root, remote)] : [] }, attach: { _, reply in
-                attached += 1
-                reply(.success((root, remote)))
-            })
+            pane.mountEffects = NetworkMounts.Effects(
+                volumes: { existing ? [(root, remote)] : [] },
+                attach: { _, reply in
+                    attached += 1
+                    reply(.success((root, remote)))
+                })
             pane.setURL(request)
             await drainEvents()
             let needsRoot = suffix == "link" || suffix.hasPrefix("link/") || suffix.hasPrefix("inside/relative/")
@@ -2311,8 +2412,10 @@ extension ConnectSheetAcceptanceTests {
         var wrongProtocol = try #require(URLComponents(url: remote, resolvingAgainstBaseURL: false))
         wrongProtocol.scheme = scheme == "smb" ? "nfs" : "smb"
         let wrongScheme = try #require(wrongProtocol.url)
-        let mismatches = [wrong, wrongUser, wrongPort, wrongHost, wrongScheme,
-                          remote.appendingPathComponent("in"), remote.appendingPathComponent("inside-other")]
+        let mismatches = [
+            wrong, wrongUser, wrongPort, wrongHost, wrongScheme,
+            remote.appendingPathComponent("in"), remote.appendingPathComponent("inside-other"),
+        ]
         for candidate in mismatches {
             #expect(NetworkMounts.path(of: NetworkMounts.mountURL(request), onVolume: decoy, mountedFrom: candidate) == nil)
         }
@@ -2366,8 +2469,12 @@ extension ConnectSheetAcceptanceTests {
 
 #if M10_INTERFACE
 extension ConnectSheetAcceptanceTests {
-    @Test(arguments: ["nfs://fixture@test.invalid:14000/exports/B", "webdavs://fixture@test.invalid:14000/dav/groups/B", "smb://fixture@test.invalid:14000/share"],
-          ["sibling", "partial", "scheme", "user", "port", "host"])
+    @Test(
+        arguments: [
+            "nfs://fixture@test.invalid:14000/exports/B", "webdavs://fixture@test.invalid:14000/dav/groups/B",
+            "smb://fixture@test.invalid:14000/share",
+        ],
+        ["sibling", "partial", "scheme", "user", "port", "host"])
     func wrongExportNeverBecomesLocalNavigation(_ text: String, mismatch: String) async throws {
         _ = NSApplication.shared
         let scratch = try Scratch(), wrong = try scratch.folder("other")
@@ -2391,14 +2498,18 @@ extension ConnectSheetAcceptanceTests {
         let ui = ScriptedUI(), controller = makeController(ui)
         controller.volumeRoots = { [] }
         let registrations = Locked<[URL]>([])
-        controller.mountIdentity = { url in registrations.append(url); return nil }
+        controller.mountIdentity = { url in
+            registrations.append(url); return nil
+        }
         pane.shareOperations = controller
         var attempted = false
-        pane.mountEffects = NetworkMounts.Effects(volumes: { [(wrong, sibling)] }, attach: { _, reply in
-            #expect(pane.model.location == original && registrations.value.isEmpty)
-            attempted = true
-            reply(.success((wrong, sibling)))
-        })
+        pane.mountEffects = NetworkMounts.Effects(
+            volumes: { [(wrong, sibling)] },
+            attach: { _, reply in
+                #expect(pane.model.location == original && registrations.value.isEmpty)
+                attempted = true
+                reply(.success((wrong, sibling)))
+            })
         pane.setURL(request)
         await drainEvents()
         #expect(attempted && pane.model.location == original)
@@ -2465,13 +2576,15 @@ struct DropboxRestartAcceptanceTests {
                 removeSession: { request in
                     removed.append(request)
                     if seed && phase == "cleanup" { throw URLError(.cannotRemoveFile) }
-                }, afterReplace: { job, url in
+                },
+                afterReplace: { job, url in
                     replacements.append(job.operationID)
                     if phase == "afterReplace" && job.phase == "done" {
                         replacedBytes.append(try Data(contentsOf: url))
                         throw POSIXError(.EIO)
                     }
-                }, prepare: { _ in }) { calls.append($0) }
+                }, prepare: { _ in }
+            ) { calls.append($0) }
             let client = try #require(backend.store.client(for: id))
             let local = folder.appendingPathComponent("cleanup.txt")
             let journal = client.journal.folder.appendingPathComponent(operation.uuidString + ".json")
@@ -2535,7 +2648,8 @@ struct DropboxRestartAcceptanceTests {
             return
         }
         if phase.hasPrefix("copy-") {
-            try await interruptedCopy(directory: folder, account: id, edit: edit, marker: phase.hasPrefix("copy-doneZero") ? Data() : marker,
+            try await interruptedCopy(
+                directory: folder, account: id, edit: edit, marker: phase.hasPrefix("copy-doneZero") ? Data() : marker,
                 phase: String(phase.dropFirst(5)), seed: seed)
             return
         }
@@ -2552,42 +2666,47 @@ struct DropboxRestartAcceptanceTests {
         defer { active.restoresAtLaunch = false; RemoteFS.use(nil, for: root) }
         Settings.store.set(replaced ? "replacement" : "fixture", forKey: "dropboxAppKey")
         let permitted = Locked<ConnectedUploadIntent?>(nil)
-        let backend = try ProviderReleaseTests.savedDropbox(id: id, directory: folder, editing: active, existingRegistration: true,
+        let backend = try ProviderReleaseTests.savedDropbox(
+            id: id, directory: folder, editing: active, existingRegistration: true,
             expectedUpload: { permitted.value },
-            observeUpload: { path, rev, op, bytes in uploads.append((path, rev, op, bytes)) }, prepare: { client in
-            guard seed else { return }
-            let directory = DropboxEditEngine(client: client).directory
-            try #require(directory.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/"))
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let local = directory.appendingPathComponent("draft.txt")
-            try marker.write(to: local)
-            let upload = directory.appendingPathComponent(operation.uuidString + ".upload")
-            try snapshot.write(to: upload)
-            if journaled {
-                var job = DropboxOperation(operationID: operation, kind: "upload", path: "/draft.txt")
-                job.phase = expectedPhase
-                job.localURL = upload
-                job.total = Int64(snapshot.count)
-                job.offset = uncertain ? job.total : 0
-                job.hasSession = uncertain
-                job.revision = "old"
-                job.hash = try DropboxContentHash.hash(upload)
-                job.fingerprint = try #require(JobJournal.Fingerprint(upload))
-                try client.journal.save(job)
+            observeUpload: { path, rev, op, bytes in uploads.append((path, rev, op, bytes)) },
+            prepare: { client in
+                guard seed else { return }
+                let directory = DropboxEditEngine(client: client).directory
+                try #require(directory.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/"))
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let local = directory.appendingPathComponent("draft.txt")
+                try marker.write(to: local)
+                let upload = directory.appendingPathComponent(operation.uuidString + ".upload")
+                try snapshot.write(to: upload)
+                if journaled {
+                    var job = DropboxOperation(operationID: operation, kind: "upload", path: "/draft.txt")
+                    job.phase = expectedPhase
+                    job.localURL = upload
+                    job.total = Int64(snapshot.count)
+                    job.offset = uncertain ? job.total : 0
+                    job.hasSession = uncertain
+                    job.revision = "old"
+                    job.hash = try DropboxContentHash.hash(upload)
+                    job.fingerprint = try #require(JobJournal.Fingerprint(upload))
+                    try client.journal.save(job)
+                }
+                var record = DropboxEditStore.Session(
+                    id: edit, localURL: local,
+                    file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
+                record.uploadOperation = operation
+                record.state = state
+                try JSONEncoder().encode(record).write(to: directory.appendingPathComponent(edit.uuidString + ".json"))
+                let other = directory.appendingPathComponent("second.txt")
+                try otherBytes.write(to: other)
+                var remaining = DropboxEditStore.Session(
+                    id: otherID, localURL: other,
+                    file: DropboxItem(id: "id:other", name: "second.txt", path: "/second.txt", rev: "old"), sentHash: "old")
+                remaining.uploadOperation = otherOperation
+                remaining.state = state
+                try JSONEncoder().encode(remaining).write(to: directory.appendingPathComponent(otherID.uuidString + ".json"))
             }
-            var record = DropboxEditStore.Session(id: edit, localURL: local,
-                file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
-            record.uploadOperation = operation
-            record.state = state
-            try JSONEncoder().encode(record).write(to: directory.appendingPathComponent(edit.uuidString + ".json"))
-            let other = directory.appendingPathComponent("second.txt")
-            try otherBytes.write(to: other)
-            var remaining = DropboxEditStore.Session(id: otherID, localURL: other,
-                file: DropboxItem(id: "id:other", name: "second.txt", path: "/second.txt", rev: "old"), sentHash: "old")
-            remaining.uploadOperation = otherOperation
-            remaining.state = state
-            try JSONEncoder().encode(remaining).write(to: directory.appendingPathComponent(otherID.uuidString + ".json"))
-        }) { calls.append($0) }
+        ) { calls.append($0) }
         let accounts = CloudAccounts()
         accounts.backend = AppDelegate.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) {
             if $0 == .dropbox { return backend }
@@ -2663,8 +2782,7 @@ struct DropboxRestartAcceptanceTests {
             _ = try await client.listPage()
             listed = true
             let before = calls.value.count
-            if rotate { Settings.store.set("replacement", forKey: "dropboxAppKey") }
-            else { Settings.store.removeObject(forKey: "dropboxAppKey") }
+            if rotate { Settings.store.set("replacement", forKey: "dropboxAppKey") } else { Settings.store.removeObject(forKey: "dropboxAppKey") }
             await #expect(throws: (any Error).self) { try await client.listPage() }
             try #require(await poll { !RemoteFS.hasRegistration(for: root) })
             #expect(calls.value.count == before)
@@ -2768,8 +2886,13 @@ struct DropboxRestartAcceptanceTests {
                 try #require(outside.deletingLastPathComponent().standardizedFileURL != directory.standardizedFileURL)
                 try snapshot.write(to: outside, options: .withoutOverwriting)
                 let outsideIdentity = try #require(JobJournal.Fingerprint(outside))
-                for field in ["phase", "kind", "path", "revision", "operation", "version", "snapshot", "outside", "hash", "offset", "negative", "noSessionOffset", "noSessionAppend", "preparedProposal", "conflictWithoutSession", "conflictIncomplete", "conflictProposal", "size", "negativeSize",
-                              "proposedNegative", "proposedExcess", "proposedBackwards", "proposedEqual", "proposedMissing", "inode", "modified", "fingerprintSize", "missingFingerprint"] {
+                for field in [
+                    "phase", "kind", "path", "revision", "operation", "version", "snapshot", "outside", "hash", "offset", "negative",
+                    "noSessionOffset", "noSessionAppend", "preparedProposal", "conflictWithoutSession", "conflictIncomplete", "conflictProposal",
+                    "size", "negativeSize",
+                    "proposedNegative", "proposedExcess", "proposedBackwards", "proposedEqual", "proposedMissing", "inode", "modified",
+                    "fingerprintSize", "missingFingerprint",
+                ] {
                     var invalid = prepared
                     switch field {
                     case "phase": invalid.phase = "unsupported"
@@ -2864,9 +2987,10 @@ struct DropboxRestartAcceptanceTests {
             let effectsBefore = calls.value
             if rotate || phase == "prepared" || phase == "removal" {
                 permitted.change {
-                    $0 = .init(path: "/draft.txt", revision: "old", bytes: marker,
-                               operation: phase == "removal" ? operation : nil,
-                               excluding: phase == "removal" ? [otherOperation] : [operation, otherOperation])
+                    $0 = .init(
+                        path: "/draft.txt", revision: "old", bytes: marker,
+                        operation: phase == "removal" ? operation : nil,
+                        excluding: phase == "removal" ? [otherOperation] : [operation, otherOperation])
                 }
             }
             #if M10_INTERFACE
@@ -2919,11 +3043,15 @@ struct DropboxRestartAcceptanceTests {
 
 #if M10_CONNECTED && !M10_INTERFACE
 extension StartupReleaseAcceptanceTests {
-    @Test(arguments: ["copy", "replace", "explicit"], ["prepared", "preparedSame", "conflict", "conflictSame", "late", "uncertain", "committing", "invalid", "wrongTarget", "zero", "zeroInvalid"])
+    @Test(
+        arguments: ["copy", "replace", "explicit"],
+        ["prepared", "preparedSame", "conflict", "conflictSame", "late", "uncertain", "committing", "invalid", "wrongTarget", "zero", "zeroInvalid"])
     func conflictResolutionChecksAfterMetadata(action: String, scenario: String) async throws {
         let copying = action == "copy"
         let blocked = ["uncertain", "committing", "invalid", "wrongTarget", "zeroInvalid"].contains(scenario)
-        let phase = scenario.hasPrefix("zero") ? "conflict" : (blocked && scenario != "wrongTarget" ? scenario : (scenario.hasPrefix("conflict") ? "conflict" : "prepared"))
+        let phase =
+            scenario.hasPrefix("zero")
+            ? "conflict" : (blocked && scenario != "wrongTarget" ? scenario : (scenario.hasPrefix("conflict") ? "conflict" : "prepared"))
         let effects = Locked<[String]>([])
         let scratch = try Scratch(), account = UUID(), id = UUID(), op = UUID()
         let root = DropboxLocation(accountID: account).url
@@ -2947,8 +3075,9 @@ extension StartupReleaseAcceptanceTests {
             id: account, directory: scratch.url, editing: coordinator,
             expectedUpload: {
                 guard enabled.value && !blocked && scenario != "late" else { return nil }
-                return .init(path: copying ? "/draft (2).txt" : "/draft.txt", revision: copying ? nil : "new",
-                             bytes: latest, excluding: [op])
+                return .init(
+                    path: copying ? "/draft (2).txt" : "/draft.txt", revision: copying ? nil : "new",
+                    bytes: latest, excluding: [op])
             },
             observeUpload: { uploads.append(($0, $1, $2, $3)) },
             metadata: { requested in
@@ -2991,7 +3120,8 @@ extension StartupReleaseAcceptanceTests {
                 let old = folder.appendingPathComponent(op.uuidString + ".upload")
                 try initial.write(to: old)
                 try latest.write(to: local)
-                var record = DropboxEditStore.Session(id: id, localURL: local,
+                var record = DropboxEditStore.Session(
+                    id: id, localURL: local,
                     file: DropboxItem(id: "id:pending", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
                 record.uploadOperation = op
                 record.state = .conflict
@@ -3011,7 +3141,8 @@ extension StartupReleaseAcceptanceTests {
                 job.fingerprint = try #require(JobJournal.Fingerprint(old))
                 try client.journal.save(job)
                 store.change { $0 = client.journal }
-            }) { effects.append($0) }
+            }
+        ) { effects.append($0) }
         let client = try #require(backend.store.client(for: account))
         let directory = DropboxEditEngine(client: client).directory
         let path = directory.appendingPathComponent(id.uuidString + ".json")
@@ -3044,7 +3175,11 @@ extension StartupReleaseAcceptanceTests {
             } else {
                 _ = try await client.edits.replace(id, expectedCurrent: current)
             }
-        } else if copying { coordinator.keepBoth(id) } else { coordinator.replaceWithMine(id) }
+        } else if copying {
+            coordinator.keepBoth(id)
+        } else {
+            coordinator.replaceWithMine(id)
+        }
         await coordinator.waitForRecovery()
         let record = try #require(await client.edits.session(id))
         #expect(try Data(contentsOf: record.localURL) == latest)
@@ -3071,8 +3206,11 @@ extension StartupReleaseAcceptanceTests {
             let (destination, revision, request, sent) = uploads.value[0]
             #expect(request != op && sent == latest)
             #expect(try Data(contentsOf: originalJournal) == previousJournal)
-            if copying { #expect(destination == "/draft (2).txt" && revision == nil) }
-            else { #expect(destination == "/draft.txt" && revision == "new") }
+            if copying {
+                #expect(destination == "/draft (2).txt" && revision == nil)
+            } else {
+                #expect(destination == "/draft.txt" && revision == "new")
+            }
             #expect(record.state == .saved && record.uploadOperation == nil)
         }
     }
@@ -3122,17 +3260,20 @@ extension DropboxRestartAcceptanceTests {
                 try latest.write(to: draft)
                 try snapshot.write(to: old)
                 let file = DropboxItem(id: "id:original", name: "draft.txt", path: "/draft.txt", rev: "old")
-                let session = LegacyEdit(id: edit, localURL: draft, file: file,
+                let session = LegacyEdit(
+                    id: edit, localURL: draft, file: file,
                     sentHash: DropboxContentHash.hash(Data("original".utf8)), uploadOperation: operation)
                 let total = Int64(snapshot.count)
-                let job = LegacyUpload(operationID: operation, localURL: old, total: total, offset: total,
+                let job = LegacyUpload(
+                    operationID: operation, localURL: old, total: total, offset: total,
                     hash: DropboxContentHash.hash(snapshot), fingerprint: try #require(JobJournal.Fingerprint(old)))
                 let encoder = JSONEncoder()
                 let bytes = [try encoder.encode(session), try encoder.encode(job)]
                 try bytes[0].write(to: folder.appendingPathComponent(edit.uuidString + ".json"))
                 try bytes[1].write(to: client.journal.folder.appendingPathComponent(operation.uuidString + ".json"))
                 try encoder.encode(bytes).write(to: sidecar, options: .withoutOverwriting)
-            }) { calls.append($0) }
+            }
+        ) { calls.append($0) }
         let client = try #require(backend.store.client(for: account))
         let folder = DropboxEditEngine(client: client).directory
         let old = folder.appendingPathComponent(operation.uuidString + ".upload")
@@ -3154,8 +3295,10 @@ extension DropboxRestartAcceptanceTests {
         await coordinator.waitForRecovery()
         try #require(coordinator.entries.contains { $0.id == edit && $0.mark == .conflict })
         try await verify()
-        for action in [{ coordinator.retryUnsent() }, { coordinator.save(edit) },
-                       { coordinator.replaceWithMine(edit) }, { coordinator.keepBoth(edit) }] {
+        for action in [
+            { coordinator.retryUnsent() }, { coordinator.save(edit) },
+            { coordinator.replaceWithMine(edit) }, { coordinator.keepBoth(edit) },
+        ] {
             action()
             await coordinator.waitForRecovery()
             try await verify()
@@ -3186,18 +3329,27 @@ extension DropboxRestartAcceptanceTests {
         let failures = Locked<[Int]>([])
         let misplacedEvidence = phase.hasSuffix("Evidence")
         let recordedPhase: String
-        if misplacedEvidence { recordedPhase = String(phase.dropLast("Evidence".count)) }
-        else if phase.hasPrefix("legacy") { recordedPhase = "conflict" }
-        else if transport { recordedPhase = rejected ? "conflict" : "uncertain" }
-        else if phase.hasSuffix("Result") { recordedPhase = String(phase.dropLast("Result".count)) }
-        else { recordedPhase = completed ? "done" : phase }
+        if misplacedEvidence {
+            recordedPhase = String(phase.dropLast("Evidence".count))
+        } else if phase.hasPrefix("legacy") {
+            recordedPhase = "conflict"
+        } else if transport {
+            recordedPhase = rejected ? "conflict" : "uncertain"
+        } else if phase.hasSuffix("Result") {
+            recordedPhase = String(phase.dropLast("Result".count))
+        } else {
+            recordedPhase = completed ? "done" : phase
+        }
         let messages = Locked<[String]>([])
         coordinator.post = { message, _ in messages.append(message) }
         let publications = Locked(0)
-        let observer = NotificationCenter.default.addObserver(forName: FileOperationsController.foldersChanged,
-                                                               object: nil, queue: nil) { note in
+        let observer = NotificationCenter.default.addObserver(
+            forName: FileOperationsController.foldersChanged,
+            object: nil, queue: nil
+        ) { note in
             guard let keys = note.userInfo?["remote"] as? Set<String>,
-                  keys.contains(FileOperationsController.remoteKey(root)) else { return }
+                keys.contains(FileOperationsController.remoteKey(root))
+            else { return }
             publications.change { $0 += 1 }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
@@ -3231,121 +3383,125 @@ extension DropboxRestartAcceptanceTests {
             sessionMarkers: sessionMarkers, expectedUpload: { permitted.value },
             observeUpload: { effects.append(($0, $1, $2, $3)) },
             removeSession: { removals.append($0) },
-            finishFailure: seed && transport ? {
-                let status = phase == "finish500" ? 500 : 409
-                let conflict = #"{"error_summary":"path/conflict/file/...","error":{".tag":"path","path":{".tag":"conflict","conflict":{".tag":"file"}}}}"#
-                let unrelated = #"{"error_summary":"path/conflict/file/...","error":{".tag":"other"}}"#
-                let summaryOnly = #"{"error_summary":"path/conflict/file/..."}"#
-                failures.append(status)
-                var reply = conflict
-                switch phase {
-                case "finishOther": reply = unrelated
-                case "finishSummary": reply = summaryOnly
-                case "finishNested": reply = conflict.replacingOccurrences(of: #""path":{".tag":"conflict""#, with: #""path":{".tag":"other""#)
-                case "finishUnknown": reply = conflict.replacingOccurrences(of: #"".tag":"file""#, with: #"".tag":"future_conflict""#)
-                case "finishSubtype": reply = conflict.replacingOccurrences(of: #""conflict":{".tag":"file"}"#, with: #""conflict":{}"#)
-                case "finishMissing": reply = conflict.replacingOccurrences(of: #","conflict":{".tag":"file"}"#, with: "")
-                default: break
-                }
-                return (status, Data(reply.utf8))
-            } : nil,
-            interruptUpload: seed ? { client, operation in
-                var job = try #require(try client.journal.load(operation))
-                try #require(job.phase == "prepared" && job.path == target && job.revision == nil)
-                intercepted.append(operation)
-                let snapshot = try #require(job.localURL)
-                try #require(snapshot.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/"))
-                try JSONEncoder().encode(snapshot).write(to: snapshotURL, options: .withoutOverwriting)
-                if transport {
-                    try #require(try Data(contentsOf: snapshot) == marker)
-                    permitted.change { $0 = .init(path: target, revision: nil, bytes: marker, operation: operation) }
-                    return
-                }
-                if phase != "prepared" {
-                    job.phase = recordedPhase
-                    if phase == "conflictResult" || misplacedEvidence { job.rejectionEvidence = "409:path:conflict:file" }
-                    if phase == "legacyBad" { job.rejectionEvidence = "500:path:conflict:file" }
-                    if recordedPhase != "prepared" {
-                        job.hasSession = true
-                        job.offset = job.total
+            finishFailure: seed && transport
+                ? {
+                    let status = phase == "finish500" ? 500 : 409
+                    let conflict =
+                        #"{"error_summary":"path/conflict/file/...","error":{".tag":"path","path":{".tag":"conflict","conflict":{".tag":"file"}}}}"#
+                    let unrelated = #"{"error_summary":"path/conflict/file/...","error":{".tag":"other"}}"#
+                    let summaryOnly = #"{"error_summary":"path/conflict/file/..."}"#
+                    failures.append(status)
+                    var reply = conflict
+                    switch phase {
+                    case "finishOther": reply = unrelated
+                    case "finishSummary": reply = summaryOnly
+                    case "finishNested": reply = conflict.replacingOccurrences(of: #""path":{".tag":"conflict""#, with: #""path":{".tag":"other""#)
+                    case "finishUnknown": reply = conflict.replacingOccurrences(of: #"".tag":"file""#, with: #"".tag":"future_conflict""#)
+                    case "finishSubtype": reply = conflict.replacingOccurrences(of: #""conflict":{".tag":"file"}"#, with: #""conflict":{}"#)
+                    case "finishMissing": reply = conflict.replacingOccurrences(of: #","conflict":{".tag":"file"}"#, with: "")
+                    default: break
                     }
-                    if recordedPhase == "appending" {
-                        job.offset = 0
-                        job.proposedOffset = job.total
+                    return (status, Data(reply.utf8))
+                } : nil,
+            interruptUpload: seed
+                ? { client, operation in
+                    var job = try #require(try client.journal.load(operation))
+                    try #require(job.phase == "prepared" && job.path == target && job.revision == nil)
+                    intercepted.append(operation)
+                    let snapshot = try #require(job.localURL)
+                    try #require(snapshot.standardizedFileURL.path.hasPrefix(directory.standardizedFileURL.path + "/"))
+                    try JSONEncoder().encode(snapshot).write(to: snapshotURL, options: .withoutOverwriting)
+                    if transport {
+                        try #require(try Data(contentsOf: snapshot) == marker)
+                        permitted.change { $0 = .init(path: target, revision: nil, bytes: marker, operation: operation) }
+                        return
                     }
-                    if (completed && phase != "doneMissing") || phase.hasSuffix("Result") {
-                        var result = DropboxItem(id: "id:completed", name: "draft (2).txt", path: target,
-                                                 rev: "new", size: Int64(marker.count), contentHash: DropboxContentHash.hash(marker))
-                        switch phase {
-                        case "doneKind": job.kind = "download"
-                        case "doneTarget": job.path = "/other.txt"
-                        case "doneOtherDestination":
-                            job.path = "/other.txt"
-                            result.name = "other.txt"
-                            result.pathLower = job.path
-                            result.pathDisplay = job.path
-                        case "doneExpectedRevision": job.revision = "old"
-                        case "doneInflated", "doneShort":
-                            job.total += phase == "doneInflated" ? 1 : -1
+                    if phase != "prepared" {
+                        job.phase = recordedPhase
+                        if phase == "conflictResult" || misplacedEvidence { job.rejectionEvidence = "409:path:conflict:file" }
+                        if phase == "legacyBad" { job.rejectionEvidence = "500:path:conflict:file" }
+                        if recordedPhase != "prepared" {
+                            job.hasSession = true
                             job.offset = job.total
-                            result.size = job.total
-                        case "doneUnrelatedHash":
-                            job.hash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
-                            result.contentHash = job.hash
-                        case "doneMissingHash": result.contentHash = nil
-                        case "doneMissingSize": result.size = nil
-                        case "doneMissingLower": result.pathLower = nil
-                        case "doneMissingDisplay": result.pathDisplay = nil
-                        case "doneMissingUploadHash": job.hash = nil
-                        case "doneUploadURL", "doneLinkedURL":
-                            if phase == "doneLinkedURL" {
-                                try FileManager.default.linkItem(at: snapshot, to: unrelated)
-                                try #require(JobJournal.Fingerprint(unrelated) == job.fingerprint)
-                            } else {
-                                try FileManager.default.copyItem(at: snapshot, to: unrelated)
-                            }
-                            job.localURL = unrelated
-                        case "doneMissingUploadURL": job.localURL = nil
-                        case "doneMissingFingerprint": job.fingerprint = nil
-                        case "doneUploadHash": job.hash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
-                        case "doneFingerprint": job.fingerprint?.inode ^= 1
-                        case "donePath": result.pathLower = "/other.txt"; result.pathDisplay = "/other.txt"
-                        case "doneLower": result.pathLower = "/other.txt"
-                        case "doneDisplay": result.pathDisplay = "/other.txt"
-                        case "doneName": result.name = "other.txt"
-                        case "doneHash": result.contentHash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
-                        case "doneSize": result.size = job.total + 1
-                        case "doneRevision": result.rev = nil
-                        case "doneEmptyRevision": result.rev = ""
-                        case "doneFolder": result.tag = "folder"
-                        case "doneDeleted": result.tag = "deleted"
-                        case "doneOriginal": result.id = "id:original"
-                        case "doneIdentity": result.id = ""
-                        case "doneOffset": job.offset -= 1
-                        case "doneProposal": job.proposedOffset = job.total
-                        case "doneSession", "doneZeroSession": job.hasSession = false
-                        default: break
                         }
-                        job.result = result
+                        if recordedPhase == "appending" {
+                            job.offset = 0
+                            job.proposedOffset = job.total
+                        }
+                        if (completed && phase != "doneMissing") || phase.hasSuffix("Result") {
+                            var result = DropboxItem(
+                                id: "id:completed", name: "draft (2).txt", path: target,
+                                rev: "new", size: Int64(marker.count), contentHash: DropboxContentHash.hash(marker))
+                            switch phase {
+                            case "doneKind": job.kind = "download"
+                            case "doneTarget": job.path = "/other.txt"
+                            case "doneOtherDestination":
+                                job.path = "/other.txt"
+                                result.name = "other.txt"
+                                result.pathLower = job.path
+                                result.pathDisplay = job.path
+                            case "doneExpectedRevision": job.revision = "old"
+                            case "doneInflated", "doneShort":
+                                job.total += phase == "doneInflated" ? 1 : -1
+                                job.offset = job.total
+                                result.size = job.total
+                            case "doneUnrelatedHash":
+                                job.hash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
+                                result.contentHash = job.hash
+                            case "doneMissingHash": result.contentHash = nil
+                            case "doneMissingSize": result.size = nil
+                            case "doneMissingLower": result.pathLower = nil
+                            case "doneMissingDisplay": result.pathDisplay = nil
+                            case "doneMissingUploadHash": job.hash = nil
+                            case "doneUploadURL", "doneLinkedURL":
+                                if phase == "doneLinkedURL" {
+                                    try FileManager.default.linkItem(at: snapshot, to: unrelated)
+                                    try #require(JobJournal.Fingerprint(unrelated) == job.fingerprint)
+                                } else {
+                                    try FileManager.default.copyItem(at: snapshot, to: unrelated)
+                                }
+                                job.localURL = unrelated
+                            case "doneMissingUploadURL": job.localURL = nil
+                            case "doneMissingFingerprint": job.fingerprint = nil
+                            case "doneUploadHash": job.hash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
+                            case "doneFingerprint": job.fingerprint?.inode ^= 1
+                            case "donePath": result.pathLower = "/other.txt"; result.pathDisplay = "/other.txt"
+                            case "doneLower": result.pathLower = "/other.txt"
+                            case "doneDisplay": result.pathDisplay = "/other.txt"
+                            case "doneName": result.name = "other.txt"
+                            case "doneHash": result.contentHash = DropboxContentHash.hash(Data(marker.map { $0 ^ 1 }))
+                            case "doneSize": result.size = job.total + 1
+                            case "doneRevision": result.rev = nil
+                            case "doneEmptyRevision": result.rev = ""
+                            case "doneFolder": result.tag = "folder"
+                            case "doneDeleted": result.tag = "deleted"
+                            case "doneOriginal": result.id = "id:original"
+                            case "doneIdentity": result.id = ""
+                            case "doneOffset": job.offset -= 1
+                            case "doneProposal": job.proposedOffset = job.total
+                            case "doneSession", "doneZeroSession": job.hasSession = false
+                            default: break
+                            }
+                            job.result = result
+                        }
+                        try client.journal.save(job)
+                        if phase == "doneOperation" {
+                            let url = client.journal.folder.appendingPathComponent(operation.uuidString + ".json")
+                            job.operationID = UUID()
+                            try JSONEncoder().encode(job).write(to: url, options: .atomic)
+                        }
+                        if phase == "doneUntagged" {
+                            let url = client.journal.folder.appendingPathComponent(operation.uuidString + ".json")
+                            var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+                            var item = try #require(object["result"] as? [String: Any])
+                            let removed = item.removeValue(forKey: ".tag") as? String
+                            try #require(removed == "file")
+                            object["result"] = item
+                            try JSONSerialization.data(withJSONObject: object).write(to: url, options: .atomic)
+                        }
                     }
-                    try client.journal.save(job)
-                    if phase == "doneOperation" {
-                        let url = client.journal.folder.appendingPathComponent(operation.uuidString + ".json")
-                        job.operationID = UUID()
-                        try JSONEncoder().encode(job).write(to: url, options: .atomic)
-                    }
-                    if phase == "doneUntagged" {
-                        let url = client.journal.folder.appendingPathComponent(operation.uuidString + ".json")
-                        var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-                        var item = try #require(object["result"] as? [String: Any])
-                        let removed = item.removeValue(forKey: ".tag") as? String
-                        try #require(removed == "file")
-                        object["result"] = item
-                        try JSONSerialization.data(withJSONObject: object).write(to: url, options: .atomic)
-                    }
-                }
-                throw URLError(.notConnectedToInternet)
-            } : nil,
+                    throw URLError(.notConnectedToInternet)
+                } : nil,
             prepare: { client in
                 guard seed else { return }
                 let folder = DropboxEditEngine(client: client).directory
@@ -3353,11 +3509,13 @@ extension DropboxRestartAcceptanceTests {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let local = folder.appendingPathComponent("draft.txt")
                 try marker.write(to: local)
-                var session = DropboxEditStore.Session(id: edit, localURL: local,
+                var session = DropboxEditStore.Session(
+                    id: edit, localURL: local,
                     file: DropboxItem(id: "id:original", name: "draft.txt", path: "/draft.txt", rev: "old"), sentHash: "old")
                 session.state = .conflict
                 try JSONEncoder().encode(session).write(to: folder.appendingPathComponent(edit.uuidString + ".json"))
-            }) { attempts.append($0) }
+            }
+        ) { attempts.append($0) }
         let client = try #require(backend.store.client(for: account))
         if seed {
             await #expect(throws: (any Error).self) { try await client.edits.saveAsCopy(edit, to: target) }
@@ -3412,7 +3570,9 @@ extension DropboxRestartAcceptanceTests {
                 #expect(saved.sentHash == DropboxContentHash.hash(latest))
                 #expect(saved.file.id == "id:completed" && saved.file.pathDisplay == target)
                 #expect(try Data(contentsOf: saved.localURL) == latest)
-            } else { verifyNoReplay() }
+            } else {
+                verifyNoReplay()
+            }
             return
         }
         let operation = try #require(session.uploadOperation)
@@ -3454,8 +3614,10 @@ extension DropboxRestartAcceptanceTests {
                 #expect(try Data(contentsOf: unrelated) == marker)
             }
         }
-        let missingFields = ["doneMissingHash": "content_hash", "doneMissingSize": "size",
-                             "doneMissingLower": "path_lower", "doneMissingDisplay": "path_display"]
+        let missingFields = [
+            "doneMissingHash": "content_hash", "doneMissingSize": "size",
+            "doneMissingLower": "path_lower", "doneMissingDisplay": "path_display",
+        ]
         if let key = missingFields[phase] {
             let item = try #require(raw["result"] as? [String: Any])
             #expect(item[key] == nil)
@@ -3688,7 +3850,9 @@ extension ConnectSheetAcceptanceTests {
                 var missing = request
                 missing.setValue(nil, forHTTPHeaderField: "Dropbox-API-Path-Root")
                 #expect(!ConnectedCloudRequest.lists(missing, provider: provider, account: id, folder: folder, expectedNamespace: namespace))
-                #expect(!ConnectedCloudRequest.lists(request, provider: provider, account: id, folder: folder, expectedNamespace: id == first ? "9002" : "9001"))
+                #expect(
+                    !ConnectedCloudRequest.lists(
+                        request, provider: provider, account: id, folder: folder, expectedNamespace: id == first ? "9002" : "9001"))
                 #expect(!ConnectedCloudRequest.lists(request, provider: provider, account: id, folder: folder))
             }
             let swapped = "Bearer " + ConnectedCloudRequest.fixtureMarker(provider, otherAccount)
@@ -3697,13 +3861,18 @@ extension ConnectSheetAcceptanceTests {
                 invalid.setValue(incorrect, forHTTPHeaderField: "Authorization")
                 #expect(!ConnectedCloudRequest.lists(invalid, provider: provider, account: id, folder: folder, expectedNamespace: namespace))
             }
-            let scopes = provider == .dropbox ? ["Dropbox-API-Path-Root", "Dropbox-API-Select-User", "Dropbox-API-Select-Admin"] : ["X-Goog-Drive-Resource-Keys"]
+            let scopes =
+                provider == .dropbox
+                ? ["Dropbox-API-Path-Root", "Dropbox-API-Select-User", "Dropbox-API-Select-Admin"] : ["X-Goog-Drive-Resource-Keys"]
             for field in scopes {
                 var scoped = request
-                scoped.setValue(field == "Dropbox-API-Path-Root" ? #"{".tag":"namespace_id","namespace_id":"12345"}"# : "other", forHTTPHeaderField: field)
+                scoped.setValue(
+                    field == "Dropbox-API-Path-Root" ? #"{".tag":"namespace_id","namespace_id":"12345"}"# : "other", forHTTPHeaderField: field)
                 #expect(!ConnectedCloudRequest.lists(scoped, provider: provider, account: id, folder: folder, expectedNamespace: namespace))
             }
-            #expect(!ConnectedCloudRequest.lists(request, provider: provider, account: id, folder: folder == "test" ? "uncached" : "test", expectedNamespace: namespace))
+            #expect(
+                !ConnectedCloudRequest.lists(
+                    request, provider: provider, account: id, folder: folder == "test" ? "uncached" : "test", expectedNamespace: namespace))
             calls.append(id)
             if id == first && down.value { throw URLError(.notConnectedToInternet) }
             if id == first && returning.value { return calls.value.count == 1 ? "probe" : updated }
@@ -3713,7 +3882,8 @@ extension ConnectSheetAcceptanceTests {
         let old = CloudAccounts.shared.backend
         CloudAccounts.shared.backend = backend
         func root(_ id: UUID) -> URL {
-            provider == .googleDrive ? DriveLocation(accountID: id, collection: .folder("test")).url
+            provider == .googleDrive
+                ? DriveLocation(accountID: id, collection: .folder("test")).url
                 : DropboxLocation(accountID: id, itemID: "id:test").url
         }
         let a = root(first), b = root(second)
@@ -3765,7 +3935,9 @@ extension ConnectSheetAcceptanceTests {
         #expect(calls.value == [first, first])
         #expect(CloudAccounts.shared.account(idB)?.status == .ok)
         #expect(paneA.messageBar.isHidden && paneA.model.selection.isEmpty)
-        let missing = provider == .googleDrive ? DriveLocation(accountID: first, collection: .folder("uncached")).url
+        let missing =
+            provider == .googleDrive
+            ? DriveLocation(accountID: first, collection: .folder("uncached")).url
             : DropboxLocation(accountID: first, itemID: "id:uncached").url
         try #require(left.cachedListing(missing) == nil)
         paneA.model.selection = [try #require(paneA.model.items.first?.url)]
@@ -3776,7 +3948,9 @@ extension ConnectSheetAcceptanceTests {
         try #require(await poll { !calls.value.isEmpty && !paneA.model.isLoading && !paneA.model.isRefreshing })
         let before = calls.value.count
         paneA.reload()
-        try #require(await poll(timeout: 8) { calls.value.count > before && !paneA.model.isLoading && !paneA.model.isRefreshing && paneA.offlineNotice == idA })
+        try #require(
+            await poll(timeout: 8) { calls.value.count > before && !paneA.model.isLoading && !paneA.model.isRefreshing && paneA.offlineNotice == idA }
+        )
         #expect(paneA.model.location == missing && paneA.model.items.isEmpty && paneA.model.rows.isEmpty && paneA.model.selection.isEmpty)
         #expect(!paneA.messageBar.isHidden && paneA.messageBar.text == "You’re offline. This folder opens when you’re back online.")
         #expect(paneB.offlineNotice == nil && paneB.model.items.map(\.name) == [second.uuidString])

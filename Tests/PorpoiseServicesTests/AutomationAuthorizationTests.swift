@@ -173,8 +173,7 @@ import Testing
             try verify()
             let displaced = scratch.path("original")
             try FileManager.default.moveItem(at: replaceSource ? source : destination, to: displaced)
-            if replaceSource { _ = try scratch.file("source", "original") }
-            else { _ = try scratch.folder("destination") }
+            if replaceSource { _ = try scratch.file("source", "original") } else { _ = try scratch.folder("destination") }
             // Invoke only the worker's admission check. No transfer or elevation.
             #expect(throws: FileOperationError.self) { try verify() }
             #expect(scratch.read("source") == "original" && scratch.listing("destination").isEmpty)

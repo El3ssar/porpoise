@@ -10,8 +10,9 @@ public enum IndexCrawler {
         _ root: String, exclusions: [String], content: Bool = false, cancelled: () -> Bool = { false },
         unreadable: (String) -> Void = { _ in }, skip: (String) -> Bool = { _ in false }
     ) -> NameIndex {
-        crawl(root, exclusions: exclusions, content: content, cancelled: cancelled, unreadable: unreadable, skip: skip,
-              budget: nil, device: nil, contentAllowed: { _ in true })
+        crawl(
+            root, exclusions: exclusions, content: content, cancelled: cancelled, unreadable: unreadable, skip: skip,
+            budget: nil, device: nil, contentAllowed: { _ in true })
     }
 
     static func crawl(
@@ -36,7 +37,9 @@ public enum IndexCrawler {
                 walk.placeholders = placeholders
                 walk.contentAllowed = contentAllowed
                 let top = Listing(path: root)
-                let grams = mode == S_IFREG && !placeholder && content && contentAllowed(root) && rootStat.st_size <= Walk.contentLimit ? walk.gramsForFile(root) : nil
+                let grams =
+                    mode == S_IFREG && !placeholder && content && contentAllowed(root) && rootStat.st_size <= Walk.contentLimit
+                    ? walk.gramsForFile(root) : nil
                 if contentOnly && mode != S_IFDIR && grams == nil { return index }
                 // A folder has no size, as in a full walk (getattrlistbulk gives folders no data length), not lstat's.
                 let rootId = index.append(
@@ -374,8 +377,9 @@ public enum IndexCrawler {
         func gramsForFile(_ path: String) -> Listing.Postings? {
             let limit = budget?.contentLimit ?? Int(Self.contentLimit)
             guard limit > 0, !cancelled(), !path.hasSuffix(".icloud"),
-                  !DocumentText.extensions.contains((path as NSString).pathExtension.lowercased()),
-                  lock.withLock({ remainingGrams > 0 && remainingRecords > 0 }) else { return nil }
+                !DocumentText.extensions.contains((path as NSString).pathExtension.lowercased()),
+                lock.withLock({ remainingGrams > 0 && remainingRecords > 0 })
+            else { return nil }
             let policy = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES
             let previous = getiopolicy_np(policy, IOPOL_SCOPE_THREAD)
             guard previous >= 0, setiopolicy_np(policy, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0 else { return nil }
@@ -385,11 +389,13 @@ public enum IndexCrawler {
             defer { close(fd) }
             var info = stat()
             guard fstat(fd, &info) == 0, info.st_dev == device, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_flags & LocalIndexPolicy.dataless == 0, info.st_size >= 0, info.st_size <= limit else { return nil }
+                info.st_flags & LocalIndexPolicy.dataless == 0, info.st_size >= 0, info.st_size <= limit
+            else { return nil }
             var bytes = [UInt8](repeating: 0, count: Int(info.st_size))
             let count = bytes.count
             guard count == 0 || bytes.withUnsafeMutableBytes({ Darwin.read(fd, $0.baseAddress!, count) }) == count,
-                  !cancelled(), !bytes.contains(0), let text = String(validating: bytes, as: UTF8.self) else { return nil }
+                !cancelled(), !bytes.contains(0), let text = String(validating: bytes, as: UTF8.self)
+            else { return nil }
             let stamp = NameIndex.BodyStamp(info)
             guard fstat(fd, &info) == 0, NameIndex.BodyStamp(info) == stamp else { return nil }
             let grams = Array(IndexQuery.fold(text).utf8).withUnsafeBufferPointer { ContentIndex.trigrams($0) }

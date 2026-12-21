@@ -282,7 +282,8 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     private func showQuickLook(_ local: URL) {
         code.isHidden = true
         guard let shareEpoch, FileOperationsController.shareReadGeneration(local) == shareEpoch,
-              FileOperationsController.allowsShareRead(local, kind: "quickLook") else {
+            FileOperationsController.allowsShareRead(local, kind: "quickLook")
+        else {
             status.isHidden = false; status.stringValue = "This share is offline."; state = "offline"
             return
         }
@@ -305,7 +306,8 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     @objc private func enterFullScreen() { toggleFullScreen(nil) }
     private var availableItem: FileItem? {
         guard let item = items[safe: itemIndex], let shareEpoch,
-              FileOperationsController.shareReadGeneration(item.url) == shareEpoch else { return nil }
+            FileOperationsController.shareReadGeneration(item.url) == shareEpoch
+        else { return nil }
         return item
     }
 
@@ -337,14 +339,16 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         chooser.prompt = "Open"
         chooser.beginSheetModal(for: self) { [weak self] response in
             guard response == .OK, let app = chooser.url, let self,
-                  self.generation == request, let item = self.availableItem else { return }
+                self.generation == request, let item = self.availableItem
+            else { return }
             self.onOpenWith?(item, app)
         }
     }
 
     @objc private func openInApplication(_ sender: NSMenuItem) {
         guard let (request, app) = sender.representedObject as? (UUID, URL),
-              request == generation, let item = availableItem else { return }
+            request == generation, let item = availableItem
+        else { return }
         onOpenWith?(item, app)
     }
 

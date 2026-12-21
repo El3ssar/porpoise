@@ -341,7 +341,9 @@ struct SearchScratch {
                     output[i] = 1
                 }
                 if let needle {
-                    NameIndex.scan(needle, cols: cols, entries: range) { record($0, in: result); return true }
+                    NameIndex.scan(needle, cols: cols, entries: range) {
+                        record($0, in: result); return true
+                    }
                 } else {
                     for i in range { record(i, in: result) }
                 }

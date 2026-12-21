@@ -34,8 +34,10 @@ final class EditActivityRowView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(alternate: Bool, editing: any EditActivityCommands = CloudEditing.shared,
-         showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }) {
+    init(
+        alternate: Bool, editing: any EditActivityCommands = CloudEditing.shared,
+        showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }
+    ) {
         self.editing = editing
         self.showFolder = showFolder
         self.alternate = alternate

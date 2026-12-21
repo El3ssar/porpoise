@@ -172,7 +172,9 @@ private final class RiskUI: FileOperationsUI {
         }
         let dispatched = Flag(), real = FileOperationsController.elevate
         defer { FileOperationsController.elevate = real }
-        FileOperationsController.elevate = { _, _, _ in dispatched.set(); return .cancelled }
+        FileOperationsController.elevate = { _, _, _ in
+            dispatched.set(); return .cancelled
+        }
         var result: Bool?
         c.authorize(
             verb: "move to the Trash", items: [source], commands: [["/bin/mv", "--", source.path, target.path]],
@@ -233,7 +235,9 @@ private final class RiskUI: FileOperationsUI {
         ui.authenticates = true
         let dispatched = Locked(0)
         let original = FileOperationsController.elevate
-        FileOperationsController.elevate = { _, _, _ in dispatched.change { $0 += 1 }; return .cancelled }
+        FileOperationsController.elevate = { _, _, _ in
+            dispatched.change { $0 += 1 }; return .cancelled
+        }
         defer { FileOperationsController.elevate = original }
         let results = try await c.perform(.move, [source], to: folder)
         let notice = try #require(c.activities.last?.transferNotices.first)
@@ -252,7 +256,8 @@ private final class RiskUI: FileOperationsUI {
         var probe = TransferProbe()
         probe.crossVolume = { _, _ in kind == .move }
         probe.supportsMetadata = { _ in kind == .move }
-        let command = kind == .move
+        let command =
+            kind == .move
             ? ["/bin/mv", "--", source.path, target.path]
             : ["/bin/cp", "-pR", "--", source.path, target.path]
         let batch = AdministratorTransferBatch(kind: kind, commands: [command], probe: probe) { _, _, _ in
@@ -280,7 +285,9 @@ private final class RiskUI: FileOperationsUI {
         c.transferProbe.supportsMetadata = { _ in false }
         let real = FileOperationsController.elevate
         defer { FileOperationsController.elevate = real }
-        FileOperationsController.elevate = { _, _, _ in dispatched.set(); return .cancelled }
+        FileOperationsController.elevate = { _, _, _ in
+            dispatched.set(); return .cancelled
+        }
         var result: Bool?
         c.authorize(verb: kind.rawValue, items: [source], commands: plan.commands, kind: kind, window: nil) { result = $0 }
         #expect(await eventually { result == false })
@@ -298,7 +305,9 @@ private final class RiskUI: FileOperationsUI {
         let plan = FileOperationsController.administratorCommands(kind, [source], targets: [:], to: folder)
         let real = FileOperationsController.elevate, dispatched = Flag()
         defer { FileOperationsController.elevate = real }
-        FileOperationsController.elevate = { _, _, _ in dispatched.set(); return .done }
+        FileOperationsController.elevate = { _, _, _ in
+            dispatched.set(); return .done
+        }
         var result: Bool?
         c.authorize(verb: kind.rawValue, items: [source], commands: [[tool]] + plan.commands, kind: kind, window: nil) {
             result = $0
@@ -461,7 +470,9 @@ private final class RiskUI: FileOperationsUI {
         c.prepareJob = { job in
             job.resumableSize = 0
             job.allowsClone = false
-            job.copyMetadata = { _, _ in attempted.change { $0 = true }; return false }
+            job.copyMetadata = { _, _ in
+                attempted.change { $0 = true }; return false
+            }
         }
         let results = try await c.perform(.copy, [source], to: folder)
         #expect(attempted.value && c.canUndo == accept && scratch.read("src/a") == "original")
@@ -501,13 +512,15 @@ private final class RiskUI: FileOperationsUI {
         #expect(c.activities.last?.transferNotices.first?.canUndo == true)
         let trash = try scratch.folder("trash")
         c.localUndo = { record, _ in
-            try FileActions.undo(record, trash: { urls in
-                try urls.map { url in
-                    let saved = trash.appendingPathComponent(url.lastPathComponent)
-                    try FileManager.default.moveItem(at: url, to: saved)
-                    return (original: url, inTrash: saved)
-                }
-            })
+            try FileActions.undo(
+                record,
+                trash: { urls in
+                    try urls.map { url in
+                        let saved = trash.appendingPathComponent(url.lastPathComponent)
+                        try FileManager.default.moveItem(at: url, to: saved)
+                        return (original: url, inTrash: saved)
+                    }
+                })
         }
         c.undo(window: nil)
         #expect(c.canRedo && !FileJob.itemExists(at: expected))
@@ -576,12 +589,16 @@ private final class RiskUI: FileOperationsUI {
         ui.authenticates = true
         let dispatched = Locked(0)
         let original = FileOperationsController.elevate
-        FileOperationsController.elevate = { _, _, _ in dispatched.change { $0 += 1 }; return .cancelled }
+        FileOperationsController.elevate = { _, _, _ in
+            dispatched.change { $0 += 1 }; return .cancelled
+        }
         defer { FileOperationsController.elevate = original }
         let checks = Locked(0)
         c.transferProbe.writable = { url in
             if url.path != folder.path { return true }
-            return checks.change { $0 += 1; return !deniedAtPreflight && $0 == 1 }
+            return checks.change {
+                $0 += 1; return !deniedAtPreflight && $0 == 1
+            }
         }
         let results = try await c.perform(.copy, [source], to: folder)
         #expect(results.isEmpty && dispatched.value == 0)

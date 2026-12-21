@@ -52,9 +52,11 @@ enum StreamingText {
             // every suffix on a miss. Multiline anchors also cover Unicode
             // line separators that dot cannot cross inside a CR/LF record.
             let word = query.utf8.dropFirst(2)
-            let greedyWord = query.hasPrefix(".*") && !word.isEmpty && word.allSatisfy {
-                (65...90).contains($0) || (97...122).contains($0)
-            }
+            let greedyWord =
+                query.hasPrefix(".*") && !word.isEmpty
+                && word.allSatisfy {
+                    (65...90).contains($0) || (97...122).contains($0)
+                }
             let pattern = greedyWord ? "(?m)^" + query : query
             guard !query.utf8.contains(10), !query.utf8.contains(13),
                 let compiled = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
@@ -196,8 +198,7 @@ enum StreamingText {
             guard let first else { return true }
             return window.utf8.withContiguousStorageIfAvailable { bytes in
                 guard let base = bytes.baseAddress else { return false }
-                if memchr(base, Int32(first), bytes.count) != nil ||
-                    memchr(base, Int32(first - 32), bytes.count) != nil { return true }
+                if memchr(base, Int32(first), bytes.count) != nil || memchr(base, Int32(first - 32), bytes.count) != nil { return true }
                 let raw = UnsafeRawBufferPointer(bytes)
                 var i = 0
                 while i + 8 <= raw.count {
@@ -216,8 +217,10 @@ enum StreamingText {
             // since a backtracking tick can represent much more work.
             var remaining = 128 + 3 * tail.count
             let deadline = ContinuousClock.now + .seconds(1)
-            expression.enumerateMatches(in: line, options: [.reportProgress, .reportCompletion],
-                                        range: NSRange(location: 0, length: line.utf16.count)) { result, flags, stop in
+            expression.enumerateMatches(
+                in: line, options: [.reportProgress, .reportCompletion],
+                range: NSRange(location: 0, length: line.utf16.count)
+            ) { result, flags, stop in
                 if flags.contains(.progress) {
                     remaining -= 1
                     if remaining.isMultiple(of: 64) {

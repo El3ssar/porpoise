@@ -160,7 +160,8 @@ final class TransferProgressView: NSView {
         current.stringValue =
             activity.state.isEnded ? presentation.detailLine : summary.currentName.isEmpty ? activity.statusText : summary.currentName
         if activity.state == .failed, let pending = activity.failedSources.first,
-           activity.failedSources.count < activity.sources.count {
+            activity.failedSources.count < activity.sources.count
+        {
             let left = activity.failedSources.count
             counts.stringValue = "\(activity.sources.count - left) completed, \(left) remaining"
             counts.toolTip = counts.stringValue

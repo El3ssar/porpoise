@@ -43,10 +43,9 @@ enum OfficeText {
                 try parse("[Content_Types].xml", "Types")
                 try parse("_rels/.rels", "Relationships")
                 let roots = xml.targets.values.filter { $0.type == "officeDocument" }
-                let kind = ext == "docx" ? "wordprocessingml.document" :
-                    excel ? "spreadsheetml.sheet" : "presentationml.presentation"
+                let kind = ext == "docx" ? "wordprocessingml.document" : excel ? "spreadsheetml.sheet" : "presentationml.presentation"
                 guard roots.count == 1, let main = roots.first?.path, let name = main.split(separator: "/").last,
-                      xml.contentType(main) == "application/vnd.openxmlformats-officedocument.\(kind).main+xml"
+                    xml.contentType(main) == "application/vnd.openxmlformats-officedocument.\(kind).main+xml"
                 else { throw DocumentFailure.invalid }
                 let relationships = String(main.dropLast(name.count)) + "_rels/\(name).rels"
                 parts = try load([main, relationships])
@@ -103,7 +102,8 @@ enum OfficeText {
             pread(fd, bytes.baseAddress!, length, size - Int64(length))
         }
         guard n == length, let end = tail.range(of: Data([80, 75, 5, 6]), options: .backwards),
-              end.lowerBound + 22 <= length else { throw DocumentFailure.invalid }
+            end.lowerBound + 22 <= length
+        else { throw DocumentFailure.invalid }
         func word(_ offset: Int) -> Int {
             let i = end.lowerBound + offset
             return Int(tail[i]) | (Int(tail[i + 1]) << 8)
@@ -112,8 +112,9 @@ enum OfficeText {
         let bytes = word(12) | (word(14) << 16)
         let start = word(16) | (word(18) << 16)
         guard word(4) == 0, word(6) == 0, word(8) == entries,
-              end.lowerBound + 22 + word(20) == length,
-              start + bytes == Int(size) - length + end.lowerBound else { throw DocumentFailure.invalid }
+            end.lowerBound + 22 + word(20) == length,
+            start + bytes == Int(size) - length + end.lowerBound
+        else { throw DocumentFailure.invalid }
         guard (1...2048).contains(entries), bytes <= 2 * 1024 * 1024 else { throw DocumentFailure.limit }
         return entries
     }
@@ -121,13 +122,16 @@ enum OfficeText {
     static let partLimit = 8 * 1024 * 1024
 
     // Validate every member on each pass, even if its data is skipped.
-    private static func unpack(fd: Int32, entries: Int, paths: Set<String>, remaining: inout Int,
-                               cancelled: () -> Bool) throws -> [String: Data] {
+    private static func unpack(
+        fd: Int32, entries: Int, paths: Set<String>, remaining: inout Int,
+        cancelled: () -> Bool
+    ) throws -> [String: Data] {
         guard lseek(fd, 0, SEEK_SET) == 0 else { throw DocumentFailure.invalid }
         guard let archive = archive_read_new() else { throw DocumentFailure.invalid }
         defer { archive_read_free(archive) }
         guard archive_read_support_format_zip_seekable(archive) == 0,
-              archive_read_open_fd(archive, fd, 32768) == 0 else { throw DocumentFailure.invalid }
+            archive_read_open_fd(archive, fd, 32768) == 0
+        else { throw DocumentFailure.invalid }
         var names = Set<String>()
         var parts = [String: Data]()
         var buffer = [UInt8](repeating: 0, count: 32768)
@@ -140,10 +144,10 @@ enum OfficeText {
                 return parts
             }
             guard status == 0, let entry, let raw = archive_entry_pathname_utf8(entry),
-                  let name = String(validatingUTF8: raw), safe(name),
-                  names.insert(name).inserted, names.count <= 2048,
-                  archive_entry_symlink(entry) == nil,
-                  archive_entry_hardlink(entry) == nil, !name.lowercased().hasSuffix("vbaproject.bin")
+                let name = String(validatingUTF8: raw), safe(name),
+                names.insert(name).inserted, names.count <= 2048,
+                archive_entry_symlink(entry) == nil,
+                archive_entry_hardlink(entry) == nil, !name.lowercased().hasSuffix("vbaproject.bin")
             else { throw DocumentFailure.invalid }
             guard archive_entry_is_encrypted(entry) == 0 else { throw DocumentFailure.encrypted }
             let length = archive_entry_size(entry)
@@ -175,7 +179,8 @@ enum OfficeText {
     // Resolve only within the package, never against a filesystem or URL.
     static func resolve(_ target: String, relationships: String) throws -> String {
         guard target.utf8.count <= 512, !target.contains("//"), !target.contains(":"),
-              !target.contains("\\") else { throw DocumentFailure.invalid }
+            !target.contains("\\")
+        else { throw DocumentFailure.invalid }
         var components = Array(relationships.split(separator: "/").dropLast(2))
         if target.hasPrefix("/") { components.removeAll() }
         for component in target.split(separator: "/") {
@@ -193,7 +198,8 @@ enum OfficeText {
 
     static func safe(_ path: String) -> Bool {
         guard !path.isEmpty, path.utf8.count <= 512, !path.hasPrefix("/"),
-              !path.contains("\\"), !path.contains(":"), !path.contains("//") else { return false }
+            !path.contains("\\"), !path.contains(":"), !path.contains("//")
+        else { return false }
         let components = path.split(separator: "/")
         return components.count <= 32 && !components.contains(".") && !components.contains("..")
     }
@@ -240,8 +246,9 @@ final class OfficeXML: NSObject, XMLParserDelegate {
         // Reject DTDs before the parser can expand internal entities. Only accept
         // UTF-8 input, excluding alternate wide encodings of the declaration.
         guard !data.contains(0), String(data: data, encoding: .utf8) != nil,
-              data.range(of: Data("<!DOCTYPE".utf8)) == nil,
-              data.range(of: Data("<!ENTITY".utf8)) == nil else { throw DocumentFailure.invalid }
+            data.range(of: Data("<!DOCTYPE".utf8)) == nil,
+            data.range(of: Data("<!ENTITY".utf8)) == nil
+        else { throw DocumentFailure.invalid }
         isWord = ["document", "hdr", "ftr", "footnotes", "endnotes"].contains(root)
         self.root = root
         sawRoot = false
@@ -273,8 +280,10 @@ final class OfficeXML: NSObject, XMLParserDelegate {
         String(name.split(separator: ":").last ?? "")
     }
 
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-                qualifiedName qName: String?, attributes a: [String: String] = [:]) {
+    func parser(
+        _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+        qualifiedName qName: String?, attributes a: [String: String] = [:]
+    ) {
         process(parser) {
             guard stack.count < 96, a.count <= 128, elementName.utf8.count <= 256
             else { throw DocumentFailure.limit }
@@ -321,7 +330,8 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                     || (tag == "table-row" && ["collapse", "filter"].contains(qualified("visibility") ?? ""))
                     || (tag == "page" && qualified("visibility") == "hidden")
                     || (tag == "section" && (qualified("display") == "none" || qualified("is-hidden") == "true"))
-                    || (tag == "hidden-text" && ["true", "1"].contains(qualified("is-hidden") ?? "")) {
+                    || (tag == "hidden-text" && ["true", "1"].contains(qualified("is-hidden") ?? ""))
+                {
                     ignoredDepth = stack.count
                     return
                 }
@@ -339,7 +349,8 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                     }
                 case "vanish":
                     if hiddenRunDepth == nil, stack.suffix(3).elementsEqual(["r", "rPr", "vanish"]),
-                       !["0", "false", "off"].contains(qualified("val") ?? "") {
+                        !["0", "false", "off"].contains(qualified("val") ?? "")
+                    {
                         hiddenRunDepth = stack.count - 2
                     }
                 case "tab":
@@ -349,11 +360,14 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                 default: break
                 }
             }
-            if ["annotation", "notes", "del", "moveFrom", "rPh", "script", "scripts", "binary-data",
-                "tracked-changes", "Fallback", "extLst", "metadata"].contains(tag)
+            if [
+                "annotation", "notes", "del", "moveFrom", "rPh", "script", "scripts", "binary-data",
+                "tracked-changes", "Fallback", "extLst", "metadata",
+            ].contains(tag)
                 || (tag == "row" && ["1", "true"].contains(a["hidden"] ?? ""))
                 || (tag == "sld" && ["0", "false"].contains(a["show"] ?? ""))
-                || (tag == "table" && a["table:display"] == "false") {
+                || (tag == "table" && a["table:display"] == "false")
+            {
                 ignoredDepth = stack.count
                 return
             }
@@ -361,7 +375,8 @@ final class OfficeXML: NSObject, XMLParserDelegate {
             case ("manifest", "encryption-data"): throw DocumentFailure.encrypted
             case ("Types", "Override"), ("Types", "Default"):
                 guard let type = a["ContentType"]?.lowercased(), !type.contains("macroenabled"),
-                      !type.contains("vbaproject") else { throw DocumentFailure.invalid }
+                    !type.contains("vbaproject")
+                else { throw DocumentFailure.invalid }
                 if tag == "Override" {
                     guard let path = a["PartName"], overrides[path] == nil else { throw DocumentFailure.invalid }
                     overrides[path] = type
@@ -375,7 +390,7 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                 guard let type = a["Type"]?.split(separator: "/").last else { throw DocumentFailure.invalid }
                 switch type {
                 case "officeDocument", "header", "footer", "footnotes", "endnotes",
-                     "worksheet", "chartsheet", "dialogsheet", "slide", "sharedStrings":
+                    "worksheet", "chartsheet", "dialogsheet", "slide", "sharedStrings":
                     guard let id = a["Id"], targets[id] == nil, let target = a["Target"]
                     else { throw DocumentFailure.invalid }
                     let path = try OfficeText.resolve(target, relationships: relationshipPart)
@@ -388,7 +403,7 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                 guard order.count < DocumentReader.pageLimit else { throw DocumentFailure.limit }
                 order.append(id)
             case ("document-content", "page") where kind == "presentation",
-                 ("document-content", "table") where stack.dropLast().last == "spreadsheet":
+                ("document-content", "table") where stack.dropLast().last == "spreadsheet":
                 pages += 1
                 guard pages <= DocumentReader.pageLimit else { throw DocumentFailure.limit }
             case ("document-content", "soft-page-break"):
@@ -439,7 +454,8 @@ final class OfficeXML: NSObject, XMLParserDelegate {
                 try body.append(string)
             } else if root == "sst" && stack.last == "t" && stack.contains("si")
                 || root == "worksheet" && stack.contains("sheetData") && stack.contains("c")
-                    && (stack.last == "v" || (stack.last == "t" && stack.contains("is"))) {
+                    && (stack.last == "v" || (stack.last == "t" && stack.contains("is")))
+            {
                 guard value.utf8.count + string.utf8.count <= DocumentBody.limit else { throw DocumentFailure.limit }
                 value += string
             }

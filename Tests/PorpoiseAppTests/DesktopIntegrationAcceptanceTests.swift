@@ -67,50 +67,53 @@ struct DesktopIntegrationAcceptanceTests {
         }
 
         private func storage() -> BrowserIntegration.Store {
-            BrowserIntegration.Store(read: {
-                if self.attemptedSync {
-                    if self.interrupt(.readback) { throw CocoaError(.fileReadUnknown) }
-                    self.checked = true
-                    if self.fault == .readback {
-                        if self.cleanupFailure != nil && self.unverifiableImage == nil {
-                            self.unverifiableImage = self.durable
+            BrowserIntegration.Store(
+                read: {
+                    if self.attemptedSync {
+                        if self.interrupt(.readback) { throw CocoaError(.fileReadUnknown) }
+                        self.checked = true
+                        if self.fault == .readback {
+                            if self.cleanupFailure != nil && self.unverifiableImage == nil {
+                                self.unverifiableImage = self.durable
+                            }
+                            throw CocoaError(.fileReadUnknown)
                         }
-                        throw CocoaError(.fileReadUnknown)
-                    }
-                    if self.fault == .mismatched { return Data([0xff]) }
-                    if self.fault == .missing { return nil }
-                    if self.fault == .substituted, let bytes = self.substitute {
-                        if !self.returnedSubstitute {
-                            #expect(self.durable != nil && self.durable != bytes)
-                            self.returnedSubstitute = true
+                        if self.fault == .mismatched { return Data([0xff]) }
+                        if self.fault == .missing { return nil }
+                        if self.fault == .substituted, let bytes = self.substitute {
+                            if !self.returnedSubstitute {
+                                #expect(self.durable != nil && self.durable != bytes)
+                                self.returnedSubstitute = true
+                            }
+                            return bytes
                         }
-                        return bytes
                     }
-                }
-                return self.pending
-            }, write: { data in
-                self.attemptedSave = true
-                self.persistenceWrites += 1
-                if self.interrupt(.write) || (self.denyCompletionSave && !self.writes.isEmpty) {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                if self.fault == .save || (self.checked && self.cleanupFailure == .write) {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                self.pending = data
-            }, synchronize: {
-                guard self.attemptedSave else { return true }
-                self.attemptedSync = true
-                if self.interrupt(.synchronize) {
-                    if self.failAfterCommit { self.durable = self.pending }
-                    return false
-                }
-                guard self.fault != .sync else { return false }
-                if self.checked && self.cleanupFailure == .synchronize { return false }
-                self.durable = self.pending
-                if self.writes.isEmpty, let data = self.durable { self.snapshots.append(data) }
-                return true
-            })
+                    return self.pending
+                },
+                write: { data in
+                    self.attemptedSave = true
+                    self.persistenceWrites += 1
+                    if self.interrupt(.write) || (self.denyCompletionSave && !self.writes.isEmpty) {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    if self.fault == .save || (self.checked && self.cleanupFailure == .write) {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    self.pending = data
+                },
+                synchronize: {
+                    guard self.attemptedSave else { return true }
+                    self.attemptedSync = true
+                    if self.interrupt(.synchronize) {
+                        if self.failAfterCommit { self.durable = self.pending }
+                        return false
+                    }
+                    guard self.fault != .sync else { return false }
+                    if self.checked && self.cleanupFailure == .synchronize { return false }
+                    self.durable = self.pending
+                    if self.writes.isEmpty, let data = self.durable { self.snapshots.append(data) }
+                    return true
+                })
         }
 
         let id = "test.invalid.Porpoise"
@@ -133,26 +136,30 @@ struct DesktopIntegrationAcceptanceTests {
         func target(_ role: Role) -> Choice { .app(id, role == .reveal ? nil : app) }
 
         func open() -> BrowserIntegration {
-            BrowserIntegration(store: storage(), bundleID: id, app: app, read: { role in
-                if self.unreadable.contains(role) {
-                    self.unreadableReads.append(role)
-                    throw CocoaError(.fileReadUnknown)
-                }
-                guard let value = self.values[role] else { throw CocoaError(.fileReadUnknown) }
-                return value
-            }, write: { role, choice in
-                self.writes.append((role, choice))
-                self.historyAtWrite.append(self.durable)
-                if let error = self.errors[role] { self.beforeFailure?(); throw error }
-                if !self.refusal.contains(role) { self.values[role] = choice }
-                self.afterWrite?(role)
-                await self.whileWriting?()
-                if self.committedError { throw CocoaError(.fileWriteUnknown) }
-            }, confirm: { role, from, to in
-                self.requests.append((role, from, to))
-                await self.duringConsent?()
-                return !self.denied.contains(role)
-            }, coordinator: coordinator)
+            BrowserIntegration(
+                store: storage(), bundleID: id, app: app,
+                read: { role in
+                    if self.unreadable.contains(role) {
+                        self.unreadableReads.append(role)
+                        throw CocoaError(.fileReadUnknown)
+                    }
+                    guard let value = self.values[role] else { throw CocoaError(.fileReadUnknown) }
+                    return value
+                },
+                write: { role, choice in
+                    self.writes.append((role, choice))
+                    self.historyAtWrite.append(self.durable)
+                    if let error = self.errors[role] { self.beforeFailure?(); throw error }
+                    if !self.refusal.contains(role) { self.values[role] = choice }
+                    self.afterWrite?(role)
+                    await self.whileWriting?()
+                    if self.committedError { throw CocoaError(.fileWriteUnknown) }
+                },
+                confirm: { role, from, to in
+                    self.requests.append((role, from, to))
+                    await self.duringConsent?()
+                    return !self.denied.contains(role)
+                }, coordinator: coordinator)
         }
     }
 
@@ -179,7 +186,9 @@ struct DesktopIntegrationAcceptanceTests {
                 #expect(status.stringValue.contains("Porpoise") == (handlers.values[role] == handlers.target(role)))
                 if case .app(let identifier, _) = handlers.values[role] {
                     if identifier != handlers.id { #expect(status.stringValue.contains(identifier)) }
-                } else { #expect(status.stringValue.localizedCaseInsensitiveContains("system default")) }
+                } else {
+                    #expect(status.stringValue.localizedCaseInsensitiveContains("system default"))
+                }
                 #expect(!integration.canRestore(role) && !button.title.contains("Restore"))
             }
             #expect(handlers.writes.isEmpty && handlers.requests.isEmpty)
@@ -269,8 +278,8 @@ struct DesktopIntegrationAcceptanceTests {
             try #require(await h.open().change(role, enable: true) == .applied)
             let live = h.open()
             try #require(live.canRestore(role))
-            let external = Choice.app("test.invalid.External", role == .reveal ? nil :
-                URL(fileURLWithPath: "/synthetic/External.app", isDirectory: true))
+            let external = Choice.app(
+                "test.invalid.External", role == .reveal ? nil : URL(fileURLWithPath: "/synthetic/External.app", isDirectory: true))
             h.values[role] = external
             try #require(live.current(role) == external && !live.canRestore(role))
             await verifyRetirement(h, role)
@@ -368,8 +377,10 @@ struct DesktopIntegrationAcceptanceTests {
         return others
     }
 
-    private func restoreExactly(_ role: Role, in h: Handlers, using browser: BrowserIntegration,
-                                originals: [Role: Choice]) async throws {
+    private func restoreExactly(
+        _ role: Role, in h: Handlers, using browser: BrowserIntegration,
+        originals: [Role: Choice]
+    ) async throws {
         let requests = h.requests.count, writes = h.writes.count
         var expected = h.values
         expected[role] = originals[role]
@@ -383,8 +394,10 @@ struct DesktopIntegrationAcceptanceTests {
 
     // Test an independent durable snapshot before the original controller
     // has a chance to rewrite history. A failed restore still owns its role.
-    private func checkRecovery(_ h: Handlers, live: BrowserIntegration, role: Role, failedApply: Bool,
-                               others: [Role], originals: [Role: Choice], allowsStrandedIntent: Bool = false) async throws {
+    private func checkRecovery(
+        _ h: Handlers, live: BrowserIntegration, role: Role, failedApply: Bool,
+        others: [Role], originals: [Role: Choice], allowsStrandedIntent: Bool = false
+    ) async throws {
         if failedApply { h.values[role] = h.target(role) }
         let cold = h.restart()
         for (state, browser) in [(cold, cold.open()), (h, live)] {
@@ -403,8 +416,7 @@ struct DesktopIntegrationAcceptanceTests {
             var expected = originals
             if failedApply { expected[role] = state.target(role) }
             #expect(state.values == expected)
-            if allowsStrandedIntent { await verifyNoOrdinaryRestore(state, role) }
-            else { await verifyRetirement(state, role) }
+            if allowsStrandedIntent { await verifyNoOrdinaryRestore(state, role) } else { await verifyRetirement(state, role) }
             for checked in others { await verifyRetirement(state, checked) }
         }
     }
@@ -437,8 +449,10 @@ struct DesktopIntegrationAcceptanceTests {
         return bytes
     }
 
-    private func verifyExplicitRecovery(_ stranded: Handlers, role: Role, others: [Role],
-                                        originals: [Role: Choice]) async throws {
+    private func verifyExplicitRecovery(
+        _ stranded: Handlers, role: Role, others: [Role],
+        originals: [Role: Choice]
+    ) async throws {
         let pending = stranded.restart()
         let live = pending.open()
         try #require(!live.canRestore(role) && live.hasPendingRecovery(role))
@@ -450,8 +464,8 @@ struct DesktopIntegrationAcceptanceTests {
         #expect(pending.requests.first?.0 == role && pending.requests.first?.1 == pending.target(role))
         #expect(pending.requests.first?.2 == originals[role])
         let changed = pending.restart()
-        let external = Choice.app("test.invalid.Independent", role == .reveal ? nil :
-            URL(fileURLWithPath: "/independent/Other.app", isDirectory: true))
+        let external = Choice.app(
+            "test.invalid.Independent", role == .reveal ? nil : URL(fileURLWithPath: "/independent/Other.app", isDirectory: true))
         changed.duringConsent = { [weak changed] in changed?.values[role] = external }
         try #require(await changed.open().recover(role) == .changed)
         #expect(changed.requests.count == 1 && changed.writes.isEmpty && changed.values[role] == external)
@@ -493,8 +507,11 @@ struct DesktopIntegrationAcceptanceTests {
             let state = crash.restart()
             let browser = state.open()
             let form = FormBuilder()
-            if settings { SettingsPages.defaultFileBrowser(form, integration: browser) }
-            else { OnboardingWindowController.defaultFileBrowser(form, integration: browser) }
+            if settings {
+                SettingsPages.defaultFileBrowser(form, integration: browser)
+            } else {
+                OnboardingWindowController.defaultFileBrowser(form, integration: browser)
+            }
             let views = descendants(form.stack)
             let label = try #require(views.first { $0.identifier?.rawValue == "browser-status-" + role.rawValue } as? NSTextField)
             let button = try #require(views.first { $0.identifier?.rawValue == "browser-action-" + role.rawValue } as? NSButton)
@@ -511,8 +528,10 @@ struct DesktopIntegrationAcceptanceTests {
         }
     }
 
-    private func verifyExplicitRecoveryRelease(_ stranded: Handlers, pending: Role, owned: Role, free: Role,
-                                               originals: [Role: Choice]) async throws {
+    private func verifyExplicitRecoveryRelease(
+        _ stranded: Handlers, pending: Role, owned: Role, free: Role,
+        originals: [Role: Choice]
+    ) async throws {
         for failure in ["denied", "refused", "write", "cancelled", "missing", "unreadable"] {
             for recoverFirst in [true, false] {
                 let h = stranded.restart()
@@ -630,10 +649,14 @@ struct DesktopIntegrationAcceptanceTests {
                             try #require(recovery.hasPendingRecovery(pending) && !recovery.canRestore(pending))
                             try #require(await recovery.recover(pending) == .restored)
                             #expect(cold.writes.count == 1 && cold.writes.first?.1 == originals[pending])
-                        } else { await verifyRetirement(cold, pending) }
+                        } else {
+                            await verifyRetirement(cold, pending)
+                        }
                         if outer != "restore" {
                             try await restoreExactly(owned, in: cold, using: recovery, originals: originals)
-                        } else { await verifyRetirement(cold, owned) }
+                        } else {
+                            await verifyRetirement(cold, owned)
+                        }
                         if outer == "apply" {
                             try await restoreExactly(free, in: cold, using: recovery, originals: originals)
                         }
@@ -666,8 +689,8 @@ struct DesktopIntegrationAcceptanceTests {
             pending.denyCompletionSave = true
             try #require(await pending.open().change(role, enable: true) == .failed)
             try #require(pending.writes.count == 1 && pending.values[role] == pending.target(role))
-            let external = Choice.app("test.invalid.Independent", role == .reveal ? nil :
-                URL(fileURLWithPath: "/independent/Other.app", isDirectory: true))
+            let external = Choice.app(
+                "test.invalid.Independent", role == .reveal ? nil : URL(fileURLWithPath: "/independent/Other.app", isDirectory: true))
             for failure in ["refused", "write", "cancelled", "missing", "changed", "sync", "readback"] {
                 let h = pending.restart()
                 let live = h.open()
@@ -700,8 +723,7 @@ struct DesktopIntegrationAcceptanceTests {
                     // The OS succeeded. Retry retirement by observing the
                     // actual prior choice, never by writing the handler again.
                     #expect(outcome == .failed && h.attemptedSync && cold.values[role] == originals[role])
-                    if failure == "sync" { #expect(h.durable == h.historyAtWrite[0]) }
-                    else { #expect(h.checked) }
+                    if failure == "sync" { #expect(h.durable == h.historyAtWrite[0]) } else { #expect(h.checked) }
                     try #require(retry.current(role) == originals[role])
                     #expect(!retry.hasPendingRecovery(role) && !retry.canRestore(role))
                     _ = await retry.recover(role)
@@ -787,8 +809,9 @@ struct DesktopIntegrationAcceptanceTests {
                         failed.blocked = false
                         failed.interruptAt = nil
                         failed.failAfterCommit = false
-                        try await checkRecovery(failed, live: live, role: role, failedApply: true,
-                                                others: others, originals: originals, allowsStrandedIntent: true)
+                        try await checkRecovery(
+                            failed, live: live, role: role, failedApply: true,
+                            others: others, originals: originals, allowsStrandedIntent: true)
                     }
                 }
 
@@ -827,8 +850,9 @@ struct DesktopIntegrationAcceptanceTests {
                     h.fault = nil
                     // Manual selection precedes any ownership query. The cold
                     // copy sees only the stranded image, never pending cleanup.
-                    try await checkRecovery(h, live: live, role: role, failedApply: true,
-                                            others: others, originals: original, allowsStrandedIntent: true)
+                    try await checkRecovery(
+                        h, live: live, role: role, failedApply: true,
+                        others: others, originals: original, allowsStrandedIntent: true)
                 }
             }
         }
@@ -847,8 +871,8 @@ struct DesktopIntegrationAcceptanceTests {
                         if !enable { try #require(await seed.open().change(changing, enable: true) == .applied) }
                         let h = seed.restart()
                         let live = h.open(), observer = h.open()
-                        let external = Choice.app("test.invalid.External", replaced == .reveal ? nil :
-                            URL(fileURLWithPath: "/synthetic/External.app", isDirectory: true))
+                        let external = Choice.app(
+                            "test.invalid.External", replaced == .reveal ? nil : URL(fileURLWithPath: "/synthetic/External.app", isDirectory: true))
                         var observations = 0
                         let observe: () async -> Void = {
                             observations += 1
@@ -871,8 +895,9 @@ struct DesktopIntegrationAcceptanceTests {
                         if !enable { await verifyRetirement(h, changing) }
                         var retained = [untouched]
                         if enable { retained.append(changing) }
-                        try await checkRecovery(h, live: live, role: replaced, failedApply: true,
-                                                others: retained, originals: original)
+                        try await checkRecovery(
+                            h, live: live, role: replaced, failedApply: true,
+                            others: retained, originals: original)
                     }
                 }
             }
@@ -921,8 +946,9 @@ struct DesktopIntegrationAcceptanceTests {
                 if fault != .save && fault != .sync { #expect(seeded.checked) }
                 if fault == .substituted { try #require(seeded.returnedSubstitute) }
                 seeded.fault = nil
-                try await checkRecovery(seeded, live: controller, role: role, failedApply: true,
-                                        others: others, originals: original)
+                try await checkRecovery(
+                    seeded, live: controller, role: role, failedApply: true,
+                    others: others, originals: original)
             }
         }
 
@@ -1025,8 +1051,9 @@ struct DesktopIntegrationAcceptanceTests {
                     active.unreadable = []
                 }
                 try #require(active.values == seed.values)
-                try await checkRecovery(active, live: controller, role: role, failedApply: false,
-                                        others: others, originals: original)
+                try await checkRecovery(
+                    active, live: controller, role: role, failedApply: false,
+                    others: others, originals: original)
             }
         }
 
@@ -1092,8 +1119,9 @@ struct DesktopIntegrationAcceptanceTests {
                     seeded.refusal = []
                     seeded.errors = [:]
                     seeded.denied = []
-                    try await checkRecovery(seeded, live: controller, role: role, failedApply: enable,
-                                            others: others, originals: before)
+                    try await checkRecovery(
+                        seeded, live: controller, role: role, failedApply: enable,
+                        others: others, originals: before)
                 }
             }
         }
@@ -1264,16 +1292,18 @@ struct DesktopIntegrationAcceptanceTests {
             }
             try #require(showsOriginal() && !action.title.contains("Restore"))
             try press(action)
-            try #require(await poll(timeout: 3) {
-                action.isEnabled && action.title.contains("Restore") && label.stringValue.contains("Porpoise")
-            })
+            try #require(
+                await poll(timeout: 3) {
+                    action.isEnabled && action.title.contains("Restore") && label.stringValue.contains("Porpoise")
+                })
             #expect(independent.requests.last?.0 == role && independent.requests.last?.1 == original)
             #expect(independent.requests.last?.2 == independent.target(role))
             #expect(independent.values[role] == independent.target(role) && initialController.canRestore(role))
             try press(action)
-            try #require(await poll(timeout: 3) {
-                action.isEnabled && !action.title.contains("Restore") && showsOriginal()
-            })
+            try #require(
+                await poll(timeout: 3) {
+                    action.isEnabled && !action.title.contains("Restore") && showsOriginal()
+                })
             #expect(independent.requests.last?.0 == role && independent.requests.last?.1 == independent.target(role))
             #expect(independent.requests.last?.2 == original && independent.values == previous)
             #expect(!initialController.canRestore(role))
@@ -1379,28 +1409,34 @@ struct DesktopIntegrationAcceptanceTests {
             var events = [String]()
             var cached = stage != "offline" && stage != "nonlocal"
             var confirmed = false
-            let handoff = FolderHandoff(current: { (pane, missing) }, volume: { url in
-                #expect(url == missing)
-                events.append("volume")
-                if stage == "offline" || stage == "nonlocal" || (confirmed && stage == "lost") { return nil }
-                return confirmed && stage == "changed" ? "B" : "A"
-            }, confirm: { url in
-                #expect(url == missing)
-                events.append("confirm")
-                confirmed = true
-                return true
-            }, copyPath: { path in
-                #expect(path == missing.path)
-                events.append("copy")
-                return true
-            }, cachedEligible: { url in
-                #expect(url == missing)
-                return cached
-            }, inspect: { url in
-                #expect(url == missing)
-                events.append("inspect")
-                return (1, confirmed && stage == "replaced" ? 9 : 8)
-            })
+            let handoff = FolderHandoff(
+                current: { (pane, missing) },
+                volume: { url in
+                    #expect(url == missing)
+                    events.append("volume")
+                    if stage == "offline" || stage == "nonlocal" || (confirmed && stage == "lost") { return nil }
+                    return confirmed && stage == "changed" ? "B" : "A"
+                },
+                confirm: { url in
+                    #expect(url == missing)
+                    events.append("confirm")
+                    confirmed = true
+                    return true
+                },
+                copyPath: { path in
+                    #expect(path == missing.path)
+                    events.append("copy")
+                    return true
+                },
+                cachedEligible: { url in
+                    #expect(url == missing)
+                    return cached
+                },
+                inspect: { url in
+                    #expect(url == missing)
+                    events.append("inspect")
+                    return (1, confirmed && stage == "replaced" ? 9 : 8)
+                })
             #expect(MainWindowController.canCopyFolderForOpenSave(menu, using: handoff) == cached)
             #expect(events.isEmpty)
             // A stale local cache must never authorize traversal after loss.
@@ -1431,17 +1467,21 @@ struct DesktopIntegrationAcceptanceTests {
         var accept = false, copied = true, cached = true
         var inspections = [URL](), prompts = [URL](), paths = [String]()
         var duringConsent: (() -> Void)?
-        let handoff = FolderHandoff(current: { (pane, location) }, volume: { candidate in
-            inspections.append(candidate)
-            return volume
-        }, confirm: { url in
-            prompts.append(url)
-            duringConsent?()
-            return accept
-        }, copyPath: { path in
-            paths.append(path)
-            return copied
-        }, cachedEligible: { _ in cached })
+        let handoff = FolderHandoff(
+            current: { (pane, location) },
+            volume: { candidate in
+                inspections.append(candidate)
+                return volume
+            },
+            confirm: { url in
+                prompts.append(url)
+                duringConsent?()
+                return accept
+            },
+            copyPath: { path in
+                paths.append(path)
+                return copied
+            }, cachedEligible: { _ in cached })
         let item = AppDelegate.openSaveFolderItem()
         try #require(item.action == #selector(MainWindowController.copyFolderForOpenSave(_:)))
         #expect(item.title.localizedCaseInsensitiveContains("open") && item.title.localizedCaseInsensitiveContains("save"))
@@ -1475,10 +1515,15 @@ struct DesktopIntegrationAcceptanceTests {
         try #require(newline.path == control.path && fm.fileExists(atPath: newline.path))
         let malformed: [(URL, [String])] = [
             (second, [traversal.absoluteString, base + "one/%2e%2e/two", base + "./two"]),
-            (target, [path + "?other", path + "#fragment", path + "?", path + "#",
-                      "file://elsewhere.invalid" + authority, "file://user@localhost" + authority,
-                      "sftp://server.invalid" + authority, "smb://server.invalid" + authority,
-                      path + "%00ignored"]),
+            (
+                target,
+                [
+                    path + "?other", path + "#fragment", path + "?", path + "#",
+                    "file://elsewhere.invalid" + authority, "file://user@localhost" + authority,
+                    "sftp://server.invalid" + authority, "smb://server.invalid" + authority,
+                    path + "%00ignored",
+                ]
+            ),
             // A newline is legal in a filename but ambiguous as a pasted path.
             // Unlike a NUL-containing filename it can be created on disk.
             (ordinary, [newline.absoluteString, tab.absoluteString]),
@@ -1614,8 +1659,9 @@ struct DesktopIntegrationAcceptanceTests {
         }
         func list(_ folder: URL) throws -> [FileItem] {
             urls.map {
-                FileItem(url: $0, name: $0.lastPathComponent, isDirectory: false, size: 7,
-                         modificationDate: Date(timeIntervalSince1970: 12345))
+                FileItem(
+                    url: $0, name: $0.lastPathComponent, isDirectory: false, size: 7,
+                    modificationDate: Date(timeIntervalSince1970: 12345))
             }
         }
         private func unexpected() -> Error {
@@ -1661,8 +1707,10 @@ struct DesktopIntegrationAcceptanceTests {
             let fields: [String: Any]
             if url == config.tokenURL {
                 try #require(request.httpMethod == "POST")
-                fields = ["access_token": "fixture", "expires_in": 3600, "token_type": "Bearer",
-                          "scope": "https://www.googleapis.com/auth/drive"]
+                fields = [
+                    "access_token": "fixture", "expires_in": 3600, "token_type": "Bearer",
+                    "scope": "https://www.googleapis.com/auth/drive",
+                ]
             } else {
                 let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
                 try #require(request.httpMethod == "GET" && parts.scheme == "https" && parts.host == "drive.invalid")
@@ -1701,15 +1749,18 @@ struct DesktopIntegrationAcceptanceTests {
                 if current == "denied" { wire["capabilities"] = ["canDownload": false] }
                 fields = wire
             }
-            return (try JSONSerialization.data(withJSONObject: fields),
-                    try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            return (
+                try JSONSerialization.data(withJSONObject: fields),
+                try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            )
         }
         let credentials = MemoryCredentials()
         try credentials.save("fixture", clientID: config.clientID, accountID: account)
         let tokens = DriveTokenManager(configuration: config, accountID: account, credentials: credentials, http: http)
-        let client = DriveClient(accountID: account, tokens: tokens, http: http, baseURL: base,
-                                 mutationJournal: .init(folder: try scratch.folder("journal")),
-                                 metadataDirectory: try scratch.folder("metadata"))
+        let client = DriveClient(
+            accountID: account, tokens: tokens, http: http, baseURL: base,
+            mutationJournal: .init(folder: try scratch.folder("journal")),
+            metadataDirectory: try scratch.folder("metadata"))
         installed.change { $0 = client }
         let provider = DriveProvider(accountID: account, client: client)
         RemoteFS.use(provider, for: remote)
@@ -1734,23 +1785,26 @@ struct DesktopIntegrationAcceptanceTests {
                 let local = folder.appendingPathComponent("item")
                 var events: [String] = []
                 var retained: PreparedSharingItems?
-                let owner = SharingCoordinator(prepare: { urls, _ in
-                    events.append("prepare")
-                    try #require(urls == [selection])
-                    if stage == "lateKey" { response.change { $0 = "wrongKey" } }
-                    try (stage == "wrongBytes" ? Data("another".utf8) : content).write(to: local)
-                    let result = PreparedSharingItems(urls: [local], folder: folder)
-                    retained = result
-                    return result
-                }, presenter: { session in
-                    events.append("present")
-                    #expect(session.prepared?.urls == [local] && (try? Data(contentsOf: local)) == content)
-                }, confirm: { urls, requested in
-                    events.append("confirm")
-                    #expect(requests.value == ["current"])
-                    if stage != "wrongBytes" && stage != "lateKey" { response.change { $0 = stage } }
-                    return urls == [selection] && requested == mode
-                })
+                let owner = SharingCoordinator(
+                    prepare: { urls, _ in
+                        events.append("prepare")
+                        try #require(urls == [selection])
+                        if stage == "lateKey" { response.change { $0 = "wrongKey" } }
+                        try (stage == "wrongBytes" ? Data("another".utf8) : content).write(to: local)
+                        let result = PreparedSharingItems(urls: [local], folder: folder)
+                        retained = result
+                        return result
+                    },
+                    presenter: { session in
+                        events.append("present")
+                        #expect(session.prepared?.urls == [local] && (try? Data(contentsOf: local)) == content)
+                    },
+                    confirm: { urls, requested in
+                        events.append("confirm")
+                        #expect(requests.value == ["current"])
+                        if stage != "wrongBytes" && stage != "lateKey" { response.change { $0 = stage } }
+                        return urls == [selection] && requested == mode
+                    })
                 defer { owner.cancelAll() }
                 let session = try #require(owner.share([selection], mode: mode, from: anchor))
                 if let task = session.task { await task.value }
@@ -1784,13 +1838,15 @@ struct DesktopIntegrationAcceptanceTests {
             for invalid in invalidURLs {
                 let before = dispatches.value
                 var events: [String] = []
-                let owner = SharingCoordinator(prepare: { _, _ in
-                    events.append("prepare")
-                    throw CocoaError(.fileReadUnknown)
-                }, presenter: { _ in events.append("present") }, confirm: { _, _ in
-                    events.append("confirm")
-                    return true
-                })
+                let owner = SharingCoordinator(
+                    prepare: { _, _ in
+                        events.append("prepare")
+                        throw CocoaError(.fileReadUnknown)
+                    }, presenter: { _ in events.append("present") },
+                    confirm: { _, _ in
+                        events.append("confirm")
+                        return true
+                    })
                 defer { owner.cancelAll() }
                 let session = owner.share([invalid], mode: mode, from: anchor)
                 if let task = session?.task { await task.value }
@@ -1804,8 +1860,9 @@ struct DesktopIntegrationAcceptanceTests {
         let scratch = try Scratch()
         let account = UUID(), namespace = "1001", id = "id:selection"
         let remote = DropboxLocation(accountID: account, itemID: id, namespaceID: namespace).url
-        let config = DropboxConfiguration(appKey: "fixture", tokenURL: URL(string: "https://dropbox.invalid/token")!,
-                                          apiURL: URL(string: "https://dropbox.invalid/2/")!)
+        let config = DropboxConfiguration(
+            appKey: "fixture", tokenURL: URL(string: "https://dropbox.invalid/token")!,
+            apiURL: URL(string: "https://dropbox.invalid/2/")!)
         let checksum = CloudContentHash.dropbox(Data("current".utf8))
         let requests = Counter()
         let http = CloudHTTPTransport(send: { request in
@@ -1823,8 +1880,10 @@ struct DesktopIntegrationAcceptanceTests {
                 let args = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
                 try #require(args["path"] as? String == id)
                 requests.add()
-                data = try JSONEncoder().encode(DropboxItem(id: id, name: "item", path: "/item", rev: "r1",
-                                                            size: 7, contentHash: checksum))
+                data = try JSONEncoder().encode(
+                    DropboxItem(
+                        id: id, name: "item", path: "/item", rev: "r1",
+                        size: 7, contentHash: checksum))
             }
             return (data, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
         })
@@ -1843,17 +1902,20 @@ struct DesktopIntegrationAcceptanceTests {
                 let folder = try scratch.folder(UUID().uuidString)
                 let file = folder.appendingPathComponent("item")
                 var presented = false, prepared = false
-                let owner = SharingCoordinator(prepare: { selection, _ in
-                    try #require(selection == [remote] && requests.value >= initial + 2)
-                    prepared = true
-                    try Data((matches ? "current" : "another").utf8).write(to: file)
-                    return PreparedSharingItems(urls: [file], folder: folder)
-                }, presenter: { session in
-                    presented = true
-                    #expect(session.prepared?.urls == [file] && requests.value >= initial + 3)
-                }, confirm: { urls, requested in
-                    urls == [remote] && requested == mode && requests.value > initial
-                })
+                let owner = SharingCoordinator(
+                    prepare: { selection, _ in
+                        try #require(selection == [remote] && requests.value >= initial + 2)
+                        prepared = true
+                        try Data((matches ? "current" : "another").utf8).write(to: file)
+                        return PreparedSharingItems(urls: [file], folder: folder)
+                    },
+                    presenter: { session in
+                        presented = true
+                        #expect(session.prepared?.urls == [file] && requests.value >= initial + 3)
+                    },
+                    confirm: { urls, requested in
+                        urls == [remote] && requested == mode && requests.value > initial
+                    })
                 defer { owner.cancelAll() }
                 let session = try #require(owner.share([remote], mode: mode, from: anchor))
                 if let task = session.task { await task.value }
@@ -1874,8 +1936,10 @@ struct DesktopIntegrationAcceptanceTests {
         let bytes = [a: Data("first-A".utf8), b: Data("other-B".utf8)]
         for mode in [SharingCoordinator.Mode.picker, .airDrop] {
             for member in [a, b] {
-                for scenario in ["stable", "temporary", "identical", "reinserted", "unrelated", "persistent",
-                                 "swapped", "symlink", "missing", "extra", "localChanged"] {
+                for scenario in [
+                    "stable", "temporary", "identical", "reinserted", "unrelated", "persistent",
+                    "swapped", "symlink", "missing", "extra", "localChanged",
+                ] {
                     let transient = scenario == "temporary" || scenario == "identical"
                     let unrelated = try #require(URL(string: "sftp://unrelated-\(UUID().uuidString.lowercased()).invalid/"))
                     let scratch = try Scratch()
@@ -1891,59 +1955,62 @@ struct DesktopIntegrationAcceptanceTests {
                     defer { RemoteFS.use(nil, for: root) }
                     var prepared: PreparedSharingItems?
                     var events: [String] = []
-                    let coordinator = SharingCoordinator(prepare: { urls, _ in
-                        try #require(urls == selection)
-                        events.append("prepare")
-                        var local: [URL] = []
-                        for url in urls {
-                            if url == original { local.append(original); continue }
-                            if url == member {
-                                if transient { RemoteFS.use(replacement, for: root) }
-                                if scenario == "reinserted" {
-                                    RemoteFS.use(nil, for: root)
+                    let coordinator = SharingCoordinator(
+                        prepare: { urls, _ in
+                            try #require(urls == selection)
+                            events.append("prepare")
+                            var local: [URL] = []
+                            for url in urls {
+                                if url == original { local.append(original); continue }
+                                if url == member {
+                                    if transient { RemoteFS.use(replacement, for: root) }
+                                    if scenario == "reinserted" {
+                                        RemoteFS.use(nil, for: root)
+                                        RemoteFS.use(source, for: root)
+                                    }
+                                    if scenario == "unrelated" {
+                                        RemoteFS.use(replacement, for: unrelated)
+                                        RemoteFS.use(nil, for: unrelated)
+                                    }
+                                }
+                                let provider = try #require(RemoteFS.provider(for: url))
+                                let file = try provider.download(url, into: staging)
+                                if url == member && transient {
+                                    try #require(provider === replacement)
+                                    let stagedBytes = try Data(contentsOf: file)
+                                    if scenario == "identical" {
+                                        try #require(stagedBytes == bytes[member])
+                                    } else {
+                                        try #require(stagedBytes == Data("wrong-X".utf8))
+                                    }
                                     RemoteFS.use(source, for: root)
                                 }
-                                if scenario == "unrelated" {
-                                    RemoteFS.use(replacement, for: unrelated)
-                                    RemoteFS.use(nil, for: unrelated)
+                                if url == member && scenario == "symlink" {
+                                    let matching = try scratch.file("matching", url == a ? "first-A" : "other-B")
+                                    try FileManager.default.removeItem(at: file)
+                                    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: matching)
                                 }
+                                local.append(file)
                             }
-                            let provider = try #require(RemoteFS.provider(for: url))
-                            let file = try provider.download(url, into: staging)
-                            if url == member && transient {
-                                try #require(provider === replacement)
-                                let stagedBytes = try Data(contentsOf: file)
-                                if scenario == "identical" {
-                                    try #require(stagedBytes == bytes[member])
-                                } else {
-                                    try #require(stagedBytes == Data("wrong-X".utf8))
-                                }
-                                RemoteFS.use(source, for: root)
-                            }
-                            if url == member && scenario == "symlink" {
-                                let matching = try scratch.file("matching", url == a ? "first-A" : "other-B")
-                                try FileManager.default.removeItem(at: file)
-                                try FileManager.default.createSymbolicLink(at: file, withDestinationURL: matching)
-                            }
-                            local.append(file)
-                        }
-                        if scenario == "persistent" { RemoteFS.use(replacement, for: root) }
-                        if scenario == "swapped" { local.swapAt(0, 2) }
-                        if scenario == "missing" { local.removeLast() }
-                        if scenario == "extra" { local.append(original) }
-                        if scenario == "localChanged" { local[1] = try scratch.file("another-local", "first-A") }
-                        let result = PreparedSharingItems(urls: local, folder: staging)
-                        prepared = result
-                        return result
-                    }, presenter: { session in
-                        events.append("present")
-                        #expect(session.prepared?.urls == expected)
-                        #expect((try? Data(contentsOf: expected[0])) == bytes[a])
-                        #expect((try? Data(contentsOf: expected[2])) == bytes[b])
-                    }, confirm: { urls, requested in
-                        events.append("confirm")
-                        return urls == selection && requested == mode
-                    })
+                            if scenario == "persistent" { RemoteFS.use(replacement, for: root) }
+                            if scenario == "swapped" { local.swapAt(0, 2) }
+                            if scenario == "missing" { local.removeLast() }
+                            if scenario == "extra" { local.append(original) }
+                            if scenario == "localChanged" { local[1] = try scratch.file("another-local", "first-A") }
+                            let result = PreparedSharingItems(urls: local, folder: staging)
+                            prepared = result
+                            return result
+                        },
+                        presenter: { session in
+                            events.append("present")
+                            #expect(session.prepared?.urls == expected)
+                            #expect((try? Data(contentsOf: expected[0])) == bytes[a])
+                            #expect((try? Data(contentsOf: expected[2])) == bytes[b])
+                        },
+                        confirm: { urls, requested in
+                            events.append("confirm")
+                            return urls == selection && requested == mode
+                        })
                     defer { coordinator.cancelAll() }
                     let session = try #require(coordinator.share(selection, mode: mode, from: anchor))
                     if let task = session.task { await task.value }
@@ -1951,11 +2018,15 @@ struct DesktopIntegrationAcceptanceTests {
                     if scenario == "stable" || scenario == "unrelated" {
                         #expect(events == ["confirm", "prepare", "present"])
                         session.finish()
-                    } else { #expect(events == ["confirm", "prepare"]) }
+                    } else {
+                        #expect(events == ["confirm", "prepare"])
+                    }
                     if transient {
                         #expect(replacement.downloads == [member] && source.downloads == [member == a ? b : a])
                         #expect(RemoteFS.provider(for: member) === source)
-                    } else { #expect(source.downloads == [a, b]) }
+                    } else {
+                        #expect(source.downloads == [a, b])
+                    }
                     #expect(session.finished && session.prepared == nil && coordinator.sessions.isEmpty)
                     #expect(await poll(timeout: 3) { !FileManager.default.fileExists(atPath: staging.path) })
                     withExtendedLifetime(prepared) {}
@@ -1975,9 +2046,11 @@ struct DesktopIntegrationAcceptanceTests {
         let second = try #require(URL(string: "sftp://second-\(suffix).invalid/two"))
         let selection = [first, second]
         for mode in [SharingCoordinator.Mode.picker, .airDrop] {
-            for scenario in ["stable", "temporary", "persistent", "reinserted",
-                             "lateTemporary", "latePersistent", "lateReinsert", "lateUnrelated",
-                             "lateFirstTemporary", "lateFirstPersistent", "lateFirstReinsert"] {
+            for scenario in [
+                "stable", "temporary", "persistent", "reinserted",
+                "lateTemporary", "latePersistent", "lateReinsert", "lateUnrelated",
+                "lateFirstTemporary", "lateFirstPersistent", "lateFirstReinsert",
+            ] {
                 let late = scenario.hasPrefix("late")
                 let affectsFirst = scenario.hasPrefix("lateFirst")
                 let firstVerified = Counter()
@@ -1997,73 +2070,76 @@ struct DesktopIntegrationAcceptanceTests {
                 }
                 var events: [String] = []
                 var retained: PreparedSharingItems?
-                let owner = SharingCoordinator(prepare: { urls, _ in
-                    events.append("prepare")
-                    try #require(urls == selection && a.count(first) >= 2 && b.count(second) >= 2)
-                    let original = try #require(RemoteFS.provider(for: first))
-                    let one = try original.download(first, into: stage)
-                    if scenario == "reinserted" {
-                        RemoteFS.use(nil, for: second)
-                        RemoteFS.use(b, for: second)
-                    } else if scenario != "stable" && !late {
-                        RemoteFS.use(other, for: second)
-                    }
-                    let actual = try #require(RemoteFS.provider(for: second))
-                    let two = try actual.download(second, into: stage)
-                    try #require(try Data(contentsOf: two) == Data("other-B".utf8))
-                    if scenario == "temporary" { RemoteFS.use(b, for: second) }
-                    if late {
-                        // Arm only once both matching copies exist. The last
-                        // identity lookup returns the original tuple even
-                        // though the registration changed before it returned.
-                        if affectsFirst {
-                            a.afterNextLookup { firstVerified.add() }
+                let owner = SharingCoordinator(
+                    prepare: { urls, _ in
+                        events.append("prepare")
+                        try #require(urls == selection && a.count(first) >= 2 && b.count(second) >= 2)
+                        let original = try #require(RemoteFS.provider(for: first))
+                        let one = try original.download(first, into: stage)
+                        if scenario == "reinserted" {
+                            RemoteFS.use(nil, for: second)
+                            RemoteFS.use(b, for: second)
+                        } else if scenario != "stable" && !late {
+                            RemoteFS.use(other, for: second)
                         }
-                        b.afterNextLookup {
-                            #expect(RemoteFS.provider(for: first) === a && RemoteFS.provider(for: second) === b)
-                            switch scenario {
-                            case "lateFirstTemporary", "lateFirstPersistent", "lateFirstReinsert":
-                                // The first result has already been computed.
-                                // Wait without holding either provider's lock if
-                                // the two final lookups were scheduled in parallel.
-                                let ready = await poll(timeout: 3) { firstVerified.value == 1 }
-                                #expect(ready && a.count(first) >= 3 && b.count(second) >= 3)
-                                guard ready else { return }
-                                await Task.yield()
-                                if scenario == "lateFirstReinsert" {
-                                    RemoteFS.use(nil, for: first)
-                                    RemoteFS.use(a, for: first)
-                                } else {
-                                    RemoteFS.use(replacement, for: first)
-                                    #expect(RemoteFS.provider(for: first) === replacement)
-                                    if scenario == "lateFirstTemporary" { RemoteFS.use(a, for: first) }
-                                }
-                                #expect(RemoteFS.provider(for: second) === b)
-                            case "lateUnrelated":
-                                RemoteFS.use(other, for: unrelated)
-                                RemoteFS.use(nil, for: unrelated)
-                            case "lateReinsert":
-                                RemoteFS.use(nil, for: second)
-                                RemoteFS.use(b, for: second)
-                            default:
-                                RemoteFS.use(other, for: second)
-                                #expect(RemoteFS.provider(for: second) === other)
-                                if scenario == "lateTemporary" { RemoteFS.use(b, for: second) }
+                        let actual = try #require(RemoteFS.provider(for: second))
+                        let two = try actual.download(second, into: stage)
+                        try #require(try Data(contentsOf: two) == Data("other-B".utf8))
+                        if scenario == "temporary" { RemoteFS.use(b, for: second) }
+                        if late {
+                            // Arm only once both matching copies exist. The last
+                            // identity lookup returns the original tuple even
+                            // though the registration changed before it returned.
+                            if affectsFirst {
+                                a.afterNextLookup { firstVerified.add() }
                             }
-                            swapped.add()
+                            b.afterNextLookup {
+                                #expect(RemoteFS.provider(for: first) === a && RemoteFS.provider(for: second) === b)
+                                switch scenario {
+                                case "lateFirstTemporary", "lateFirstPersistent", "lateFirstReinsert":
+                                    // The first result has already been computed.
+                                    // Wait without holding either provider's lock if
+                                    // the two final lookups were scheduled in parallel.
+                                    let ready = await poll(timeout: 3) { firstVerified.value == 1 }
+                                    #expect(ready && a.count(first) >= 3 && b.count(second) >= 3)
+                                    guard ready else { return }
+                                    await Task.yield()
+                                    if scenario == "lateFirstReinsert" {
+                                        RemoteFS.use(nil, for: first)
+                                        RemoteFS.use(a, for: first)
+                                    } else {
+                                        RemoteFS.use(replacement, for: first)
+                                        #expect(RemoteFS.provider(for: first) === replacement)
+                                        if scenario == "lateFirstTemporary" { RemoteFS.use(a, for: first) }
+                                    }
+                                    #expect(RemoteFS.provider(for: second) === b)
+                                case "lateUnrelated":
+                                    RemoteFS.use(other, for: unrelated)
+                                    RemoteFS.use(nil, for: unrelated)
+                                case "lateReinsert":
+                                    RemoteFS.use(nil, for: second)
+                                    RemoteFS.use(b, for: second)
+                                default:
+                                    RemoteFS.use(other, for: second)
+                                    #expect(RemoteFS.provider(for: second) === other)
+                                    if scenario == "lateTemporary" { RemoteFS.use(b, for: second) }
+                                }
+                                swapped.add()
+                            }
                         }
-                    }
-                    let prepared = PreparedSharingItems(urls: [one, two], folder: stage)
-                    retained = prepared
-                    return prepared
-                }, presenter: { session in
-                    events.append("present")
-                    #expect(a.count(first) >= 3 && b.count(second) >= 3)
-                    #expect(session.prepared?.urls == [scratch.path("stage/one"), scratch.path("stage/two")])
-                }, confirm: { urls, requested in
-                    events.append("confirm")
-                    return urls == selection && mode == requested
-                })
+                        let prepared = PreparedSharingItems(urls: [one, two], folder: stage)
+                        retained = prepared
+                        return prepared
+                    },
+                    presenter: { session in
+                        events.append("present")
+                        #expect(a.count(first) >= 3 && b.count(second) >= 3)
+                        #expect(session.prepared?.urls == [scratch.path("stage/one"), scratch.path("stage/two")])
+                    },
+                    confirm: { urls, requested in
+                        events.append("confirm")
+                        return urls == selection && mode == requested
+                    })
                 defer { owner.cancelAll() }
                 let session = try #require(owner.share(selection, mode: mode, from: anchor))
                 if let task = session.task { await task.value }
@@ -2074,13 +2150,19 @@ struct DesktopIntegrationAcceptanceTests {
                 if scenario == "stable" || scenario == "lateUnrelated" {
                     #expect(events == ["confirm", "prepare", "present"])
                     session.finish()
-                } else { #expect(events == ["confirm", "prepare"]) }
+                } else {
+                    #expect(events == ["confirm", "prepare"])
+                }
                 if scenario == "temporary" || scenario == "persistent" {
                     #expect(other.downloads == [second] && b.downloads.isEmpty)
-                } else { #expect(b.downloads == [second] && other.downloads.isEmpty) }
+                } else {
+                    #expect(b.downloads == [second] && other.downloads.isEmpty)
+                }
                 if scenario == "persistent" || scenario == "latePersistent" {
                     #expect(RemoteFS.provider(for: second) === other)
-                } else { #expect(RemoteFS.provider(for: second) === b) }
+                } else {
+                    #expect(RemoteFS.provider(for: second) === b)
+                }
                 #expect(session.finished && session.prepared == nil && owner.sessions.isEmpty)
                 #expect(await poll(timeout: 3) { !FileManager.default.fileExists(atPath: stage.path) })
                 withExtendedLifetime(retained) {}
@@ -2158,41 +2240,45 @@ struct DesktopIntegrationAcceptanceTests {
                         #expect(try Data(contentsOf: local[1]) == Data("keep me".utf8))
                         #expect(try Data(contentsOf: local[2]) == secondBytes)
                     }
-                    let owner = SharingCoordinator(prepare: { urls, _ in
-                        events.append("prepare")
-                        try #require(urls == selection && a.count(first) >= 2 && b.count(second) >= 2)
-                        let one = try a.download(first, into: stage)
-                        let two = try b.download(second, into: stage)
-                        let item = member == first ? one : two
-                        let bytes = member == first ? firstBytes : secondBytes
-                        a.afterNextLookup { firstVerified.add() }
-                        b.afterNextLookup {
-                            let ready = await poll(timeout: 3) { firstVerified.value == 1 }
-                            guard ready else { Issue.record("First post-staging lookup never completed"); return }
-                            await Task.yield()
-                            do {
-                                try Self.changeStagedCopy(item, original: bytes, scenario: scenario)
-                                lastLookup.add()
-                            } catch { Issue.record(error) }
-                        }
-                        let prepared = PreparedSharingItems(urls: [one, original, two], folder: stage)
-                        retained = prepared
-                        return prepared
-                    }, presenter: { session in
-                        events.append("present")
-                        #expect(lastLookup.value == 1)
-                        #expect(session.prepared?.urls == [scratch.path("stage/one"), original, scratch.path("stage/two")])
-                        #expect(scratch.read("stage/one") == "first-A" && scratch.read("stage/two") == "other-B")
-                    }, confirm: { urls, requested in
-                        events.append("confirm")
-                        return urls == selection && requested == mode
-                    }, cleanup: { items, delay in
-                        #expect(items === retained && items.urls == local)
-                        delays.append(delay)
-                        if delay == 0 { items.cleanup(); return }
-                        let deadline = now + delay
-                        runDueCleanup = { if now >= deadline { items.cleanup() } }
-                    })
+                    let owner = SharingCoordinator(
+                        prepare: { urls, _ in
+                            events.append("prepare")
+                            try #require(urls == selection && a.count(first) >= 2 && b.count(second) >= 2)
+                            let one = try a.download(first, into: stage)
+                            let two = try b.download(second, into: stage)
+                            let item = member == first ? one : two
+                            let bytes = member == first ? firstBytes : secondBytes
+                            a.afterNextLookup { firstVerified.add() }
+                            b.afterNextLookup {
+                                let ready = await poll(timeout: 3) { firstVerified.value == 1 }
+                                guard ready else { Issue.record("First post-staging lookup never completed"); return }
+                                await Task.yield()
+                                do {
+                                    try Self.changeStagedCopy(item, original: bytes, scenario: scenario)
+                                    lastLookup.add()
+                                } catch { Issue.record(error) }
+                            }
+                            let prepared = PreparedSharingItems(urls: [one, original, two], folder: stage)
+                            retained = prepared
+                            return prepared
+                        },
+                        presenter: { session in
+                            events.append("present")
+                            #expect(lastLookup.value == 1)
+                            #expect(session.prepared?.urls == [scratch.path("stage/one"), original, scratch.path("stage/two")])
+                            #expect(scratch.read("stage/one") == "first-A" && scratch.read("stage/two") == "other-B")
+                        },
+                        confirm: { urls, requested in
+                            events.append("confirm")
+                            return urls == selection && requested == mode
+                        },
+                        cleanup: { items, delay in
+                            #expect(items === retained && items.urls == local)
+                            delays.append(delay)
+                            if delay == 0 { items.cleanup(); return }
+                            let deadline = now + delay
+                            runDueCleanup = { if now >= deadline { items.cleanup() } }
+                        })
                     defer { owner.cancelAll() }
                     let session = try #require(owner.share(selection, mode: mode, from: anchor))
                     if let task = session.task { await task.value }
@@ -2205,8 +2291,10 @@ struct DesktopIntegrationAcceptanceTests {
                         try #require(events == ["confirm", "prepare", "present"] && session.prepared?.urls == local)
                         // No service discovery or dispatch. Exercise the real
                         // delegates after full provider and staged-byte validation.
-                        let service = NSSharingService(title: "Fixture", image: NSImage(size: NSSize(width: 1, height: 1)),
-                                                       alternateImage: nil) { Issue.record("Unexpected sharing dispatch") }
+                        let service = NSSharingService(
+                            title: "Fixture", image: NSImage(size: NSSize(width: 1, height: 1)),
+                            alternateImage: nil
+                        ) { Issue.record("Unexpected sharing dispatch") }
                         if mode == .picker {
                             let picker = NSSharingServicePicker(items: local)
                             try #require(session.sharingServicePicker(picker, delegateFor: service) === session)
@@ -2271,11 +2359,14 @@ struct DesktopIntegrationAcceptanceTests {
             let links = try Scratch()
             let target = try links.file("target", "original")
             let link = try links.symlink("link", to: target.path)
-            let blocked = SharingCoordinator(prepare: { _, _ in
-                Issue.record("Unexpected preparation")
-                throw CancellationError()
-            }, presenter: { _ in Issue.record("Unexpected presentation") },
-               confirm: { _, _ in Issue.record("Unexpected confirmation"); return false })
+            let blocked = SharingCoordinator(
+                prepare: { _, _ in
+                    Issue.record("Unexpected preparation")
+                    throw CancellationError()
+                }, presenter: { _ in Issue.record("Unexpected presentation") },
+                confirm: { _, _ in
+                    Issue.record("Unexpected confirmation"); return false
+                })
             let beforeLink = errors.value.count
             #expect(blocked.share([link], mode: mode, from: anchor) == nil)
             #expect(errors.value.count == beforeLink + 1 && errors.value.last?.contains("symbolic link") == true)
@@ -2318,24 +2409,27 @@ struct DesktopIntegrationAcceptanceTests {
                         }
                         // Omit generation injection to exercise the real local validator.
                         let errorCount = errors.value.count
-                        let owner = SharingCoordinator(prepare: { urls, _ in
-                            events.append("prepare")
-                            try #require(urls == selection)
-                            _ = try scratch.file("stage/temporary", "staging")
-                            let result = PreparedSharingItems(urls: urls, folder: stageFolder)
-                            retained = result
-                            if stage == "prepare" { try mutate() }
-                            return result
-                        }, presenter: { session in
-                            events.append("present")
-                            #expect(session.prepared?.urls == selection)
-                        }, confirm: { urls, requested in
-                            events.append("confirm")
-                            if stage == "consent" {
-                                do { try mutate() } catch { Issue.record(error); return false }
-                            }
-                            return urls == selection && requested == mode
-                        })
+                        let owner = SharingCoordinator(
+                            prepare: { urls, _ in
+                                events.append("prepare")
+                                try #require(urls == selection)
+                                _ = try scratch.file("stage/temporary", "staging")
+                                let result = PreparedSharingItems(urls: urls, folder: stageFolder)
+                                retained = result
+                                if stage == "prepare" { try mutate() }
+                                return result
+                            },
+                            presenter: { session in
+                                events.append("present")
+                                #expect(session.prepared?.urls == selection)
+                            },
+                            confirm: { urls, requested in
+                                events.append("confirm")
+                                if stage == "consent" {
+                                    do { try mutate() } catch { Issue.record(error); return false }
+                                }
+                                return urls == selection && requested == mode
+                            })
                         defer { owner.cancelAll() }
                         let session = try #require(owner.share(selection, mode: mode, from: anchor))
                         if let task = session.task { await task.value }
@@ -2374,9 +2468,10 @@ struct DesktopIntegrationAcceptanceTests {
         for mode in [SharingCoordinator.Mode.picker, .airDrop] {
             for member in urls {
                 for stage in ["initial", "consent", "prepared", "stable"] {
-                    let faults = stage == "stable" ? ["none"] :
-                        (stage == "initial" ? ["unknown", "missing", "noID", "noVersion"] :
-                            ["replaced", "edited", "unknown", "missing"])
+                    let faults =
+                        stage == "stable"
+                        ? ["none"]
+                        : (stage == "initial" ? ["unknown", "missing", "noID", "noVersion"] : ["replaced", "edited", "unknown", "missing"])
                     for fault in faults {
                         let provider = VersionedProvider(urls)
                         RemoteFS.use(provider, for: root)
@@ -2389,22 +2484,25 @@ struct DesktopIntegrationAcceptanceTests {
                         var events = [String]()
                         var retained: PreparedSharingItems?
                         if stage == "initial" { provider.replace(member, with: fault) }
-                        let coordinator = SharingCoordinator(prepare: { selection, _ in
-                            events.append("prepare")
-                            #expect(selection == urls && urls.allSatisfy { provider.count($0) >= 2 })
-                            if stage == "prepared" { provider.replace(member, with: fault) }
-                            let prepared = PreparedSharingItems(urls: copies, folder: staged)
-                            retained = prepared
-                            return prepared
-                        }, presenter: { session in
-                            events.append("present")
-                            #expect(session.prepared?.urls == copies && urls.allSatisfy { provider.count($0) >= 3 })
-                        }, confirm: { selection, requested in
-                            events.append("confirm")
-                            #expect(requested == mode && selection == urls && urls.allSatisfy { provider.count($0) >= 1 })
-                            if stage == "consent" { provider.replace(member, with: fault) }
-                            return true
-                        })
+                        let coordinator = SharingCoordinator(
+                            prepare: { selection, _ in
+                                events.append("prepare")
+                                #expect(selection == urls && urls.allSatisfy { provider.count($0) >= 2 })
+                                if stage == "prepared" { provider.replace(member, with: fault) }
+                                let prepared = PreparedSharingItems(urls: copies, folder: staged)
+                                retained = prepared
+                                return prepared
+                            },
+                            presenter: { session in
+                                events.append("present")
+                                #expect(session.prepared?.urls == copies && urls.allSatisfy { provider.count($0) >= 3 })
+                            },
+                            confirm: { selection, requested in
+                                events.append("confirm")
+                                #expect(requested == mode && selection == urls && urls.allSatisfy { provider.count($0) >= 1 })
+                                if stage == "consent" { provider.replace(member, with: fault) }
+                                return true
+                            })
                         defer { coordinator.cancelAll() }
                         let session = try #require(coordinator.share(urls, mode: mode, from: anchor))
                         if let task = session.task { await task.value }
@@ -2452,30 +2550,34 @@ struct DesktopIntegrationAcceptanceTests {
                     var observedDisconnect = false
                     var retained: PreparedSharingItems?
                     weak var owner: SharingCoordinator?
-                    let coordinator = SharingCoordinator(prepare: { urls, _ in
-                        events.append("prepare")
-                        #expect(urls == selection)
-                        let prepared = PreparedSharingItems(urls: [source, local], folder: folder)
-                        retained = prepared
-                        if stage == "lost" { epoch = nil }
-                        if stage == "replaced" { epoch = 52 }
-                        return prepared
-                    }, presenter: { session in
-                        events.append("present")
-                        #expect(session.prepared?.urls == [source, local])
-                        #expect(FileManager.default.fileExists(atPath: local.path))
-                    }, confirm: { urls, intended in
-                        events.append("confirm")
-                        #expect(urls == selection && intended == mode)
-                        if stage == "changed" { epoch = 8 }
-                        if stage == "disconnected" { epoch = nil }
-                        if stage == "cancelled" { owner?.cancelAll() }
-                        return stage != "declined"
-                    }, generation: { url in
-                        guard url == selection[member] else { return 0 }
-                        if stage == "disconnected" && epoch == nil { observedDisconnect = true }
-                        return epoch
-                    })
+                    let coordinator = SharingCoordinator(
+                        prepare: { urls, _ in
+                            events.append("prepare")
+                            #expect(urls == selection)
+                            let prepared = PreparedSharingItems(urls: [source, local], folder: folder)
+                            retained = prepared
+                            if stage == "lost" { epoch = nil }
+                            if stage == "replaced" { epoch = 52 }
+                            return prepared
+                        },
+                        presenter: { session in
+                            events.append("present")
+                            #expect(session.prepared?.urls == [source, local])
+                            #expect(FileManager.default.fileExists(atPath: local.path))
+                        },
+                        confirm: { urls, intended in
+                            events.append("confirm")
+                            #expect(urls == selection && intended == mode)
+                            if stage == "changed" { epoch = 8 }
+                            if stage == "disconnected" { epoch = nil }
+                            if stage == "cancelled" { owner?.cancelAll() }
+                            return stage != "declined"
+                        },
+                        generation: { url in
+                            guard url == selection[member] else { return 0 }
+                            if stage == "disconnected" && epoch == nil { observedDisconnect = true }
+                            return epoch
+                        })
                     owner = coordinator
                     defer { coordinator.cancelAll() }
                     let session = coordinator.share(selection, mode: mode, from: anchor)
@@ -2545,12 +2647,14 @@ struct DesktopIntegrationAcceptanceTests {
                 }
                 let owner: SharingCoordinator
                 if terminal == "custom" {
-                    owner = SharingCoordinator(prepare: prepare, presenter: { presented = $0 },
-                                               successfulShareRetention: 23, confirm: confirm, generation: { _ in 0 }, cleanup: cleanup)
+                    owner = SharingCoordinator(
+                        prepare: prepare, presenter: { presented = $0 },
+                        successfulShareRetention: 23, confirm: confirm, generation: { _ in 0 }, cleanup: cleanup)
                 } else {
                     // Omit the argument so this observes the coordinator's actual default.
-                    owner = SharingCoordinator(prepare: prepare, presenter: { presented = $0 },
-                                               confirm: confirm, generation: { _ in 0 }, cleanup: cleanup)
+                    owner = SharingCoordinator(
+                        prepare: prepare, presenter: { presented = $0 },
+                        confirm: confirm, generation: { _ in 0 }, cleanup: cleanup)
                 }
                 defer { owner.cancelAll() }
                 let session = try #require(owner.share(selection, mode: mode, from: anchor))
@@ -2559,8 +2663,10 @@ struct DesktopIntegrationAcceptanceTests {
                 try verifyOriginal()
                 #expect(delays.isEmpty && scratch.read("stage/file") == "pending consumer")
                 // Inert delegate arguments only. Never present a picker, look up a service or dispatch it.
-                let service = NSSharingService(title: "Fixture", image: NSImage(size: NSSize(width: 1, height: 1)),
-                                               alternateImage: nil) { Issue.record("Unexpected sharing dispatch") }
+                let service = NSSharingService(
+                    title: "Fixture", image: NSImage(size: NSSize(width: 1, height: 1)),
+                    alternateImage: nil
+                ) { Issue.record("Unexpected sharing dispatch") }
                 if mode == .picker {
                     let picker = NSSharingServicePicker(items: preparedURLs)
                     if terminal == "pickerCancelled" {

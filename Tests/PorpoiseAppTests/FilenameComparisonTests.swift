@@ -55,15 +55,17 @@ private enum Query: String, CaseIterable {
     case name, path, m1
     var text: String { self == .path ? "path:m5scope/ file:" : "needle" }
     func command(fd: String, root: URL) throws -> [String] {
-        let search = FolderSearch(spec: try SearchSpec(text), scope: root, limit: 5000,
-                                  tools: .init(fd: fd)) { _, _, _ in }
+        let search = FolderSearch(
+            spec: try SearchSpec(text), scope: root, limit: 5000,
+            tools: .init(fd: fd)
+        ) { _, _, _ in }
         return search.command
     }
 }
 
 private let truth = [
     "name": [".hidden/needle.txt", "a/Needle.txt", "b/needle.txt"],
-    "path": ["x/m5scope/one.txt", "y/m5scope/two.txt"]
+    "path": ["x/m5scope/one.txt", "y/m5scope/two.txt"],
 ]
 
 private struct Workspace {
@@ -74,18 +76,18 @@ private struct Workspace {
     init() throws {
         let env = ProcessInfo.processInfo.environment, fm = FileManager.default
         guard let out = env["M5_OUTPUT"], let tree = env["M5_ORIGINAL"],
-              let store = TestEnvironment.testIndexDirectory.value(),
-              let suite = TestEnvironment.defaultsSuite.value(),
-              suite.range(of: #"^app\.porpoise\.tests\.[a-f0-9]{32}$"#, options: .regularExpression) != nil,
-              TestEnvironment.bridge.value() == "names-" + String(suite.suffix(32)),
-              let defaults = UserDefaults(suiteName: suite), Settings.isTesting,
-              let temp = FilePath.existing(fm.temporaryDirectory.path),
-              let parent = FilePath.existing(URL(fileURLWithPath: out).deletingLastPathComponent().path),
-              parent.hasPrefix(temp + "/porpoise-names-"),
-              FilePath.existing(tree) == parent + "/original", FilePath.existing(store) == parent + "/index",
-              URL(fileURLWithPath: out).lastPathComponent == "measurements.json", !fm.fileExists(atPath: out),
-              try fm.contentsOfDirectory(atPath: store).isEmpty,
-              let fd = env["PATH"]?.split(separator: ":").map({ String($0) + "/fd" }).first(where: fm.isExecutableFile(atPath:))
+            let store = TestEnvironment.testIndexDirectory.value(),
+            let suite = TestEnvironment.defaultsSuite.value(),
+            suite.range(of: #"^app\.porpoise\.tests\.[a-f0-9]{32}$"#, options: .regularExpression) != nil,
+            TestEnvironment.bridge.value() == "names-" + String(suite.suffix(32)),
+            let defaults = UserDefaults(suiteName: suite), Settings.isTesting,
+            let temp = FilePath.existing(fm.temporaryDirectory.path),
+            let parent = FilePath.existing(URL(fileURLWithPath: out).deletingLastPathComponent().path),
+            parent.hasPrefix(temp + "/porpoise-names-"),
+            FilePath.existing(tree) == parent + "/original", FilePath.existing(store) == parent + "/index",
+            URL(fileURLWithPath: out).lastPathComponent == "measurements.json", !fm.fileExists(atPath: out),
+            try fm.contentsOfDirectory(atPath: store).isEmpty,
+            let fd = env["PATH"]?.split(separator: ":").map({ String($0) + "/fd" }).first(where: fm.isExecutableFile(atPath:))
         else { throw BenchmarkError("Expected isolated M5 runner and PATH fd") }
         self.fd = fd
         self.suite = suite
@@ -139,9 +141,11 @@ private func synthetic() throws -> Int {
         let timer = TimerMS()
         let hits = table.search(spec)
         let ms = timer.ms
-        try verify(hits.count == 1000 && hits.allSatisfy {
-            query == .name ? table.path($0).hasSuffix("/Needle.txt") : table.path($0).contains("/m5scope/")
-        }, "Synthetic \(query) recall")
+        try verify(
+            hits.count == 1000
+                && hits.allSatisfy {
+                    query == .name ? table.path($0).hasSuffix("/Needle.txt") : table.path($0).contains("/m5scope/")
+                }, "Synthetic \(query) recall")
         print("M5 synthetic \(table.count - 1) build \(elapsed) ms, \(query) search \(ms) ms, \(hits.count) hits")
     }
     return table.count - 1
@@ -237,16 +241,20 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
     @objc func tick(_ link: CADisplayLink) {
         let model = pane.model, list = pane.list
         guard first != nil, settled == nil, model.rowsRevision > initialRevision,
-              model.searchMatches?.text == query.text, !model.rows.isEmpty else { return }
+            model.searchMatches?.text == query.text, !model.rows.isEmpty
+        else { return }
         pane.layoutSubtreeIfNeeded()
-        let final = complete != nil && model.rowsRevision > finalRevision &&
-            model.rows.count == model.searchResults?.count && list.transition == nil && !list.needsLayout
+        let final =
+            complete != nil && model.rowsRevision > finalRevision && model.rows.count == model.searchResults?.count && list.transition == nil
+            && !list.needsLayout
         if visible != nil && !final { return }
         for row in model.rows.indices {
             if drewName(list, row) {
                 if visible == nil { visible = timer.ms }
                 if !final { return }
-            } else if final { return }
+            } else if final {
+                return
+            }
         }
         if final && list.transition == nil && !list.needsLayout { settled = timer.ms }
     }
@@ -257,7 +265,8 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
         let rect = list.nameTextRect(row).offsetBy(dx: shown.minX - frame.minX, dy: shown.minY - frame.minY)
             .intersection(list.visibleRect).integral
         guard !rect.isEmpty, let normal = list.bitmapImageRepForCachingDisplay(in: rect),
-              let blank = list.bitmapImageRepForCachingDisplay(in: rect) else { return false }
+            let blank = list.bitmapImageRepForCachingDisplay(in: rect)
+        else { return false }
         list.cacheDisplay(in: rect, to: normal)
         list.hiddenItems.insert(row)
         defer { list.hiddenItems.remove(row) }
@@ -281,13 +290,16 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
             throw BenchmarkError("Missing field editor")
         }
         editor.selectAll(nil)
-        let keys: [Character: UInt16] = ["n": 45, "e": 14, "d": 2, "l": 37, "p": 35, "a": 0, "t": 17,
-            "h": 4, ":": 41, "m": 46, "5": 23, "s": 1, "c": 8, "o": 31, "/": 44, " ": 49, "f": 3, "i": 34]
+        let keys: [Character: UInt16] = [
+            "n": 45, "e": 14, "d": 2, "l": 37, "p": 35, "a": 0, "t": 17,
+            "h": 4, ":": 41, "m": 46, "5": 23, "s": 1, "c": 8, "o": 31, "/": 44, " ": 49, "f": 3, "i": 34,
+        ]
         let text = textOverride ?? query.text
         for (i, character) in text.enumerated() {
             if paced && i > 0 { try await Task.sleep(nanoseconds: 80_000_000) }
             guard let code = keys[character],
-                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: character == ":" ? [.shift] : [],
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: character == ":" ? [.shift] : [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                     characters: String(character), charactersIgnoringModifiers: String(character), isARepeat: false, keyCode: code)
             else { throw BenchmarkError("Cannot type \(character)") }
@@ -326,23 +338,26 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
         let expected = paced ? (1...query.text.count).map { String(query.text.prefix($0)) } : [query.text]
         try verify(launches == expected, "Unexpected query launches \(launches), expected \(expected)")
         guard let runner, let dispatch, let first, let complete, let visible, let settled,
-              runner.usedIndex == indexed, runner.queryError == nil, !runner.isTruncated,
-              runner.snippetsMarkContentMatches, !runner.matches.contents, first >= dispatch
+            runner.usedIndex == indexed, runner.queryError == nil, !runner.isTruncated,
+            runner.snippetsMarkContentMatches, !runner.matches.contents, first >= dispatch
         else { throw BenchmarkError("Wrong backend or incomplete publication for \(query)") }
         let paths = try pane.model.rows.map { try relative($0.item.url.path, root: root) }.sorted()
         let results = try (pane.model.searchResults ?? []).map { try relative($0.url.path, root: root) }.sorted()
         try verify(paths == results, "Rendered rows differ from final results")
         let typing = Double(timer.start - typingStart.start) / 1e6
-        return ["paths": paths, "count": paths.count, "launches": launches.count, "dispatch": dispatch, "first": first, "complete": complete,
-                "typingMs": typing, "firstKeyToSettledMs": typing + settled,
-                "engineFirst": first - dispatch, "engineComplete": complete - dispatch, "visible": visible, "settled": settled]
+        return [
+            "paths": paths, "count": paths.count, "launches": launches.count, "dispatch": dispatch, "first": first, "complete": complete,
+            "typingMs": typing, "firstKeyToSettledMs": typing + settled,
+            "engineFirst": first - dispatch, "engineComplete": complete - dispatch, "visible": visible, "settled": settled,
+        ]
     }
 }
 
 @MainActor private extension Workspace {
     func withPane<T>(root: URL, _ body: @MainActor (ViewContainer) async throws -> T) async throws -> T {
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 980, height: 640), styleMask: [.titled],
-                              backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 980, height: 640), styleMask: [.titled],
+            backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let pane = ViewContainer(url: root)
         window.contentView = pane
@@ -375,7 +390,8 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
 
     // Outside timed trials, pause both queries after discovery. Release the
     // cancelled search while its replacement still has results pending.
-    func raceReplacement(_ pane: ViewContainer, query: Query, root: URL, indexed: Bool, expected: [String], native: Bool = false) async throws -> Int {
+    func raceReplacement(_ pane: ViewContainer, query: Query, root: URL, indexed: Bool, expected: [String], native: Bool = false) async throws -> Int
+    {
         let scratch = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         let fm = FileManager.default
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
@@ -391,22 +407,22 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
             let script = gate.appendingPathComponent("hold")
             if !indexed && !native {
                 let body = """
-                #!/bin/sh
-                set -eu
-                cd "${0%/*}"
-                fd "$@" > batch
-                test -s batch
-                trap '' TERM
-                : > ready
-                n=0
-                until test -f release; do
-                    n=$((n+1))
-                    test "$n" -lt 3000 || exit 1
-                    /bin/sleep 0.01
-                done
-                /bin/cat batch
-                : > delivered
-                """
+                    #!/bin/sh
+                    set -eu
+                    cd "${0%/*}"
+                    fd "$@" > batch
+                    test -s batch
+                    trap '' TERM
+                    : > ready
+                    n=0
+                    until test -f release; do
+                        n=$((n+1))
+                        test "$n" -lt 3000 || exit 1
+                        /bin/sleep 0.01
+                    done
+                    /bin/cat batch
+                    : > delivered
+                    """
                 try body.write(to: script, atomically: true, encoding: .utf8)
                 try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
             }
@@ -452,8 +468,9 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
             try verify(reader != nil, "Missing held native folder worker")
         } else {
             let batch = try Data(contentsOf: scratch.appendingPathComponent("old/batch"))
-            try verify(reader != nil && batch.contains(0) && batch.range(of: Data(oldHit.utf8)) != nil,
-                       "Missing held fd match")
+            try verify(
+                reader != nil && batch.contains(0) && batch.range(of: Data(oldHit.utf8)) != nil,
+                "Missing held fd match")
         }
         let observation = pane.statusBar.observe(\.toolTip, options: [.new]) { _, _ in
             MainActor.assumeIsolated { current.callback() }
@@ -461,25 +478,25 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
         defer { observation.invalidate() }
         try await hold(current, "new")
         try await waitFor("replacement discovery") { fm.fileExists(atPath: scratch.path + "/new/ready") }
-        try verify(current.runner != nil && current.runner !== retired &&
-                   Mirror(reflecting: retired).descendant("stopped") as? Bool == true,
-                   "Replacement did not cancel old search")
+        try verify(
+            current.runner != nil && current.runner !== retired && Mirror(reflecting: retired).descendant("stopped") as? Bool == true,
+            "Replacement did not cancel old search")
         try Data().write(to: scratch.appendingPathComponent("old/release"))
         try await waitFor("cancelled worker and pipe drain") {
             reader == nil && (native || fm.fileExists(atPath: scratch.path + "/old/delivered"))
         }
-        let stale = current.first != nil || pane.statusBar.progress != 0.1 ||
-            pane.model.searchMatches != nil || !pane.model.rows.isEmpty
+        let stale = current.first != nil || pane.statusBar.progress != 0.1 || pane.model.searchMatches != nil || !pane.model.rows.isEmpty
         try Data().write(to: scratch.appendingPathComponent("new/release"))
         try await waitFor("replacement rows") {
-            current.complete != nil && pane.model.searchMatches?.text == query.text &&
-                pane.model.rowsRevision > current.finalRevision && pane.list.transition == nil
+            current.complete != nil && pane.model.searchMatches?.text == query.text && pane.model.rowsRevision > current.finalRevision
+                && pane.list.transition == nil
         }
         let paths = try pane.model.rows.map { try relative($0.item.url.path, root: root) }.sorted()
-        try verify(!fm.fileExists(atPath: scratch.path + "/old/expired") &&
-                   !fm.fileExists(atPath: scratch.path + "/new/expired"), "Search hold expired")
-        try verify(current.runner?.usedIndex == indexed && current.runner?.snippetsMarkContentMatches == true &&
-                   paths == expected, "Wrong replacement backend or rows")
+        try verify(
+            !fm.fileExists(atPath: scratch.path + "/old/expired") && !fm.fileExists(atPath: scratch.path + "/new/expired"), "Search hold expired")
+        try verify(
+            current.runner?.usedIndex == indexed && current.runner?.snippetsMarkContentMatches == true && paths == expected,
+            "Wrong replacement backend or rows")
         return stale ? 1 : 0
     }
 
@@ -495,8 +512,9 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
         defer { runner.stop() }
         try await waitFor("5000 cap") { final != nil }
         guard let final, final.count == 5000, Set(final.map(\.url)).count == 5000,
-              final.allSatisfy({ $0.name.hasPrefix("record-") }), runner.usedIndex == indexed,
-              runner.snippetsMarkContentMatches, runner.isTruncated else { throw BenchmarkError("Missing truncation, indexed \(indexed)") }
+            final.allSatisfy({ $0.name.hasPrefix("record-") }), runner.usedIndex == indexed,
+            runner.snippetsMarkContentMatches, runner.isTruncated
+        else { throw BenchmarkError("Missing truncation, indexed \(indexed)") }
         return runner.isTruncated
     }
 
@@ -516,11 +534,11 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
             try FileManager.default.moveItem(at: root.appendingPathComponent(old), to: root.appendingPathComponent(new))
             try await waitFor("live rename rendered") {
                 guard pane.model.rowsRevision > revision, pane.model.searchMatches?.text == Query.name.text,
-                      pane.model.rows.map({ $0.item.url.path }).sorted() == expected,
-                      pane.model.searchResults?.map({ $0.url.path }).sorted() == expected else { return false }
+                    pane.model.rows.map({ $0.item.url.path }).sorted() == expected,
+                    pane.model.searchResults?.map({ $0.url.path }).sorted() == expected
+                else { return false }
                 pane.layoutSubtreeIfNeeded()
-                return pane.list.transition == nil && !pane.list.needsLayout &&
-                    pane.model.rows.indices.allSatisfy { probe.drewName(pane.list, $0) }
+                return pane.list.transition == nil && !pane.list.needsLayout && pane.model.rows.indices.allSatisfy { probe.drewName(pane.list, $0) }
             }
             try verify(probe.runner?.usedIndex == true, "Rename required fallback")
             return timer.ms
@@ -536,8 +554,7 @@ private func standalone(_ fd: String, query: Query, root: URL) throws -> Row {
         let timer = TimerMS()
         try FileManager.default.moveItem(at: old, to: new)
         try await waitFor("rename refresh") {
-            index.search("renamed.txt", scope: folder)?.paths == [new.path] &&
-                index.search("record-0.txt", scope: folder)?.paths == []
+            index.search("renamed.txt", scope: folder)?.paths == [new.path] && index.search("record-0.txt", scope: folder)?.paths == []
         }
         return timer.ms
     }
@@ -617,7 +634,8 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
                     compareMedian(ref, against: "fd")
                     line += " vs fd \(format(ref)) \(outcome(current, ref))"
                     if key.hasPrefix("m1/"), let saved = history["fd/needle/\(state)/cli"]?[field],
-                       saved.count == 2, saved[0] < ref[0] {
+                        saved.count == 2, saved[0] < ref[0]
+                    {
                         compareMedian(saved, against: "historical M1 fd")
                         line += " vs faster M1 fd \(format(saved)) \(outcome(current, saved))"
                     }
@@ -669,7 +687,8 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
         _ = NSApplication.shared
         let fm = FileManager.default
         let support = Settings.supportFolder.deletingLastPathComponent()
-        let ownsSupport = support.lastPathComponent == "porpoise-test-" + work.suite.replacingOccurrences(of: ".", with: "-")
+        let ownsSupport =
+            support.lastPathComponent == "porpoise-test-" + work.suite.replacingOccurrences(of: ".", with: "-")
             && !fm.fileExists(atPath: support.path)
         defer {
             unload()
@@ -679,9 +698,11 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
         let info = ProcessInfo.processInfo
         let fdVersion = try version(work.fd)
         let swift = try version("/usr/bin/swift")
-        let environment: Row = ["os": info.operatingSystemVersionString, "processors": info.activeProcessorCount,
-                                "memoryBytes": info.physicalMemory, "lowPower": info.isLowPowerModeEnabled,
-                                "thermal": info.thermalState.rawValue, "swift": swift, "fd": work.fd]
+        let environment: Row = [
+            "os": info.operatingSystemVersionString, "processors": info.activeProcessorCount,
+            "memoryBytes": info.physicalMemory, "lowPower": info.isLowPowerModeEnabled,
+            "thermal": info.thermalState.rawValue, "swift": swift, "fd": work.fd,
+        ]
         print("M5 release \(fdVersion) \(environment)")
         print("M5 cold fresh pane and reloaded snapshot, warm repeat, new fd processes, OS caches retained")
         print("M5 indexed edits revalidate recent regular-file metadata within a pane. Fresh panes start empty.")
@@ -735,13 +756,16 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
                             if indexed {
                                 loadMs = try await load(root, rebuild: false)
                                 let status = index.status
-                                try verify(status.restoredRoots == [root.path] && status.count == count + 1,
-                                           "Cold \(query) trial \(trial) restored \(status.restoredRoots), \(status.count) entries, expected \(root.path) with \(count + 1)")
+                                try verify(
+                                    status.restoredRoots == [root.path] && status.count == count + 1,
+                                    "Cold \(query) trial \(trial) restored \(status.restoredRoots), \(status.count) entries, expected \(root.path) with \(count + 1)"
+                                )
                             }
                             try verify(index.hasReadySnapshot(for: root) == indexed, "Unexpected index coverage")
                             let probeStale = paced && trial.isMultiple(of: 5)
-                            var pair = try await work.pair(query, root: root, indexed: indexed, paced: paced,
-                                                           probeStale: probeStale, expected: expected)
+                            var pair = try await work.pair(
+                                query, root: root, indexed: indexed, paced: paced,
+                                probeStale: probeStale, expected: expected)
                             if probeStale { races += indexed ? 1 : 2 }
                             stale += pair.stale
                             if let loadMs {
@@ -771,24 +795,32 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
                 let rendered = try await work.visibleRename()
                 costs["renameRenderedMs"] = rendered
                 costs["remountRenderedMs"] = NSNull()
-                print("M5 live rename through FSEvents, SearchRunner and settled bitmap rows \(rendered) ms. Physical scanout and remount-to-rows latency unmeasured.")
+                print(
+                    "M5 live rename through FSEvents, SearchRunner and settled bitmap rows \(rendered) ms. Physical scanout and remount-to-rows latency unmeasured."
+                )
                 costs["refreshMs"] = refresh
                 costs["refreshScope"] = "SearchIndex only, excludes SearchRunner and UI"
-                print("M5 indexed, native and fd runners reported truncation at 5000. SearchIndex rename to new hit and old miss \(refresh) ms, excludes SearchRunner and UI")
+                print(
+                    "M5 indexed, native and fd runners reported truncation at 5000. SearchIndex rename to new hit and old miss \(refresh) ms, excludes SearchRunner and UI"
+                )
                 unload()
             }
         }
         let final = try resources()
         try verify(final.ri_energy_nj > initial.ri_energy_nj, "Process energy unavailable")
         let energy = final.ri_energy_nj - initial.ri_energy_nj
-        print("M5 test process lifetime peak physical footprint \(final.ri_lifetime_max_phys_footprint) bytes, energy \(energy) nJ including generation, excluding children")
+        print(
+            "M5 test process lifetime peak physical footprint \(final.ri_lifetime_max_phys_footprint) bytes, energy \(energy) nJ including generation, excluding children"
+        )
         print("M5 \(stale) stale publications in \(races) replacement races across both routes and all workloads")
         var summary = [String]()
         var losses = try compare(samples, series: "paced 80ms", summary: &summary)
         losses += try compare(burst, series: "burst best case", summary: &summary)
         // The coordinator removes the isolated JSON file after verification.
         // Keep the entire measured matrix together in the captured check log.
-        print("M5 median/p95 ms per backend in order first, complete, dispatch, engineFirst, engineComplete, visible, settled (fd first and complete only)")
+        print(
+            "M5 median/p95 ms per backend in order first, complete, dispatch, engineFirst, engineComplete, visible, settled (fd first and complete only)"
+        )
         for row in summary { print(row) }
         if !losses.isEmpty {
             // Keep every failing metric in the coordinator's truncated log,
@@ -800,7 +832,7 @@ private func compare(_ samples: Samples, series: String, summary: inout [String]
             "entries": entries, "syntheticEntries": syntheticCount, "fdVersion": fdVersion, "environment": environment,
             "peakBytes": final.ri_lifetime_max_phys_footprint, "energyNJ": energy, "stale": stale, "races": races,
             "expected": truth, "samples": samples, "pacedGapMs": 80, "burstBestCase": burst, "openMedianLosses": losses,
-            "summary": summary, "speedLeadershipDemonstrated": losses.isEmpty
+            "summary": summary, "speedLeadershipDemonstrated": losses.isEmpty,
         ]
         try JSONSerialization.data(withJSONObject: report.merging(costs) { _, value in value }, options: [.sortedKeys])
             .write(to: work.output, options: .withoutOverwriting)

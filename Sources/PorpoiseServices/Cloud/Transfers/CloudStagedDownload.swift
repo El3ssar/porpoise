@@ -24,10 +24,12 @@ enum CloudStagedDownload {
     static func canResume<J: CloudStagedDownloadJournal>(
         _ operation: UUID, journal: J, total: Int64?, after error: Error
     ) -> Bool {
-        guard error is URLError || (error as? DriveError) == .offline || (error as? DropboxError) == .offline
-            || (error as? CloudContentError) == .offline,
+        guard
+            error is URLError || (error as? DriveError) == .offline || (error as? DropboxError) == .offline
+                || (error as? CloudContentError) == .offline,
             let total, let record = try? journal.load(operation), !record.stagedComplete,
-            record.offset > 0, record.offset < total else { return false }
+            record.offset > 0, record.offset < total
+        else { return false }
         return true
     }
 

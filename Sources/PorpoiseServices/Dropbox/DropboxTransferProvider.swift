@@ -32,8 +32,9 @@ extension DropboxProvider: CloudTransferProvider {
         let client = try scoped(receipt.url), id = try location(receipt.url).itemID
         let fresh = try CloudAwait.run { try await client.metadata(id) }
         guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh))),
-              fresh.name == expected.item.name, fresh.tag == (expected.item.isFolder ? "folder" : "file"),
-              receipt.dropboxPath == nil || (fresh.pathDisplay == receipt.dropboxPath && fresh.pathLower == receipt.dropboxPath?.lowercased()) else {
+            fresh.name == expected.item.name, fresh.tag == (expected.item.isFolder ? "folder" : "file"),
+            receipt.dropboxPath == nil || (fresh.pathDisplay == receipt.dropboxPath && fresh.pathLower == receipt.dropboxPath?.lowercased())
+        else {
             throw DropboxError.sourceChanged
         }
     }

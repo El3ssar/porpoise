@@ -118,7 +118,8 @@ import PorpoiseServices
         }
         return (
             false,
-            "Porpoise desktop paused. Check settings and protection before trying again.\n" + environment.conflicts.map(\.instruction).joined(separator: "\n")
+            "Porpoise desktop paused. Check settings and protection before trying again.\n"
+                + environment.conflicts.map(\.instruction).joined(separator: "\n")
         )
     }
 
@@ -132,10 +133,12 @@ import PorpoiseServices
             startGuard: { id, lost in !live || guardProcess.start(id, lost: lost) },
             stopGuard: { guardProcess.stop() },
             startWatch: { [weak self] changed, lost in
-                !live || stream.start({
-                    changed()
-                    self?.windowController?.refreshVolumes()
-                }, lost)
+                !live
+                    || stream.start(
+                        {
+                            changed()
+                            self?.windowController?.refreshVolumes()
+                        }, lost)
             },
             stopWatch: { stream.stop() },
             watchHealthy: { !live || stream.healthy },
@@ -168,10 +171,10 @@ import PorpoiseServices
         }
         observeEnvironment()
         if let recovery {
-            if recovery.isActive { recovery.reconcile() }
-            else if !refused {
-                if freshConsent { recovery.setEnabled(true) }
-                else { recovery.startIfPreviouslyEnabled(true) }
+            if recovery.isActive {
+                recovery.reconcile()
+            } else if !refused {
+                if freshConsent { recovery.setEnabled(true) } else { recovery.startIfPreviouslyEnabled(true) }
                 refused = !recovery.isActive
             }
             freshConsent = false
@@ -197,8 +200,9 @@ import PorpoiseServices
         // Never translate a generic retry into permission to overwrite an uncertain value.
         if recovery.ambiguity == nil { recovery.restore(onlyFor: nil, activation: nil) }
         guard let proposal = recovery.ambiguity else { return }
-        let alert = Self.recoveryAlert(key: proposal.key, original: proposal.original,
-                                       current: proposal.current, restoring: proposal.restoring)
+        let alert = Self.recoveryAlert(
+            key: proposal.key, original: proposal.original,
+            current: proposal.current, restoring: proposal.restoring)
         let response = alert.runModal()
         guard self.recovery === recovery else { return }
         switch response {
@@ -209,13 +213,14 @@ import PorpoiseServices
     }
 
     static func recoveryAlert(key: String, original: Bool?, current: Bool?, restoring: Bool) -> NSAlert {
-        let name = [
-            "StandardHideDesktopIcons": "Desktop items",
-            "HideDesktop": "Desktop items in Stage Manager",
-            "StandardHideWidgets": "Desktop widgets",
-            "StageManagerHideWidgets": "Desktop widgets in Stage Manager",
-            "CreateDesktop": "Finder desktop"
-        ][key] ?? key
+        let name =
+            [
+                "StandardHideDesktopIcons": "Desktop items",
+                "HideDesktop": "Desktop items in Stage Manager",
+                "StandardHideWidgets": "Desktop widgets",
+                "StageManagerHideWidgets": "Desktop widgets in Stage Manager",
+                "CreateDesktop": "Finder desktop",
+            ][key] ?? key
         func description(_ flag: Bool?) -> String {
             guard let flag else { return "Use macOS default" }
             return (key == "CreateDesktop" ? flag : !flag) ? "Shown" : "Hidden"
@@ -225,13 +230,13 @@ import PorpoiseServices
         let event = restoring ? "Restoring your settings was interrupted." : "Enabling Desktop Mode was interrupted."
         let restart = key == "CreateDesktop" ? " Restoring may restart Finder." : ""
         alert.informativeText = """
-        \(event) Porpoise can’t tell whether you changed this setting afterward. Restoring it could replace your change.\(restart)
+            \(event) Porpoise can’t tell whether you changed this setting afterward. Restoring it could replace your change.\(restart)
 
-        Current — \(description(current))
-        Previous — \(description(original))
+            Current — \(description(current))
+            Previous — \(description(original))
 
-        Cancel to decide later. Desktop Mode will stay paused.
-        """
+            Cancel to decide later. Desktop Mode will stay paused.
+            """
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Keep Current")
         alert.addButton(withTitle: "Restore Previous").hasDestructiveAction = true
@@ -292,8 +297,9 @@ import PorpoiseServices
         for entry in [
             NSMenuItem.make("Desktop Mode Settings…", #selector(showSetup), icon: "configure"),
             .make("Open macOS Desktop Settings…", #selector(openDesktopSettings), icon: "configure"),
-            .make(pendingRecovery ? recoveryActionTitle : "Enable Desktop Mode Again",
-                  pendingRecovery ? #selector(retryRecovery) : #selector(retry), icon: "view-refresh"),
+            .make(
+                pendingRecovery ? recoveryActionTitle : "Enable Desktop Mode Again",
+                pendingRecovery ? #selector(retryRecovery) : #selector(retry), icon: "view-refresh"),
             .make("Use macOS Desktop", #selector(useMacOSDesktop), icon: "tab-close"),
         ] {
             entry.target = self; menu.addItem(entry)

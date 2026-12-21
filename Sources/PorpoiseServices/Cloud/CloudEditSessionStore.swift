@@ -31,7 +31,9 @@ public struct CloudEditSession<File: Codable & Sendable>: Codable, Sendable, Ide
     public init(id: UUID, localURL: URL, file: File, sentHash: String) {
         self.id = id; self.localURL = localURL; self.file = file; self.sentHash = sentHash
     }
-    private enum CodingKeys: String, CodingKey { case id, localURL, file, state, conflictURL, sentHash, sentMD5, uploadOperation, uploadIntent, explicitSaveReason }
+    private enum CodingKeys: String, CodingKey {
+        case id, localURL, file, state, conflictURL, sentHash, sentMD5, uploadOperation, uploadIntent, explicitSaveReason
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id); localURL = try c.decode(URL.self, forKey: .localURL)
@@ -178,8 +180,10 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
         let session = Session(id: id, localURL: url, file: fresh, sentHash: try engine.hash(url))
         try update(session); return session
     }
-    public func saveSession(_ id: UUID, copyPath: String? = nil, context: CloudTransferContext = .init(),
-                            automatic: Bool = false) async throws -> Session {
+    public func saveSession(
+        _ id: UUID, copyPath: String? = nil, context: CloudTransferContext = .init(),
+        automatic: Bool = false
+    ) async throws -> Session {
         if let dropbox = self as? DropboxEditStore {
             let saved = try await dropbox.saveDropbox(id, copy: copyPath, context: context, automatic: automatic)
             guard let result = saved as? Session else { throw engine.unavailable }

@@ -32,14 +32,16 @@ final class FileOperationsDialogs: FileOperationsUI {
         }
         let activity = activeJobs.object(forKey: job)
         let affected = Set(sources)
-        let messages = activity.map { activity in
-            zip(activity.sources, activity.transferNotices).compactMap { source, item in
-                affected.contains(source) ? source.path + "\n" + item.message : nil
-            }
-        } ?? []
+        let messages =
+            activity.map { activity in
+                zip(activity.sources, activity.transferNotices).compactMap { source, item in
+                    affected.contains(source) ? source.path + "\n" + item.message : nil
+                }
+            } ?? []
         let alert = Self.explicitDecision(
             "Continue with possible metadata loss?",
-            detail: (messages.count > 1 ? "Review the risks for each item." : notice.message) + " Undo cannot restore lost metadata or replaced items.",
+            detail: (messages.count > 1 ? "Review the risks for each item." : notice.message)
+                + " Undo cannot restore lost metadata or replaced items.",
             action: "Continue")
         let details = messages.count > 1 ? messages : sources.map(\.path)
         alert.accessoryView = Self.detailsView(details.joined(separator: "\n\n"), label: "Affected items")
@@ -49,9 +51,13 @@ final class FileOperationsDialogs: FileOperationsUI {
             guard let self, self.risks[key]?.alert === alert, let pending = self.risks.removeValue(forKey: key) else { return }
             pending.reply(result == .alertSecondButtonReturn && !job.isCancelled && !job.isInterrupted)
         }
-        if let presentRisk { presentRisk(alert, respond) }
-        else if let owner = sheetOwner(window, requiresVisible: true) { alert.beginSheetModal(for: owner, completionHandler: respond) }
-        else { respond(.abort) }
+        if let presentRisk {
+            presentRisk(alert, respond)
+        } else if let owner = sheetOwner(window, requiresVisible: true) {
+            alert.beginSheetModal(for: owner, completionHandler: respond)
+        } else {
+            respond(.abort)
+        }
     }
 
     func cancelTransferRisk(for job: JobControl) {

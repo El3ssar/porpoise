@@ -42,13 +42,16 @@ private final class FixturePolicy: @unchecked Sendable {
     func service(
         _ scratch: Scratch, defaults: UserDefaults = MemoryDefaults(), store: String = "store", workers: OperationQueue? = nil
     ) -> SearchIndex {
-        let index = workers.map { SearchIndex(directory: scratch.path(store), defaults: defaults, crawlQueue: $0) }
+        let index =
+            workers.map { SearchIndex(directory: scratch.path(store), defaults: defaults, crawlQueue: $0) }
             ?? SearchIndex(directory: scratch.path(store), defaults: defaults)
         index.discoverVolumes = { self.lock.withLock { self.roots } }
         index.currentEventID = { 100 }
         index.makeEvents = { _, cursor, excluding, send in
             let watcher = FixtureEvents(send)
-            self.lock.withLock { self.stream = watcher; self.since = cursor; self.quiet = excluding }
+            self.lock.withLock {
+                self.stream = watcher; self.since = cursor; self.quiet = excluding
+            }
             return watcher
         }
         index.load = {
@@ -129,14 +132,16 @@ private final class FixturePolicy: @unchecked Sendable {
         config.roots = [share]
         config.exclusions = []
         var status = IndexAvailability()
-        let effective = LocalIndexPolicy.resolve(&config, discovered: [], mounts: [s.path("share").path],
+        let effective = LocalIndexPolicy.resolve(
+            &config, discovered: [], mounts: [s.path("share").path],
             system: false, home: s.path("home").path, fullDiskAccess: true,
             availability: &status, isNetwork: { $0 == share })
         #expect(config.roots == [share] && effective.roots == [share])
         #expect(effective.policy?.isManual(share) == true && status.inactive.isEmpty)
         config.roots = []
         config.automaticLocalVolumes = true
-        let automatic = LocalIndexPolicy.resolve(&config, discovered: [], mounts: [s.path("share").path],
+        let automatic = LocalIndexPolicy.resolve(
+            &config, discovered: [], mounts: [s.path("share").path],
             system: false, home: s.path("home").path, fullDiskAccess: true,
             availability: &status, isNetwork: { $0 == share })
         #expect(automatic.roots.isEmpty)
@@ -152,11 +157,13 @@ private final class FixturePolicy: @unchecked Sendable {
         config.enabled = true
         config.grants = [grant]
         var status = IndexAvailability()
-        let denied = LocalIndexPolicy.resolve(&config, discovered: [volume], mounts: [],
+        let denied = LocalIndexPolicy.resolve(
+            &config, discovered: [volume], mounts: [],
             system: false, home: home, fullDiskAccess: false, availability: &status, isNetwork: { _ in false })
         #expect(denied.roots.isEmpty && config.grants == [grant])
         #expect(status.inactive.first?.contains("Allow Indexing") == true)
-        let approved = LocalIndexPolicy.resolve(&config, discovered: [volume], mounts: [],
+        let approved = LocalIndexPolicy.resolve(
+            &config, discovered: [volume], mounts: [],
             system: false, home: home, fullDiskAccess: false, availability: &status, isNetwork: { _ in false },
             authorized: { $0 == grant && $1 == grant.path })
         #expect(approved.roots == [grant.path] && approved.policy?.manual.isEmpty == true)
@@ -534,7 +541,7 @@ private final class FixturePolicy: @unchecked Sendable {
         config.content = true
         index.configure(config)
         try await index.waitUntilReady()
-        #expect(index.status.count == 4) // root, chosen and two files
+        #expect(index.status.count == 4)  // root, chosen and two files
         #expect(index.search("ext:txt", scope: root)?.paths.count == 2)
         #expect(index.search("secret", scope: root)?.paths.isEmpty == true)
         #expect(index.search("ignored", scope: root)?.paths.isEmpty == true)
@@ -631,7 +638,8 @@ private final class FixturePolicy: @unchecked Sendable {
 
         #expect(index.search("ext:txt", scope: home) == nil)
         let before = try await search("ext:txt")
-        let expected = [top, child, download].map { FilePath.canonical($0.path) }
+        let expected =
+            [top, child, download].map { FilePath.canonical($0.path) }
             + ungranted.filter { $0 != ".Trash" && $0 != "Library" }.map { home.path + "/" + $0 + "/private.txt" }
         #expect(before == expected.sorted())
         // One indexed match fills the budget. A walk-only hit must still
@@ -645,8 +653,10 @@ private final class FixturePolicy: @unchecked Sendable {
         #expect(index.search("ext:txt", scope: home) == nil)
         #expect(index.search("chosen", scope: documents)?.paths == [FilePath.canonical(child.path)])
         let spec = try SearchSpec("ext:txt", contents: false)
-        let plan = try #require(index.searchSnapshot(spec, scope: home, limit: 5000,
-                                                     cancelled: { false }, allowSupplement: true))
+        let plan = try #require(
+            index.searchSnapshot(
+                spec, scope: home, limit: 5000,
+                cancelled: { false }, allowSupplement: true))
         #expect(plan.paths.sorted() == [FilePath.canonical(top.path), FilePath.canonical(child.path)].sorted())
         #expect(plan.supplement?.folders == Set(ungranted.filter { $0 != ".Trash" }.map { home.path + "/" + $0 }))
         #expect(try await search("ext:txt") == before)
@@ -695,10 +705,11 @@ private final class FixturePolicy: @unchecked Sendable {
         let first = OSAllocatedUnfairLock(initialState: true)
         var batches = [Int]()
         var final: [String]?
-        let search = FolderSearch(spec: try SearchSpec("hit", contents: false), scope: scratch.url,
-                                  limit: 100, tools: .native) { items, _, done in
-            if done { final = items.map(\.name).sorted() }
-            else { batches.append(items.count) }
+        let search = FolderSearch(
+            spec: try SearchSpec("hit", contents: false), scope: scratch.url,
+            limit: 100, tools: .native
+        ) { items, _, done in
+            if done { final = items.map(\.name).sorted() } else { batches.append(items.count) }
         }
         // Hold one metadata read in the only branch. Other candidates should
         // still stream, but completion must include the held item exactly once.
@@ -728,8 +739,10 @@ private final class FixturePolicy: @unchecked Sendable {
         try s.file("other/kept-hit.txt")
         var final: [String]?
         var failed = false
-        let search = FolderSearch(spec: try SearchSpec("hit", contents: false), scope: s.url,
-                                  limit: 100, tools: .native) { items, _, done in
+        let search = FolderSearch(
+            spec: try SearchSpec("hit", contents: false), scope: s.url,
+            limit: 100, tools: .native
+        ) { items, _, done in
             if done { final = items.map(\.name).sorted() }
         }
         search.simulateReadError = { $0.hasSuffix("/broken") }
@@ -938,9 +951,10 @@ private final class FixturePolicy: @unchecked Sendable {
         index.configure(config)
         #expect(index.search("secretmarker", scope: root) == nil)
         old.send([FilePath.canonical(secret.path)], 50, true)
-        try #require(await eventually {
-            oldFiles.allSatisfy { !FileManager.default.fileExists(atPath: s.path("store/" + $0).path) }
-        })
+        try #require(
+            await eventually {
+                oldFiles.allSatisfy { !FileManager.default.fileExists(atPath: s.path("store/" + $0).path) }
+            })
         #expect(index.status.building)
         fixture.set(.idle)
         try await index.waitUntilReady()
@@ -1042,10 +1056,11 @@ private final class FixturePolicy: @unchecked Sendable {
                 let start = ProcessInfo.processInfo.systemUptime
                 try FileManager.default.moveItem(at: original, to: renamed)
                 watcher.send([FilePath.entry(original.path), FilePath.entry(renamed.path)], 2, false)
-                try #require(await eventually(5) {
-                    index.search("renamed-marker", scope: root)?.paths == [FilePath.canonical(renamed.path)]
-                        && index.search("item-0.txt", scope: original.deletingLastPathComponent())?.paths.isEmpty == true
-                })
+                try #require(
+                    await eventually(5) {
+                        index.search("renamed-marker", scope: root)?.paths == [FilePath.canonical(renamed.path)]
+                            && index.search("item-0.txt", scope: original.deletingLastPathComponent())?.paths.isEmpty == true
+                    })
                 let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
                 #expect(ms > 0 && ms <= 5000)
                 trials[label, default: []].append(Row(workers: result.workers, rate: rate, refreshMs: ms))

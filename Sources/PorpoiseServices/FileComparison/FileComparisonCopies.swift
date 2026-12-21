@@ -29,8 +29,10 @@ public final class FileComparisonCopies {
         let folder = parent.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         do {
-            self.left = try Self.materialize(left, generation: bindings[left], into: folder.appendingPathComponent("Left"), cancellation: cancellation)
-            self.right = try Self.materialize(right, generation: bindings[right], into: folder.appendingPathComponent("Right"), cancellation: cancellation)
+            self.left = try Self.materialize(
+                left, generation: bindings[left], into: folder.appendingPathComponent("Left"), cancellation: cancellation)
+            self.right = try Self.materialize(
+                right, generation: bindings[right], into: folder.appendingPathComponent("Right"), cancellation: cancellation)
             try cancellation.check()
             for (url, generation) in bindings where RemoteFS.sharingBinding(for: url)?.generation != generation {
                 throw CocoaError(.fileReadNoPermission)
@@ -41,7 +43,8 @@ public final class FileComparisonCopies {
     private static func materialize(_ url: URL, generation: UUID?, into folder: URL, cancellation: DiskCancellation) throws -> URL {
         try cancellation.check()
         if url.isFileURL { return url }
-        guard RemoteParsing.isSafeName(url.lastPathComponent), let binding = RemoteFS.sharingBinding(for: url), binding.generation == generation else {
+        guard RemoteParsing.isSafeName(url.lastPathComponent), let binding = RemoteFS.sharingBinding(for: url), binding.generation == generation
+        else {
             throw CocoaError(.fileReadUnsupportedScheme)
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

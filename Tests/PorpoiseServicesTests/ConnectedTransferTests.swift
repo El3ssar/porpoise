@@ -32,8 +32,9 @@ private final class UnacknowledgedServer: RemoteProvider {
         let server = UnacknowledgedServer(scratch.url)
         RemoteFS.use(server, for: folder)
         defer { RemoteFS.use(nil, for: folder) }
-        let job = RemoteTransferJob(kind: .move, sources: [source], destination: folder,
-                                    control: JobControl(), rule: .ask, options: .init())
+        let job = RemoteTransferJob(
+            kind: .move, sources: [source], destination: folder,
+            control: JobControl(), rule: .ask, options: .init())
         job.run()
         try await offThePool { try self.verifyDropboxRecovery() }
         #expect(server.publications == 1 && job.publicationUncertain)
@@ -87,7 +88,8 @@ private final class UnacknowledgedServer: RemoteProvider {
             if native {
                 record.name = item.name
                 record.sourceAccount = record.destinationAccount
-                record.sourceSnapshot = .init(item: client.contentSource.remoteItem(DropboxItem(id: item.id, name: item.name, tag: "folder", path: "/prior/Folder")))
+                record.sourceSnapshot = .init(
+                    item: client.contentSource.remoteItem(DropboxItem(id: item.id, name: item.name, tag: "folder", path: "/prior/Folder")))
                 var child = DropboxOperation(operationID: UUID(), kind: "files/move_v2", path: item.id)
                 child.phase = "done"
                 child.destination = item.pathDisplay
@@ -112,9 +114,12 @@ private final class UnacknowledgedServer: RemoteProvider {
         let control = JobControl(policy: .init(retries: 2))
         var attempts = 0, notices = 0
         #expect(throws: (any Error).self) {
-            try TransferRetry.run(control: control, notice: { message in
-                if message != nil { notices += 1; control.cancel() }
-            }) { () throws -> Void in
+            try TransferRetry.run(
+                control: control,
+                notice: { message in
+                    if message != nil { notices += 1; control.cancel() }
+                }
+            ) { () throws -> Void in
                 attempts += 1
                 throw URLError(.networkConnectionLost)
             }

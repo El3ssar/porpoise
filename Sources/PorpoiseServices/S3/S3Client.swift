@@ -60,15 +60,19 @@ public final class S3Client: @unchecked Sendable {
         location: S3Location, directory: URL? = nil, transport: CloudHTTPTransport = .init(),
         multipartCopyThreshold: Int64 = 5 * 1024 * 1024 * 1024, copyPartSize: Int64 = 512 << 20
     ) {
-        self.init(location: location, directory: directory, transport: transport,
-                  multipartCopyThreshold: multipartCopyThreshold, copyPartSize: copyPartSize) { request in
+        self.init(
+            location: location, directory: directory, transport: transport,
+            multipartCopyThreshold: multipartCopyThreshold, copyPartSize: copyPartSize
+        ) { request in
             try S3Signer.sign(request, keys: S3Credentials.read(accountID: location.accountID), region: location.region)
         }
     }
 
-    init(location: S3Location, directory: URL?, transport: CloudHTTPTransport,
-         multipartCopyThreshold: Int64, copyPartSize: Int64 = 512 << 20,
-         authorize: @escaping @Sendable (URLRequest) throws -> URLRequest) {
+    init(
+        location: S3Location, directory: URL?, transport: CloudHTTPTransport,
+        multipartCopyThreshold: Int64, copyPartSize: Int64 = 512 << 20,
+        authorize: @escaping @Sendable (URLRequest) throws -> URLRequest
+    ) {
         self.multipartCopyThreshold = max(1, multipartCopyThreshold); self.copyPartSize = max(5 << 20, copyPartSize)
         self.location = location
         let identity = S3Signer.hash(Data("\(location.endpoint)|\(location.region)|\(location.bucket)".utf8))

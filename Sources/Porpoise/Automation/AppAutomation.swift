@@ -81,7 +81,8 @@ import PorpoiseServices
             let needsSelection = request.action == .selection || request.useSelection
             let selected = needsSelection ? await selectionContext(in: browser) : nil
             if needsSelection, browser != nil, selected == nil {
-                return AutomationResponse(id: request.id, error: "The complete selection is unavailable. Wait for the folder to load, then select the items again.")
+                return AutomationResponse(
+                    id: request.id, error: "The complete selection is unavailable. Wait for the folder to load, then select the items again.")
             }
             let selection = await Task.detached { selected?.items.map(\.url) ?? [] }.value
             let urls = try await Task.detached {
@@ -147,13 +148,19 @@ import PorpoiseServices
                 }
                 guard let destination else { throw AutomationError.invalidRequest }
                 guard sources.allSatisfy(\.isFileURL) else {
-                    return AutomationResponse(id: request.id, error: "Automation transfers require local files or folders. Transfer remote or virtual items in Porpoise instead.")
+                    return AutomationResponse(
+                        id: request.id,
+                        error: "Automation transfers require local files or folders. Transfer remote or virtual items in Porpoise instead.")
                 }
                 guard let snapshot = await AutomationTransferSnapshot.capture(sources: sources, destination: destination) else {
-                    return AutomationResponse(id: request.id, error: "Porpoise couldn’t verify that all items and the destination are available on local disks. Check the paths and try again.")
+                    return AutomationResponse(
+                        id: request.id,
+                        error:
+                            "Porpoise couldn’t verify that all items and the destination are available on local disks. Check the paths and try again."
+                    )
                 }
                 guard deadline > Date(), !Task.isCancelled,
-                      !commandLine || (consentGeneration == generation && Settings.shared.allowCommandLineControl)
+                    !commandLine || (consentGeneration == generation && Settings.shared.allowCommandLineControl)
                 else { throw AutomationError.timedOut }
                 guard pendingApprovals == 0 else {
                     return AutomationResponse(
@@ -173,7 +180,8 @@ import PorpoiseServices
                     defer { pendingApprovals -= 1 }
                     let approved = await approveTransfer(sources, destination, request.action, parent, approvalDeadline)
                     await operations.finishAutomationApproval(pending, approved: approved, snapshot: snapshot) {
-                        approvalDeadline > Date() && (!commandLine || (consentGeneration == self.generation && Settings.shared.allowCommandLineControl))
+                        approvalDeadline > Date()
+                            && (!commandLine || (consentGeneration == self.generation && Settings.shared.allowCommandLineControl))
                     }
                 }
                 ActivityWindowController.shared.show()
@@ -193,7 +201,8 @@ import PorpoiseServices
     static func confirmTransfer(_ sources: [URL], destination: URL, action: AutomationRequest.Action, window: NSWindow?, deadline: Date) async -> Bool
     {
         guard !sources.isEmpty, sources.count <= AutomationTransferSnapshot.sourceLimit,
-              let window, window.attachedSheet == nil, deadline > Date() else { return false }
+            let window, window.attachedSheet == nil, deadline > Date()
+        else { return false }
         let alert = NSAlert()
         alert.messageText = "Allow an automation request to \(action.rawValue) \(sources.count) items?"
         alert.informativeText =
@@ -243,8 +252,9 @@ private final class AutomationTransferDetails: NSView {
     private let cancel: () -> Void
     private let review: AutomationTransferReview
     private let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 160))
-    private let pages = NSSegmentedControl(labels: ["First", "Previous", "Next", "Last"],
-                                          trackingMode: .momentary, target: nil, action: nil)
+    private let pages = NSSegmentedControl(
+        labels: ["First", "Previous", "Next", "Last"],
+        trackingMode: .momentary, target: nil, action: nil)
     private let indicator = NSTextField(labelWithString: "")
     private var page = 0
 

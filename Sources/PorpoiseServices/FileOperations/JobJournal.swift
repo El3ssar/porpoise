@@ -348,7 +348,10 @@ public final class JournalStore: @unchecked Sendable {
         }
         // FileJob checks interruption immediately after .started, including after conflict review.
         if case .started(let i, let stage) = event, let validate = queue.sync(execute: { validations[id] }),
-            !validate.check(i, stage) { return }
+            !validate.check(i, stage)
+        {
+            return
+        }
         switch event {
         case .started(let i, let stage?):
             var info = stat()
@@ -376,7 +379,8 @@ public final class JournalStore: @unchecked Sendable {
             }
         default: break
         }
-        let update = Update(event: event, stagingFingerprint: staging, targetFingerprint: target,
+        let update = Update(
+            event: event, stagingFingerprint: staging, targetFingerprint: target,
             stagingWasAbsent: absent, sourceGeneration: sourceGeneration, renamed: renamed)
         queue.sync {
             guard FileManager.default.fileExists(atPath: url(id).path) else { return }
@@ -430,7 +434,8 @@ public final class JournalStore: @unchecked Sendable {
     private func load(_ id: UUID) -> JobJournal? {
         guard let data = try? Data(contentsOf: url(id)),
             let journal = try? JSONDecoder().decode(JobJournal.self, from: data), journal.id == id,
-            journal.version == JobJournal.currentVersion else { return nil }
+            journal.version == JobJournal.currentVersion
+        else { return nil }
         return replay(journal)
     }
 

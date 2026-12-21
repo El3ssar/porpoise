@@ -67,7 +67,8 @@ public final class FolderWatcher: @unchecked Sendable {
             let map = me.aliases
             let events = Array(arr.prefix(count))
             let flags = (0..<count).map { eventFlags[$0] }
-            let loss = FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagUserDropped)
+            let loss = FSEventStreamEventFlags(
+                kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagUserDropped)
             if flags.contains(where: { $0 & loss != 0 }) { me.signalLoss() }
             let watched = Set(map.keys)
             let hits =
@@ -148,8 +149,10 @@ extension FolderWatcher {
         private var created = false
         private var streamHealthy: () -> Bool = { true }
         public var healthy: Bool { token != nil && created && streamHealthy() }
-        public init(create: @escaping (@escaping Event, @escaping Event) -> Bool,
-                    startStream: @escaping () -> Bool, releaseStream: @escaping Event) {
+        public init(
+            create: @escaping (@escaping Event, @escaping Event) -> Bool,
+            startStream: @escaping () -> Bool, releaseStream: @escaping Event
+        ) {
             self.create = create
             self.startStream = startStream
             self.releaseStream = releaseStream
@@ -158,13 +161,15 @@ extension FolderWatcher {
             stop()
             let id = UUID()
             token = id
-            created = create({ [weak self] in
-                if self?.token == id { changed() }
-            }, { [weak self] in
-                guard let self, self.token == id else { return }
-                self.token = nil
-                lost()
-            })
+            created = create(
+                { [weak self] in
+                    if self?.token == id { changed() }
+                },
+                { [weak self] in
+                    guard let self, self.token == id else { return }
+                    self.token = nil
+                    lost()
+                })
             guard created, token == id, startStream(), token == id, healthy else { stop(); return false }
             return true
         }
@@ -175,18 +180,23 @@ extension FolderWatcher {
 
         public static func watching(_ urls: [URL], matching: @escaping (String) -> Bool) -> Startup {
             var watcher: FolderWatcher?
-            let startup = Startup(create: { changed, lost in
-                let source = FolderWatcher(recursive: true, reportEventPaths: true) { paths in
-                    if paths.contains(where: matching) { DispatchQueue.main.async { changed() } }
-                }
-                source.onLoss = { DispatchQueue.main.async { lost() } }
-                guard source.create(urls) else { return false }
-                watcher = source
-                return true
-            }, startStream: {
-                guard let stream = watcher?.stream else { return false }
-                return FSEventStreamStart(stream)
-            }, releaseStream: { watcher?.stop(); watcher = nil })
+            let startup = Startup(
+                create: { changed, lost in
+                    let source = FolderWatcher(recursive: true, reportEventPaths: true) { paths in
+                        if paths.contains(where: matching) { DispatchQueue.main.async { changed() } }
+                    }
+                    source.onLoss = { DispatchQueue.main.async { lost() } }
+                    guard source.create(urls) else { return false }
+                    watcher = source
+                    return true
+                },
+                startStream: {
+                    guard let stream = watcher?.stream else { return false }
+                    return FSEventStreamStart(stream)
+                },
+                releaseStream: {
+                    watcher?.stop(); watcher = nil
+                })
             // Loss is recorded on the stream queue before its main-thread callback can run.
             startup.streamHealthy = { watcher?.streamHealthy == true }
             return startup

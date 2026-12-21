@@ -64,24 +64,25 @@ public struct AutomationTransferSnapshot: Codable, Sendable, Equatable {
         /// Previous items in this batch can legitimately change a folder's
         /// size and timestamps. Its directory entry and resolved target must stay put.
         func sameDirectory(as other: Entry) -> Bool {
-            mode & S_IFMT == S_IFDIR && parent == other.parent && identity == other.identity &&
-                url == other.url && mode == other.mode && mountGeneration == other.mountGeneration
+            mode & S_IFMT == S_IFDIR && parent == other.parent && identity == other.identity && url == other.url && mode == other.mode
+                && mountGeneration == other.mountGeneration
         }
 
         func sameDestination(as other: Entry) -> Bool {
-            url == other.url && mountGeneration == other.mountGeneration &&
-                parent == other.parent && identity == other.identity && mode == other.mode &&
-                folder != nil && folder == other.folder
+            url == other.url && mountGeneration == other.mountGeneration && parent == other.parent && identity == other.identity && mode == other.mode
+                && folder != nil && folder == other.folder
         }
 
         init?(_ url: URL, destination: Bool, isLocal: (URL) -> Bool) {
             guard url.isFileURL, url.host?.isEmpty != false || url.host == "localhost",
-                  url.path.hasPrefix("/"), !url.path.contains("\0"),
-                  let mountGeneration = FileOperationsController.shareReadGeneration(url) else { return nil }
+                url.path.hasPrefix("/"), !url.path.contains("\0"),
+                let mountGeneration = FileOperationsController.shareReadGeneration(url)
+            else { return nil }
             var parent = stat(), entry = stat()
             let directory = url.deletingLastPathComponent()
             guard isLocal(directory), stat(directory.path, &parent) == 0,
-                  lstat(url.path, &entry) == 0 else { return nil }
+                lstat(url.path, &entry) == 0
+            else { return nil }
             // statfs follows the final link. Preserve local symlink sources as
             // entries, but always check the volume reached by a destination.
             if destination || entry.st_mode & S_IFMT != S_IFLNK {
@@ -135,8 +136,9 @@ public struct AutomationTransferSnapshot: Codable, Sendable, Equatable {
         journal.allowsAuthorization = false
         journal.automationApproval = self
         guard journal.destinationIdentity != nil,
-              journal.items.allSatisfy({ $0.parentIdentity != nil && $0.fingerprint != nil }),
-              Self.captureNow(sources: urls, destination: folder) == self else { return nil }
+            journal.items.allSatisfy({ $0.parentIdentity != nil && $0.fingerprint != nil }),
+            Self.captureNow(sources: urls, destination: folder) == self
+        else { return nil }
         return journal
     }
 
@@ -144,9 +146,10 @@ public struct AutomationTransferSnapshot: Codable, Sendable, Equatable {
     /// Completed siblings can already have moved, changing the destination's timestamps.
     func permitsRecovery(of journal: JobJournal) -> Bool {
         guard journal.allowsAuthorization == false, journal.operation == .copy || journal.operation == .move,
-              journal.destination == destination.url,
-              let current = Entry(destination.url, destination: true, isLocal: Self.localVolume),
-              destination.sameDestination(as: current) else { return false }
+            journal.destination == destination.url,
+            let current = Entry(destination.url, destination: true, isLocal: Self.localVolume),
+            destination.sameDestination(as: current)
+        else { return false }
         let approved = Dictionary(sources.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         for item in journal.items where journal.unfinished(item) {
             guard let source = approved[item.source] else { return false }
@@ -169,17 +172,19 @@ public struct AutomationTransferSnapshot: Codable, Sendable, Equatable {
         let changed = FileOperationError.failed("The approved items or destination changed. Review the paths and request the transfer again.")
         job.checkAutomationApproval = {
             guard let destination, let current = Self.captureNow(sources: sources, destination: destination),
-                  self.sources == current.sources,
-                  resumed ? self.destination.sameDestination(as: current.destination) : self.destination == current.destination else {
+                self.sources == current.sources,
+                resumed ? self.destination.sameDestination(as: current.destination) : self.destination == current.destination
+            else {
                 throw changed
             }
         }
         job.checkAutomationItem = { index, nested in
             guard self.sources.indices.contains(index), sources.indices.contains(index), let destination,
-                  let source = Entry(sources[index], destination: false, isLocal: Self.localVolume),
-                  nested ? self.sources[index].sameDirectory(as: source) : self.sources[index] == source,
-                  let current = Entry(destination, destination: true, isLocal: Self.localVolume),
-                  self.destination.sameDestination(as: current) else {
+                let source = Entry(sources[index], destination: false, isLocal: Self.localVolume),
+                nested ? self.sources[index].sameDirectory(as: source) : self.sources[index] == source,
+                let current = Entry(destination, destination: true, isLocal: Self.localVolume),
+                self.destination.sameDestination(as: current)
+            else {
                 throw changed
             }
         }
@@ -209,7 +214,7 @@ extension FileOperationsController {
         let pending = Activity(kind: kind, sources: sources, destination: destination, job: nil)
         pending.originWindow = window
         pending.allowsAuthorization = false
-        pending.retryUnsafe = true // A retained approval placeholder must never become a retryable transfer.
+        pending.retryUnsafe = true  // A retained approval placeholder must never become a retryable transfer.
         pending.awaitingAutomationApproval = true
         pending.state = .waiting
         pending.notice = "Awaiting approval in Porpoise"
@@ -225,7 +230,8 @@ extension FileOperationsController {
         guard pending.awaitingAutomationApproval, activities.contains(where: { $0 === pending }) else { return }
         var evidence: JobJournal?
         if approved, !pending.control.isCancelled, !pending.control.isInterrupted, !isInterrupting,
-           !Task.isCancelled, stillAllowed(), let destination = pending.destination {
+            !Task.isCancelled, stillAllowed(), let destination = pending.destination
+        {
             let sources = pending.sources, kind = pending.kind
             evidence = await Task.detached(priority: .userInitiated) {
                 snapshot.approvedJournal(kind: kind, sources: sources, destination: destination)
@@ -237,11 +243,13 @@ extension FileOperationsController {
         startQueued()
         guard approved, !pending.control.isCancelled, !pending.control.isInterrupted, !isInterrupting, !Task.isCancelled else { return }
         guard stillAllowed(), let evidence else {
-            showErrors(["The approval expired, access was disabled, or an item or destination changed. Review the paths and request the transfer again."],
-                       window: pending.originWindow)
+            showErrors(
+                ["The approval expired, access was disabled, or an item or destination changed. Review the paths and request the transfer again."],
+                window: pending.originWindow)
             return
         }
-        runWithMoveReceipts(pending.kind, pending.sources, to: pending.destination, window: pending.originWindow,
-                            allowAuthorization: false, automationJournal: evidence, moved: nil)
+        runWithMoveReceipts(
+            pending.kind, pending.sources, to: pending.destination, window: pending.originWindow,
+            allowAuthorization: false, automationJournal: evidence, moved: nil)
     }
 }

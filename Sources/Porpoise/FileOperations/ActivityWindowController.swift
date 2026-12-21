@@ -28,9 +28,11 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
     private var dismissedAttention: Set<UUID> = []
     private var lastAutomaticHeight: CGFloat?
 
-    init(controller: FileOperationsController = .shared, cloudEditing: any EditActivityCommands = CloudEditing.shared,
-         progressWindow: NSWindow? = nil,
-         showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }) {
+    init(
+        controller: FileOperationsController = .shared, cloudEditing: any EditActivityCommands = CloudEditing.shared,
+        progressWindow: NSWindow? = nil,
+        showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }
+    ) {
         self.showFolder = showFolder
         self.controller = controller
         self.cloudEditing = cloudEditing

@@ -118,7 +118,8 @@ extension DriveClient {
         invalidateMutation(parents: file.parents ?? [])
         // A second writer may have won between the conditional PUT and this read.
         guard file.md5Checksum == sentHash, let savedRevision = file.headRevisionId,
-              DriveLink.isValidID(savedRevision) else { throw DriveMutationError.conflict }
+            DriveLink.isValidID(savedRevision)
+        else { throw DriveMutationError.conflict }
         return file
     }
     /// The v2 resource for `id` (or its media upload) beside the v3 base URL.

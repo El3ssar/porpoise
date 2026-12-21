@@ -29,10 +29,11 @@ struct DesktopLifecycleAcceptanceTests {
                 Settings.shared.startup = .lastSession
                 Settings.shared.desktopModeEnabled = enabled
                 var effects = [String](), layouts = [WindowLayout]()
-                let app = AppDelegate(startupEffects: .init(
-                    terminate: { effects.append("quit") }, startDesktop: { effects.append("desktop") },
-                    interactive: { effects.append("services") }, activate: { effects.append("activate") },
-                    showLayout: { layouts.append($0) }))
+                let app = AppDelegate(
+                    startupEffects: .init(
+                        terminate: { effects.append("quit") }, startDesktop: { effects.append("desktop") },
+                        interactive: { effects.append("services") }, activate: { effects.append("activate") },
+                        showLayout: { layouts.append($0) }))
                 app.routeStartup(login: true, arguments: [])
                 app.saveSession()
                 #expect(effects == (enabled ? ["desktop"] : ["quit"]))
@@ -52,9 +53,10 @@ struct DesktopLifecycleAcceptanceTests {
         // A regular launch cannot be mistaken for login-only mode.
         var normal = [WindowLayout](), services = 0
         store.removeObject(forKey: AppDelegate.restoringKey)
-        let app = AppDelegate(startupEffects: .init(
-            terminate: { Issue.record("Unexpected termination") }, startDesktop: {},
-            interactive: { services += 1 }, activate: {}, showLayout: { normal.append($0) }))
+        let app = AppDelegate(
+            startupEffects: .init(
+                terminate: { Issue.record("Unexpected termination") }, startDesktop: {},
+                interactive: { services += 1 }, activate: {}, showLayout: { normal.append($0) }))
         app.routeStartup(login: false, arguments: [])
         #expect(!app.desktopOnlyLaunch && normal.count == 1 && services == 1)
     }
@@ -75,13 +77,16 @@ struct DesktopLifecycleAcceptanceTests {
         desktop.start()
         defer { desktop.stop() }
         var status = SMAppService.Status.notRegistered, registers = 0, removals = 0, settings = 0
-        let item = DesktopLoginItem(available: { true }, status: { status }, register: {
-            registers += 1
-            status = .requiresApproval
-        }, unregister: {
-            removals += 1
-            status = .notRegistered
-        }, openSettings: { settings += 1 })
+        let item = DesktopLoginItem(
+            available: { true }, status: { status },
+            register: {
+                registers += 1
+                status = .requiresApproval
+            },
+            unregister: {
+                removals += 1
+                status = .notRegistered
+            }, openSettings: { settings += 1 })
         #expect(!item.isRegistered && !Settings.shared.desktopModeEnabled)
         desktop.setEnabled(true)
         let active = try #require(desktop.windowController?.desktopWindows[11])
@@ -198,9 +203,14 @@ struct DesktopLifecycleAcceptanceTests {
             store: DesktopRecoveryStore(
                 read: { journal[$0] }, write: { journal[$0] = $1 },
                 synchronize: { true }, refresh: { true }, acquire: { true }, release: {}),
-            owner: 120, startGuard: { _, _ in starts += 1; guardRunning = true; return true },
+            owner: 120,
+            startGuard: { _, _ in
+                starts += 1; guardRunning = true; return true
+            },
             stopGuard: { guardRunning = false },
-            startWatch: { _, _ in starts += 1; return true }, stopWatch: {},
+            startWatch: { _, _ in
+                starts += 1; return true
+            }, stopWatch: {},
             guardHealthy: { guardRunning },
             setActive: { if $0 { presentations += 1 } })
         recovery.setEnabled(true)
@@ -233,9 +243,10 @@ struct DesktopLifecycleAcceptanceTests {
             deny = !retrySucceeds
             #expect(mode.statusLine.0 == false && visibleText().contains("recover"))
             #expect(visibleText().contains(mode.statusLine.1.lowercased()))
-            let retry = try #require(descendants(form.stack).compactMap { $0 as? NSButton }.first {
-                $0.title.lowercased().contains("retry") && !$0.isHiddenOrHasHiddenAncestor && $0.alphaValue > 0 && $0.isEnabled
-            })
+            let retry = try #require(
+                descendants(form.stack).compactMap { $0 as? NSButton }.first {
+                    $0.title.lowercased().contains("retry") && !$0.isHiddenOrHasHiddenAncestor && $0.alphaValue > 0 && $0.isEnabled
+                })
             let before = writes
             try #require(retry.sendAction(retry.action, to: retry.target))
             #expect(writes > before && starts == 2 && presentations == 1 && windows == 0)
@@ -264,19 +275,21 @@ struct DesktopLifecycleAcceptanceTests {
             var activation: UUID?
             var exits: [@MainActor () -> Void] = []
             var retries: [@MainActor () -> Void] = []
-            let monitor = DesktopSettingsGuard.Monitor(launch: { id, exited in
-                starts += 1
-                if starts == 1 { activation = id }
-                #expect(activation == id)
-                guard starts == 1 || failure != "launch" else { return false }
-                alive = true
-                exits.append(exited)
-                return true
-            }, waitForReady: { timeout in
-                #expect(timeout > 0 && timeout <= 10)
-                waits += 1
-                return starts == 1 ? activation : nil
-            }, stopChild: { alive = false }, running: { alive })
+            let monitor = DesktopSettingsGuard.Monitor(
+                launch: { id, exited in
+                    starts += 1
+                    if starts == 1 { activation = id }
+                    #expect(activation == id)
+                    guard starts == 1 || failure != "launch" else { return false }
+                    alive = true
+                    exits.append(exited)
+                    return true
+                },
+                waitForReady: { timeout in
+                    #expect(timeout > 0 && timeout <= 10)
+                    waits += 1
+                    return starts == 1 ? activation : nil
+                }, stopChild: { alive = false }, running: { alive })
             let recovery = DesktopRecoveryController(
                 preferences: DesktopPreferences(
                     read: { _, key in domain[key] },
@@ -327,9 +340,10 @@ struct DesktopLifecycleAcceptanceTests {
             let message = mode.statusLine.1.lowercased()
             #expect(mode.statusLine.0 == false && message.contains("unprotected") && message.contains("recover"))
             #expect(text().contains(message))
-            let retry = try #require(visible(form.stack).compactMap { $0 as? NSButton }.first {
-                $0.isEnabled && $0.title.lowercased().contains("retry")
-            })
+            let retry = try #require(
+                visible(form.stack).compactMap { $0 as? NSButton }.first {
+                    $0.isEnabled && $0.title.lowercased().contains("retry")
+                })
             deny = false
             try #require(retry.sendAction(retry.action, to: retry.target))
             #expect(!recovery.hasPendingRecovery && !recovery.isProtected && !monitor.healthy)
@@ -391,17 +405,21 @@ struct DesktopLifecycleAcceptanceTests {
         for failure in ["registration", "parent", "send", "none"] {
             var events = [String]()
             let id = UUID()
-            let ready = DesktopSettingsGuard.armSentinel(activation: id, install: {
-                events.append("registered")
-                return failure != "registration"
-            }, parentAlive: {
-                events.append("alive")
-                return failure != "parent"
-            }, acknowledge: { actual in
-                #expect(actual == id)
-                events.append("sent")
-                return failure != "send"
-            })
+            let ready = DesktopSettingsGuard.armSentinel(
+                activation: id,
+                install: {
+                    events.append("registered")
+                    return failure != "registration"
+                },
+                parentAlive: {
+                    events.append("alive")
+                    return failure != "parent"
+                },
+                acknowledge: { actual in
+                    #expect(actual == id)
+                    events.append("sent")
+                    return failure != "send"
+                })
             #expect(ready == (failure == "none"))
             let count = failure == "registration" ? 1 : failure == "parent" ? 2 : 3
             #expect(events == Array(["registered", "alive", "sent"].prefix(count)))
@@ -414,19 +432,21 @@ struct DesktopLifecycleAcceptanceTests {
             var losses = 0, stops = 0, waits = 0
             let activation = UUID()
             weak var owner: DesktopSettingsGuard.Monitor?
-            let monitor = DesktopSettingsGuard.Monitor(launch: { id, ended in
-                #expect(id == activation)
-                exit = ended
-                if failure == "early" { ended() }
-                return failure != "launch"
-            }, waitForReady: { timeout in
-                waits += 1
-                #expect(timeout.isFinite && timeout > 0 && timeout <= 10)
-                if failure == "cancel" { owner?.stop() }
-                if failure == "during" { exit?() }
-                if failure == "timeout" { return nil }
-                return failure == "wrong" ? UUID() : activation
-            }, stopChild: { stops += 1 }, running: { failure != "launch" })
+            let monitor = DesktopSettingsGuard.Monitor(
+                launch: { id, ended in
+                    #expect(id == activation)
+                    exit = ended
+                    if failure == "early" { ended() }
+                    return failure != "launch"
+                },
+                waitForReady: { timeout in
+                    waits += 1
+                    #expect(timeout.isFinite && timeout > 0 && timeout <= 10)
+                    if failure == "cancel" { owner?.stop() }
+                    if failure == "during" { exit?() }
+                    if failure == "timeout" { return nil }
+                    return failure == "wrong" ? UUID() : activation
+                }, stopChild: { stops += 1 }, running: { failure != "launch" })
             owner = monitor
             let active = monitor.start(activation) { losses += 1 }
             #expect(active == (failure == "none"))
@@ -450,20 +470,23 @@ struct DesktopLifecycleAcceptanceTests {
         var exits: [@MainActor () -> Void] = []
         var alive = false, dieWhileWaiting = false
         var waits = 0, losses = 0, stops = 0
-        let monitor = DesktopSettingsGuard.Monitor(launch: { id, ended in
-            #expect(id == activation && !alive)
-            alive = true
-            exits.append(ended)
-            return true
-        }, waitForReady: { timeout in
-            #expect(timeout.isFinite && timeout > 0 && timeout <= 10)
-            waits += 1
-            if dieWhileWaiting { alive = false }
-            return activation
-        }, stopChild: {
-            stops += 1
-            alive = false
-        }, running: { alive })
+        let monitor = DesktopSettingsGuard.Monitor(
+            launch: { id, ended in
+                #expect(id == activation && !alive)
+                alive = true
+                exits.append(ended)
+                return true
+            },
+            waitForReady: { timeout in
+                #expect(timeout.isFinite && timeout > 0 && timeout <= 10)
+                waits += 1
+                if dieWhileWaiting { alive = false }
+                return activation
+            },
+            stopChild: {
+                stops += 1
+                alive = false
+            }, running: { alive })
         func start() -> Bool { monitor.start(activation) { losses += 1 } }
         try #require(start() && monitor.healthy && exits.count == 1)
         // The child's exit can precede delivery of its termination callback.
@@ -499,16 +522,18 @@ struct DesktopLifecycleAcceptanceTests {
             var releases = 0, losses = 0, starts = 0, changes = 0
             var lost: (@MainActor () -> Void)?
             var send: (@MainActor () -> Void)?
-            let watch = FolderWatcher.Startup(create: { changed, failure in
-                send = changed
-                lost = failure
-                if phase == "create" { failure() }
-                return true
-            }, startStream: {
-                starts += 1
-                if phase == "start" { lost?() }
-                return true
-            }, releaseStream: { releases += 1 })
+            let watch = FolderWatcher.Startup(
+                create: { changed, failure in
+                    send = changed
+                    lost = failure
+                    if phase == "create" { failure() }
+                    return true
+                },
+                startStream: {
+                    starts += 1
+                    if phase == "start" { lost?() }
+                    return true
+                }, releaseStream: { releases += 1 })
             let ready = watch.start({ changes += 1 }, { losses += 1 })
             #expect(!ready && releases == 1)
             #expect(starts == (phase == "create" ? 0 : 1))
@@ -524,14 +549,16 @@ struct DesktopLifecycleAcceptanceTests {
     @Test func streamRequiresSuccessfulStartAndIgnoresRetiredCallbacks() {
         var created = false, started = false, releases = 0, starts = 0, changes = 0, losses = 0
         var send: (@MainActor () -> Void)?, lose: (@MainActor () -> Void)?
-        let watch = FolderWatcher.Startup(create: { changed, lost in
-            send = changed
-            lose = lost
-            return created
-        }, startStream: {
-            starts += 1
-            return started
-        }, releaseStream: { releases += 1 })
+        let watch = FolderWatcher.Startup(
+            create: { changed, lost in
+                send = changed
+                lose = lost
+                return created
+            },
+            startStream: {
+                starts += 1
+                return started
+            }, releaseStream: { releases += 1 })
         func start() -> Bool { watch.start({ changes += 1 }, { losses += 1 }) }
         #expect(!start() && starts == 0 && releases == 0)
         created = true

@@ -10,7 +10,8 @@ import Testing
 struct ReviewedTrashTests {
     private func copies(_ scratch: Scratch) throws -> ReviewedTrash {
         let urls = try ["keep", "first", "second"].map { try scratch.file($0, "contents") }
-        let group = DuplicateGroup(digest: try FileChecksums.digest(urls[0]),
+        let group = DuplicateGroup(
+            digest: try FileChecksums.digest(urls[0]),
             files: try urls.map { DuplicateFile(entry: try PhysicalTreeScanner.entry($0)) })
         return try ReviewedTrash.duplicates([group], marked: Set(urls.dropFirst()), cancellation: DiskCancellation())
     }
@@ -34,7 +35,9 @@ struct ReviewedTrashTests {
             let review = try copies(scratch)
             try FileManager.default.moveItem(at: scratch.path(target), to: scratch.path("original"))
             try scratch.file(target, "contents")
-            let moved = try execute(review) { _ in Issue.record("Unexpected dispatch"); return nil }
+            let moved = try execute(review) { _ in
+                Issue.record("Unexpected dispatch"); return nil
+            }
             #expect(moved.isEmpty)
         }
     }
@@ -73,19 +76,23 @@ struct ReviewedTrashTests {
         try scratch.file("Library/Caches/Example/data", "uncertain")
         let app = CleanupApplication(url: scratch.path("Example.app"), bundleID: "test.example", name: "Example")
         let other = CleanupApplication(url: scratch.path("Another.app"), bundleID: app.bundleID, name: "Another")
-        let review = AppCleanupScanner.scan(applications: [app], installed: CleanupCatalog(applications: [app]),
+        let review = AppCleanupScanner.scan(
+            applications: [app], installed: CleanupCatalog(applications: [app]),
             libraries: [scratch.path("Library")])
         let originals = try ReviewedTrash.Items([app.url])
         let candidates = try ReviewedTrash.Items(review.candidates.map(\.url))
         let item = try #require(review.candidates.first { $0.canRemove })
         let uncertain = try #require(review.candidates.first { !$0.canRemove })
         #expect(throws: (any Error).self) {
-            try ReviewedTrash.cleanup(originals: originals, candidates: candidates, review: review,
+            try ReviewedTrash.cleanup(
+                originals: originals, candidates: candidates, review: review,
                 selected: [uncertain.url], running: running, catalog: { _, _ in CleanupCatalog(applications: [app]) })
         }
-        return try ReviewedTrash.cleanup(originals: originals, candidates: candidates,
+        return try ReviewedTrash.cleanup(
+            originals: originals, candidates: candidates,
             review: review, selected: select ? [item.url] : [],
-            running: running, catalog: { _, live in
+            running: running,
+            catalog: { _, live in
                 CleanupCatalog(applications: shared || live.contains(other.url) ? [app, other] : [app])
             })
     }
@@ -102,7 +109,9 @@ struct ReviewedTrashTests {
             case "related": try scratch.file("Library/Caches/test.example/data", "changed")
             default: break
             }
-            let moved = try execute(review) { _ in Issue.record("Unexpected dispatch"); return nil }
+            let moved = try execute(review) { _ in
+                Issue.record("Unexpected dispatch"); return nil
+            }
             #expect(moved.isEmpty)
         }
     }
@@ -163,7 +172,9 @@ struct ReviewedTrashTests {
         }
         #expect(snapshots == 0)
         live = [scratch.path("Another.app")]
-        let moved = try execute(reviewed) { _ in Issue.record("Moved newly shared data"); return nil }
+        let moved = try execute(reviewed) { _ in
+            Issue.record("Moved newly shared data"); return nil
+        }
         #expect(snapshots == 1 && moved.isEmpty)
         #expect(scratch.read("Library/Caches/test.example/data") == "personal")
         #expect(scratch.read("Example.app/Contents/Info.plist") == "same")

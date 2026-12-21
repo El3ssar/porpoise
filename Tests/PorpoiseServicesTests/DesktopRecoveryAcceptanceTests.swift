@@ -232,10 +232,11 @@ struct DesktopRecoveryAcceptanceTests {
         // compensation or retirement marker may survive successful recovery.
         var cleared: Bool {
             guard pending.keys.allSatisfy({ $0 == consentKey }), durable.keys.allSatisfy({ $0 == consentKey }),
-                  pending.keys.count == durable.keys.count else { return false }
+                pending.keys.count == durable.keys.count
+            else { return false }
             if durable.isEmpty { return true }
             guard let cached = pending[consentKey] as? NSNumber, let persisted = durable[consentKey] as? NSNumber,
-                  CFGetTypeID(cached) == CFBooleanGetTypeID(), CFGetTypeID(persisted) == CFBooleanGetTypeID()
+                CFGetTypeID(cached) == CFBooleanGetTypeID(), CFGetTypeID(persisted) == CFBooleanGetTypeID()
             else { return false }
             return cached.boolValue == persisted.boolValue
         }
@@ -324,10 +325,13 @@ struct DesktopRecoveryAcceptanceTests {
             }
             // A completed earlier hide can drop its redundant in-flight intent.
             // Removing preparation while the pending target remains is not retirement.
-            let ordinaryCompletion = key == pendingKey && (durable[pendingKey] as? String).map {
-                $0 != target && completionIn(durable, key: $0)
-            } == true
-            let prepared = key == preparingKey && durable[pendingKey] as? String == target
+            let ordinaryCompletion =
+                key == pendingKey
+                && (durable[pendingKey] as? String).map {
+                    $0 != target && completionIn(durable, key: $0)
+                } == true
+            let prepared =
+                key == preparingKey && durable[pendingKey] as? String == target
                 && pending[pendingKey] as? String == target && pending["desktopRestorationVerified"] == nil
             let removed = value == nil && pending[key] != nil && !ordinaryCompletion && !prepared
             let verifiedRetirement = key == "desktopRestorationVerified" && value as? Bool == true
@@ -583,8 +587,7 @@ struct DesktopRecoveryAcceptanceTests {
                         awaitingRetirement = nil
                         retirementSaved = false
                     }
-                    if key == consentKey && pauseSynchronized && !journalDirty &&
-                        (cache?.values ?? pending)[key] as? Bool == true {
+                    if key == consentKey && pauseSynchronized && !journalDirty && (cache?.values ?? pending)[key] as? Bool == true {
                         pauseVerified = true
                     }
                     if let intent = intentSynchronized, intentEpoch == acquisitions, intentActivation == activation, !journalDirty {
@@ -603,7 +606,10 @@ struct DesktopRecoveryAcceptanceTests {
                         }
                         if key == pendingKey && source[key] as? String == intent { intentReadBack = true }
                         if key == preparingKey, let marker = source[key] as? String,
-                            marker == durable[preparingKey] as? String { preparationReadBack = true }
+                            marker == durable[preparingKey] as? String
+                        {
+                            preparationReadBack = true
+                        }
                     }
                     if let setting = completing, !journalDirty {
                         if key == receiptKey(setting), receiptSyncEpoch == acquisitions,
@@ -693,20 +699,22 @@ struct DesktopRecoveryAcceptanceTests {
                         publishedCompletions.formUnion(receipts)
                         // A single set can reach disk before synchronize(). A later successful
                         // preference read must never retroactively legitimize this prefix.
-                        for receipt in receipts where !completionIn(pending, key: receipt) &&
-                            (traceCompletion || activationWrites.contains(receipt)) {
+                        for receipt in receipts where !completionIn(pending, key: receipt) && (traceCompletion || activationWrites.contains(receipt))
+                        {
                             if !verifiedHides.contains(receipt) {
                                 violations.append("Published an unverified completion for " + receipt)
                             }
                         }
                     }
-                    if key == preparingKey && value == nil && durable[preparingKey] != nil &&
-                        durable["desktopRestorationVerified"] as? Bool != true && !originals.isEmpty {
+                    if key == preparingKey && value == nil && durable[preparingKey] != nil && durable["desktopRestorationVerified"] as? Bool != true
+                        && !originals.isEmpty
+                    {
                         if let intent = intentSynchronized, intentReadBack && preparationReadBack,
                             intentEpoch == acquisitions, intentActivation == activation,
                             durable[pendingKey] as? String == intent, pending[pendingKey] as? String == intent,
                             durable[preparingKey] as? String == activation?.uuidString,
-                            originals[intent] != nil {
+                            originals[intent] != nil
+                        {
                             preparedIntent = intent
                             preparedEpoch = acquisitions
                         } else {
@@ -814,9 +822,11 @@ struct DesktopRecoveryAcceptanceTests {
                     cache.refreshes += 1
                     guard !cache.failed && !cache.unsaved && !journalDirty else { return false }
                     if cache.compareOnly {
-                        guard DesktopRecoveryStore.matchesPersistedJournal(
-                            cached: { cache.values[$0] }, persisted: durable
-                        ) else { return false }
+                        guard
+                            DesktopRecoveryStore.matchesPersistedJournal(
+                                cached: { cache.values[$0] }, persisted: durable
+                            )
+                        else { return false }
                     } else {
                         cache.values = durable
                     }
@@ -837,11 +847,14 @@ struct DesktopRecoveryAcceptanceTests {
                 release: { [self] in
                     requireLock(actorID)
                     acquiredBy = nil
-                }, ownerGone: live == nil ? nil : { [self] pid in
-                    requireLock(actorID)
-                    probes.append(pid)
-                    return live?.contains(pid) == false
-                })
+                },
+                ownerGone: live == nil
+                    ? nil
+                    : { [self] pid in
+                        requireLock(actorID)
+                        probes.append(pid)
+                        return live?.contains(pid) == false
+                    })
             let preferences = DesktopPreferences(
                 read: { [self] name, key in
                     checkDomain(name, key)
@@ -904,15 +917,14 @@ struct DesktopRecoveryAcceptanceTests {
                             clearedAndRead = false
                         }
                         let completed = durable[completedKey] as? [String] ?? []
-                        let verified = activationWrites.isEmpty
+                        let verified =
+                            activationWrites.isEmpty
                             ? preparedIntent == key && preparedEpoch == acquisitions
                             : intentSynchronized == key && intentReadBack && intentEpoch == acquisitions && intentActivation == activation
                         if !verified || failedIntent != nil {
                             violations.append("Hid without successful synchronized intent readback for " + key)
                         }
-                        if durable[pendingKey] as? String != key || durable[preparingKey] != nil ||
-                            completed.sorted() != activationWrites.sorted()
-                        {
+                        if durable[pendingKey] as? String != key || durable[preparingKey] != nil || completed.sorted() != activationWrites.sorted() {
                             violations.append("Missing durable per-setting intent or completion")
                         }
                         activationWrites.append(key)
@@ -930,8 +942,9 @@ struct DesktopRecoveryAcceptanceTests {
                             if verifiedRestores != Set(attemptedRestores) {
                                 violations.append("Later restore dispatched before earlier readback")
                             }
-                            if restoreIntentEpoch != acquisitions || restoreIntentRead != key ||
-                                (durable[restoringKey] as? [String: String]) != [key: activation?.uuidString ?? ""] {
+                            if restoreIntentEpoch != acquisitions || restoreIntentRead != key
+                                || (durable[restoringKey] as? [String: String]) != [key: activation?.uuidString ?? ""]
+                            {
                                 violations.append("Restoration dispatched without verified restore intent")
                             }
                             restoreIntentRead = nil
@@ -1023,10 +1036,12 @@ struct DesktopRecoveryAcceptanceTests {
                 startWatch: { [local] changed, lost in
                     local.changes.append(changed)
                     if let stream {
-                        let ready = stream.start(changed, { [weak local] in
-                            local?.running.remove(.preferences)
-                            lost()
-                        })
+                        let ready = stream.start(
+                            changed,
+                            { [weak local] in
+                                local?.running.remove(.preferences)
+                                lost()
+                            })
                         local.streamReadiness.append(ready)
                         guard ready else { return false }
                     }
@@ -1132,8 +1147,7 @@ struct DesktopRecoveryAcceptanceTests {
             let state = Effects(cut)
             let controller = state.controller(owner: 240)
             let identity = try #require(state.activation)
-            if sentinel { controller.restore(onlyFor: 120, activation: identity) }
-            else { controller.startIfPreviouslyEnabled(true) }
+            if sentinel { controller.restore(onlyFor: 120, activation: identity) } else { controller.startIfPreviouslyEnabled(true) }
             #expect(!controller.isActive && !state.presented && controller.hasPendingRecovery)
             #expect(state.writes.sorted() == completed.sorted() && state.domain == preserved)
             #expect(state.restarts == (completed.contains(Self.finder) ? 1 : 0))
@@ -1322,10 +1336,11 @@ struct DesktopRecoveryAcceptanceTests {
             try verifyMissingCompletions(state.image, initial: initial)
             for count in 1...state.writes.count {
                 let keys = Array(state.writes.prefix(count))
-                let cut = try #require(state.checkpoints.first {
-                    ($0.journal[Self.completedKey] as? [String])?.sorted() == keys.sorted()
-                        && $0.journal[Self.pendingKey] == nil
-                })
+                let cut = try #require(
+                    state.checkpoints.first {
+                        ($0.journal[Self.completedKey] as? [String])?.sorted() == keys.sorted()
+                            && $0.journal[Self.pendingKey] == nil
+                    })
                 let cold = Effects(cut)
                 let trusted = cold.controller(owner: 360)
                 let identity = try #require(cold.activation)
@@ -1577,9 +1592,10 @@ struct DesktopRecoveryAcceptanceTests {
                 #expect(expected[key] != initial[key])
                 #expect(first != key && !state.writes.contains(key) && !state.journalIntents.contains(key))
                 #expect(!state.publishedCompletions.contains(key) && !controller.isActive && !state.visibility.contains(true))
-                let earlier = try #require(state.checkpoints.first {
-                    ($0.journal[Self.completedKey] as? [String]) == [first] && $0.journal[Self.pendingKey] == nil
-                })
+                let earlier = try #require(
+                    state.checkpoints.first {
+                        ($0.journal[Self.completedKey] as? [String]) == [first] && $0.journal[Self.pendingKey] == nil
+                    })
                 try #require(earlier.domain[key] == expected[key] && earlier.domain[first] != initial[first])
                 controller.stop()
                 #expect(state.domain == expected && state.pausedAfterRecovery && state.checked)
@@ -1816,10 +1832,11 @@ struct DesktopRecoveryAcceptanceTests {
                     #expect(changed.checked && changed.violations.isEmpty)
                 }
                 let prefixes = healthy.completionCuts.filter { $0.dispatched.count == position }
-                try #require(prefixes.contains {
-                    ($0.image.journal[Self.completedKey] as? [String])?.contains(current) == true &&
-                        $0.image.journal[Self.pendingKey] as? String == current
-                })
+                try #require(
+                    prefixes.contains {
+                        ($0.image.journal[Self.completedKey] as? [String])?.contains(current) == true
+                            && $0.image.journal[Self.pendingKey] as? String == current
+                    })
                 try #require(prefixes.contains { $0.image.journal[Self.pendingKey] == nil })
                 for cut in prefixes { try verifyCompletionCut(cut, initial: initial) }
                 for failure in [Effects.WriteFailure.synchronization, .invalidReadback] {
@@ -1870,7 +1887,8 @@ struct DesktopRecoveryAcceptanceTests {
                         retry.restore(onlyFor: nil, activation: nil)
                         if let proposal = retry.ambiguity {
                             let receipts = state.durable[Self.completedKey] as? [String] ?? []
-                            #expect(proposal.key == cut.dispatched.last && (!receipts.contains(proposal.key) || !Self.bound(state.durable, proposal.key)))
+                            #expect(
+                                proposal.key == cut.dispatched.last && (!receipts.contains(proposal.key) || !Self.bound(state.durable, proposal.key)))
                             retry.resolve(proposal, as: .restoreOriginal)
                         }
                         #expect(!retry.hasPendingRecovery && cold.cleared && cold.domain == initial)
@@ -1890,7 +1908,9 @@ struct DesktopRecoveryAcceptanceTests {
     }
 
     @Test func ambiguityRequiresRevalidation() throws {
-        enum Change: CaseIterable { case preference, owner, activation, evidence, locked, dirty, failed, live, pending, completed, binding, retirement, restoring }
+        enum Change: CaseIterable {
+            case preference, owner, activation, evidence, locked, dirty, failed, live, pending, completed, binding, retirement, restoring
+        }
         let source = Effects(Self.original)
         let first = source.controller()
         first.setEnabled(true)
@@ -2270,13 +2290,11 @@ struct DesktopRecoveryAcceptanceTests {
             for missing in [false, true] {
                 let state = Effects(active)
                 state.live = [120]
-                if missing { state.durable.removeValue(forKey: Self.savedKey) }
-                else { state.durable[Self.savedKey] = "malformed" }
+                if missing { state.durable.removeValue(forKey: Self.savedKey) } else { state.durable[Self.savedKey] = "malformed" }
                 state.pending = state.durable
                 let before = state.image
                 let controller = state.controller(owner: 240)
-                if contention { try contend(state, controller) }
-                else { controller.startIfPreviouslyEnabled(true) }
+                if contention { try contend(state, controller) } else { controller.startIfPreviouslyEnabled(true) }
                 controller.restore(onlyFor: nil, activation: nil)
                 #expect(!controller.isActive && state.probes.contains(120))
                 #expect(state.writes.isEmpty && state.journalWrites == 0 && state.restarts == 0)
@@ -2320,8 +2338,7 @@ struct DesktopRecoveryAcceptanceTests {
                     if fault == .loseActivation { try #require(state.activation == nil) }
                     if fault == .retainActivation { try #require(state.activation == prior) }
                     if fault == .retainOwner { try #require(state.activation != nil && state.activation != prior) }
-                    if adopting { try #require(!state.attemptedRestores.isEmpty) }
-                    else { try #require(state.writes.isEmpty) }
+                    if adopting { try #require(!state.attemptedRestores.isEmpty) } else { try #require(state.writes.isEmpty) }
                     state.journalFault = .none
                     state.preferenceFault = .none
                     if let successor {
@@ -2424,8 +2441,7 @@ struct DesktopRecoveryAcceptanceTests {
                 let recovery = live ? controller : target.controller(owner: 240)
                 switch route {
                 case .automatic:
-                    if controller.hasPendingRecovery { try state.runRetry() }
-                    else { #expect(state.cleared && state.retries.isEmpty) }
+                    if controller.hasPendingRecovery { try state.runRetry() } else { #expect(state.cleared && state.retries.isEmpty) }
                 case .explicit, .cold: recovery.restore(onlyFor: nil, activation: nil)
                 case .startup: recovery.startIfPreviouslyEnabled(true)
                 case .sentinel:
@@ -2589,8 +2605,7 @@ struct DesktopRecoveryAcceptanceTests {
                 let id = try #require(state.activation)
                 try #require(controller.isActive && controller.isProtected && state.protected)
                 state.preferenceFault = .ignoreWrites
-                if launchFails { state.failStart = .sentinel }
-                else { state.failAtHandshake = .sentinel }
+                if launchFails { state.failStart = .sentinel } else { state.failAtHandshake = .sentinel }
                 let exited = try #require(state.failed[.sentinel]?.last)
                 state.running.remove(.sentinel)
                 #expect(!controller.isProtected)
@@ -2729,9 +2744,11 @@ struct DesktopRecoveryAcceptanceTests {
     }
 
     private func verifyLegacySentinelRefusal(_ image: Image) {
-        verifySentinelRefusal(image, requests: [
-            (120, nil), (120, UUID()), (240, nil), (240, UUID()), (nil, UUID()),
-        ])
+        verifySentinelRefusal(
+            image,
+            requests: [
+                (120, nil), (120, UUID()), (240, nil), (240, UUID()), (nil, UUID()),
+            ])
     }
 
     @Test func legacyJournalRecoversWithoutSentinelAuthority() throws {
@@ -2778,10 +2795,11 @@ struct DesktopRecoveryAcceptanceTests {
             #expect(prior.isEqual(to: state.originals) && state.domain == partial.domain)
             #expect(state.writes.isEmpty && state.restarts == 0)
         } else {
-            #expect(state.domain == [
-                "StandardHideDesktopIcons": false, "HideDesktop": true, "StageManagerHideWidgets": false,
-                "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
-            ])
+            #expect(
+                state.domain == [
+                    "StandardHideDesktopIcons": false, "HideDesktop": true, "StageManagerHideWidgets": false,
+                    "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
+                ])
             #expect(state.cleared && state.checked && state.restarts == 1)
         }
         #expect(!state.visibility.contains(true) && state.violations.isEmpty)
@@ -2799,10 +2817,11 @@ struct DesktopRecoveryAcceptanceTests {
             let originals = state.originals
             recovery.restore(onlyFor: nil, activation: nil)
             #expect(state.cleared && state.checked && !recovery.hasPendingRecovery)
-            #expect(state.domain == [
-                "CreateDesktop": true, "StandardHideDesktopIcons": false, "HideDesktop": true,
-                "StageManagerHideWidgets": false, "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
-            ])
+            #expect(
+                state.domain == [
+                    "CreateDesktop": true, "StandardHideDesktopIcons": false, "HideDesktop": true,
+                    "StageManagerHideWidgets": false, "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
+                ])
             #expect(state.restarts == 1 && state.violations.isEmpty && state.attemptedHides.isEmpty)
             #expect(state.writes.sorted() == Self.keys.filter { $0 != "HideDesktop" }.sorted())
             #expect(Set(state.numericValues.keys) == [Self.finder, "StandardHideDesktopIcons"])
@@ -2916,9 +2935,11 @@ struct DesktopRecoveryAcceptanceTests {
         #expect(takeover.originals["StandardHideDesktopIcons"]?["value"] as? Bool == false)
         #expect(takeover.violations.isEmpty && original.violations.isEmpty)
         let active = takeover.image
-        verifySentinelRefusal(active, requests: [
-            (100, nil), (200, nil), (nil, current), (100, retired), (100, current), (200, retired),
-        ])
+        verifySentinelRefusal(
+            active,
+            requests: [
+                (100, nil), (200, nil), (nil, current), (100, retired), (100, current), (200, retired),
+            ])
         var altered = active.journal
         var entries = takeover.originals
         entries["StandardHideDesktopIcons"] = ["value": NSNumber(value: 0)]
@@ -3149,8 +3170,7 @@ struct DesktopRecoveryAcceptanceTests {
         check(next, nextCache, expected: true)
         for field in [Self.ownerKey, Self.activationKey] {
             // Only disk changes. Both caches still show the acknowledged second child.
-            if field == Self.ownerKey { shared.durable[field] = 720 }
-            else { shared.durable[field] = prior.uuidString }
+            if field == Self.ownerKey { shared.durable[field] = 720 } else { shared.durable[field] = prior.uuidString }
             #expect(NSDictionary(dictionary: owned.journal).isEqual(to: nextCache.values))
             check(next, nextCache, expected: false)
             #expect(NSDictionary(dictionary: owned.journal).isEqual(to: firstCache.values))
@@ -3575,10 +3595,12 @@ struct DesktopRecoveryAcceptanceTests {
             // Test on the failed adopter and on independent restarts from both durable images.
             let returned = adopter.image
             adopter.journalFault = .none
-            for (restart, recovery) in [(adopter, next)] + [interrupted, returned].map({ image in
-                let state = Effects(image)
-                return (state, state.controller(owner: 360))
-            }) {
+            for (restart, recovery) in [(adopter, next)]
+                + [interrupted, returned].map({ image in
+                    let state = Effects(image)
+                    return (state, state.controller(owner: 360))
+                })
+            {
                 recovery.restore(onlyFor: nil, activation: nil)
                 recovery.restore(onlyFor: nil, activation: nil)
                 #expect(!recovery.isActive && !restart.visibility.contains(true))
@@ -3636,10 +3658,12 @@ struct DesktopRecoveryAcceptanceTests {
 
             // Retry both crash cuts independently of the volatile state of the original controller.
             adopter.journalFault = .none
-            for (state, recovery) in [(adopter, next)] + [interrupted, returned].map({ image in
-                let restarted = Effects(image)
-                return (restarted, restarted.controller(owner: 360))
-            }) {
+            for (state, recovery) in [(adopter, next)]
+                + [interrupted, returned].map({ image in
+                    let restarted = Effects(image)
+                    return (restarted, restarted.controller(owner: 360))
+                })
+            {
                 recovery.restore(onlyFor: nil, activation: nil)
                 recovery.restore(onlyFor: nil, activation: nil)
                 #expect(!recovery.isActive && !state.visibility.contains(true) && state.attemptedHides.isEmpty)
@@ -4139,9 +4163,11 @@ struct DesktopRecoveryAcceptanceTests {
     @Test func finderAlreadyOffChangesOnlyWidgets() throws {
         let widgetKeys = ["StandardHideWidgets", "StageManagerHideWidgets"]
         for alreadyHidden in [[], [widgetKeys[0]], [widgetKeys[1]], widgetKeys] {
-            var initial = [Self.finder: false, "StandardHideDesktopIcons": false, "HideDesktop": true,
-                           "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
-                           "StandardHideWidgets": false]
+            var initial = [
+                Self.finder: false, "StandardHideDesktopIcons": false, "HideDesktop": true,
+                "GloballyEnabled": true, "EnableStandardClickToShowDesktop": false,
+                "StandardHideWidgets": false,
+            ]
             for key in alreadyHidden { initial[key] = true }
             let required = widgetKeys.filter { initial[$0] != true }
             let effects = Effects(initial)
@@ -4166,8 +4192,10 @@ struct DesktopRecoveryAcceptanceTests {
     @Test func untouchedItemsRequireFreshConsent() throws {
         enum Route { case live, sentinel, startup }
         let widgets = ["StandardHideWidgets", "StageManagerHideWidgets"]
-        let initial = [Self.finder: false, "StandardHideDesktopIcons": true, "HideDesktop": true,
-                       "StandardHideWidgets": false, "GloballyEnabled": true]
+        let initial = [
+            Self.finder: false, "StandardHideDesktopIcons": true, "HideDesktop": true,
+            "StandardHideWidgets": false, "GloballyEnabled": true,
+        ]
         for key in ["StandardHideDesktopIcons", "HideDesktop"] {
             for choice: Bool? in [false, nil] {
                 for route in [Route.live, .sentinel, .startup] {
@@ -4226,7 +4254,7 @@ struct DesktopRecoveryAcceptanceTests {
             #expect(controller.isActive && effects.presented)
             let changed = try #require(effects.changes.last)
             let writes = effects.writes.count
-            changed() // Notification for our own writes, with all current values still as applied.
+            changed()  // Notification for our own writes, with all current values still as applied.
             #expect(controller.isActive && effects.writes.count == writes)
             let userChoice = key == Self.finder
             effects.domain[key] = userChoice
@@ -4318,17 +4346,19 @@ struct DesktopRecoveryAcceptanceTests {
             var creations = 0, streamStarts = 0, releases = 0
             var send: (@MainActor () -> Void)?
             var fail: (@MainActor () -> Void)?
-            let stream = FolderWatcher.Startup(create: { changed, lost in
-                creations += 1
-                send = changed
-                fail = lost
-                if inject && loss == .create { lost() }
-                return true
-            }, startStream: {
-                streamStarts += 1
-                if inject && loss == .start { fail?() }
-                return true
-            }, releaseStream: { releases += 1 })
+            let stream = FolderWatcher.Startup(
+                create: { changed, lost in
+                    creations += 1
+                    send = changed
+                    fail = lost
+                    if inject && loss == .create { lost() }
+                    return true
+                },
+                startStream: {
+                    streamStarts += 1
+                    if inject && loss == .start { fail?() }
+                    return true
+                }, releaseStream: { releases += 1 })
             let state = Effects(Self.original)
             let controller = state.controller(stream: stream)
             controller.setEnabled(true)

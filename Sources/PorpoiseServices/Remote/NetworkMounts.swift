@@ -8,8 +8,10 @@ public enum NetworkMounts {
     public struct Effects {
         let volumes: () -> [(URL, URL)]
         let attach: (URL, @escaping (Result<(URL, URL), Error>) -> Void) -> Void
-        public init(volumes: @escaping () -> [(URL, URL)],
-                    attach: @escaping (URL, @escaping (Result<(URL, URL), Error>) -> Void) -> Void) {
+        public init(
+            volumes: @escaping () -> [(URL, URL)],
+            attach: @escaping (URL, @escaping (Result<(URL, URL), Error>) -> Void) -> Void
+        ) {
             self.volumes = volumes
             self.attach = attach
         }
@@ -19,27 +21,30 @@ public enum NetworkMounts {
         mount(url, effects: nil) { completion($0.map { $0.0 }) }
     }
 
-    public static func mount(_ url: URL, effects: Effects?,
-                             completion: @escaping (Result<(URL, URL), Error>) -> Void) {
+    public static func mount(
+        _ url: URL, effects: Effects?,
+        completion: @escaping (Result<(URL, URL), Error>) -> Void
+    ) {
         var request = mountURL(url)
         let invalid = RemoteError.failed("The connected volume does not match the requested share.")
         guard parts(request) != nil else { completion(.failure(invalid)); return }
         if effects == nil, let profile = ConnectionProfiles.shared.profile(for: url), profile.kind == .smb,
-           let user = profile.user?.trimmingCharacters(in: .whitespaces), !user.isEmpty {
+            let user = profile.user?.trimmingCharacters(in: .whitespaces), !user.isEmpty
+        {
             var c = URLComponents(url: request, resolvingAgainstBaseURL: false)
             c?.user = user
             guard let u = c?.url else { completion(.failure(invalid)); return }
             request = u
         }
         let finish: (Result<(URL, URL), Error>) -> Void = { result in
-            completion(result.flatMap { root, remote in
-                guard let destination = path(of: request, onVolume: root, mountedFrom: remote) else { return .failure(invalid) }
-                return .success((destination, root))
-            })
+            completion(
+                result.flatMap { root, remote in
+                    guard let destination = path(of: request, onVolume: root, mountedFrom: remote) else { return .failure(invalid) }
+                    return .success((destination, root))
+                })
         }
         if let match = best(request, in: effects?.volumes() ?? volumes()) { finish(.success(match)); return }
-        if let effects { effects.attach(request, finish) }
-        else { attach(request, original: url, completion: finish) }
+        if let effects { effects.attach(request, finish) } else { attach(request, original: url, completion: finish) }
     }
 
     private static func attach(_ u: URL, original url: URL, completion: @escaping (Result<(URL, URL), Error>) -> Void) {
@@ -115,7 +120,8 @@ public enum NetworkMounts {
         var result = [String]()
         for encoded in url.path(percentEncoded: true).split(separator: "/") {
             guard let part = String(encoded).removingPercentEncoding, part != ".", part != "..",
-                  !part.contains("/"), !part.contains("\\"), !part.contains("\0") else { return nil }
+                !part.contains("/"), !part.contains("\\"), !part.contains("\0")
+            else { return nil }
             result.append(part)
         }
         return result
@@ -150,7 +156,9 @@ public enum NetworkMounts {
             var info = stat()
             if lstat(destination.path, &info) == 0 {
                 guard info.st_mode & S_IFMT != S_IFLNK else { return nil }
-            } else if errno != ENOENT { return nil }
+            } else if errno != ENOENT {
+                return nil
+            }
         }
         return destination
     }

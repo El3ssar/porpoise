@@ -12,11 +12,14 @@ extension MainWindowController {
         alert.messageText = "NTFS and ext4 mounting is awaiting verification"
         let status: String
         if !installed {
-            status = "Porpoise could not verify the installed service. An older service may still be running and writing to USB drives even if its files are missing or inaccessible. Keep important drives disconnected until you verify the service."
+            status =
+                "Porpoise could not verify the installed service. An older service may still be running and writing to USB drives even if its files are missing or inaccessible. Keep important drives disconnected until you verify the service."
         } else if paused {
-            status = "A pause marker is present. Previously mounted drives remain connected. An older service may ignore the marker and still write to USB drives. Keep important drives disconnected until the service is verified."
+            status =
+                "A pause marker is present. Previously mounted drives remain connected. An older service may ignore the marker and still write to USB drives. Keep important drives disconnected until the service is verified."
         } else {
-            status = "An older installed service may still write to USB drives even when Porpoise is closed. Keep important drives disconnected until you verify the installed service."
+            status =
+                "An older installed service may still write to USB drives even when Porpoise is closed. Keep important drives disconnected until you verify the installed service."
         }
         alert.informativeText = """
             This build does not mount NTFS or ext4 drives. Checking an ext4 header alone cannot guarantee safe access without journal replay.

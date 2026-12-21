@@ -106,7 +106,8 @@ struct LocalRecoveryRunner {
             }
             if plan.kind == .copy, let original = plan.identities[source], original.generation == nil {
                 guard let tree = JobJournal.Fingerprint.snapshot(source), let stamp = original.directoryStamp,
-                    tree.directoryStamp == stamp else {
+                    tree.directoryStamp == stamp
+                else {
                     out.errors.append("“\(source.lastPathComponent)” could not be verified. The recovery record is kept.")
                     continue
                 }
@@ -158,7 +159,8 @@ struct LocalRecoveryRunner {
                 })
             // Do not grant deletion authority to a replacement that arrived between the first check and capture.
             guard expected.matches(source), placed.matches(target), plan.destinationAvailable,
-                JobJournal.FolderIdentity(source.deletingLastPathComponent(), volumeUUID: plan.volumeUUID) == parent else {
+                JobJournal.FolderIdentity(source.deletingLastPathComponent(), volumeUUID: plan.volumeUUID) == parent
+            else {
                 throw FileOperationError.failed("The source changed while its recovery identity was captured.")
             }
             try receipt.removeSource(afterVerifying: target)
@@ -173,7 +175,8 @@ struct LocalRecoveryRunner {
                 }
             }
             // A retained receipt reports the actual holding location; never retry deletion by the old path.
-            let reason = "“\(source.lastPathComponent)” wasn't removed: its moved copy differs or changed while checked. \(error.localizedDescription)"
+            let reason =
+                "“\(source.lastPathComponent)” wasn't removed: its moved copy differs or changed while checked. \(error.localizedDescription)"
             out.errors.append(reason)
             if let retained = error as? LocalMoveRemovalReceipt.Retained {
                 out.journal?.items[index].reviewReason = reason
@@ -238,7 +241,8 @@ struct LocalRecoveryRunner {
         var info = stat()
         guard let expected, expected.matches(point.staging), expected.size >= point.offset, point.offset > 0,
             lstat(point.staging.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-            lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+            lstat(source.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG
+        else { return false }
         guard let a = FileHandle(forReadingAtPath: source.path), let b = FileHandle(forReadingAtPath: point.staging.path) else { return false }
         defer {
             try? a.close()

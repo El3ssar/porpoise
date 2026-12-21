@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
-import Synchronization
 import PorpoiseCore
 import PorpoiseFileSystem
+import Synchronization
 
 /// Searches local names directly and streams fd candidates for content and external searches.
 /// Names and bounded content matches stream in batches from a worker thread.
@@ -110,8 +110,7 @@ final class FolderSearch: @unchecked Sendable {
         if tools.nativeNames && !spec.contents {
             DispatchQueue.global(qos: .userInteractive).async { [self] in
                 walkNames()
-                if let delivery { delivery.submit { [self] in finish() } }
-                else { DispatchQueue.main.async { [self] in finish() } }
+                if let delivery { delivery.submit { [self] in finish() } } else { DispatchQueue.main.async { [self] in finish() } }
             }
             return
         }
@@ -138,7 +137,9 @@ final class FolderSearch: @unchecked Sendable {
             if term.indices.dropFirst().allSatisfy({ j in
                 let c = bytes[i + j]
                 return ((65...90).contains(c) ? c + 32 : c) == term[j]
-            }) { return true }
+            }) {
+                return true
+            }
         }
         return false
     }
@@ -163,10 +164,9 @@ final class FolderSearch: @unchecked Sendable {
             }
 
             static func == (a: Self, b: Self) -> Bool {
-                a.device == b.device && a.inode == b.inode &&
-                    a.modified.tv_sec == b.modified.tv_sec && a.modified.tv_nsec == b.modified.tv_nsec &&
-                    a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec &&
-                    a.created.tv_sec == b.created.tv_sec && a.created.tv_nsec == b.created.tv_nsec
+                a.device == b.device && a.inode == b.inode && a.modified.tv_sec == b.modified.tv_sec && a.modified.tv_nsec == b.modified.tv_nsec
+                    && a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec && a.created.tv_sec == b.created.tv_sec
+                    && a.created.tv_nsec == b.created.tv_nsec
             }
 
             func hash(into hasher: inout Hasher) {
@@ -232,8 +232,9 @@ final class FolderSearch: @unchecked Sendable {
             // other readers to look up each directory before its first visit.
             checkHints = leaves?.hasHints == true
             if leaves != nil, statfs(root, &fs) == 0, fs.f_flags & UInt32(MNT_LOCAL) != 0,
-               withUnsafeBytes(of: &fs.f_fstypename, { $0.prefix(5).elementsEqual(Array("apfs".utf8) + [0]) }),
-               stat(root, &info) == 0 {
+                withUnsafeBytes(of: &fs.f_fstypename, { $0.prefix(5).elementsEqual(Array("apfs".utf8) + [0]) }),
+                stat(root, &info) == 0
+            {
                 device = info.st_dev
             } else {
                 device = nil
@@ -262,8 +263,11 @@ final class FolderSearch: @unchecked Sendable {
         defer { close(base) }
         let readers = DispatchGroup()
         defer { readers.wait() }
-        guard let branches = scan(root, fd: openat(base, ".", Self.directoryFlags), filter: filter,
-                                  rootListing: true, save: { leaves?.save([$0]) }) else {
+        guard
+            let branches = scan(
+                root, fd: openat(base, ".", Self.directoryFlags), filter: filter,
+                rootListing: true, save: { leaves?.save([$0]) })
+        else {
             lock.withLock { failed = true }
             return
         }
@@ -282,8 +286,9 @@ final class FolderSearch: @unchecked Sendable {
         // previews use absolute paths and are joined before completion.
         for worker in 1..<workers {
             DispatchQueue.global(qos: .userInteractive).async(group: readers) { [self] in
-                drain(pending, base: base, prefixBytes: prefixBytes, filter: filter,
-                      extra: cold && worker >= 4)
+                drain(
+                    pending, base: base, prefixBytes: prefixBytes, filter: filter,
+                    extra: cold && worker >= 4)
             }
         }
         drain(pending, base: base, prefixBytes: prefixBytes, filter: filter)
@@ -352,8 +357,10 @@ final class FolderSearch: @unchecked Sendable {
         }
     }
 
-    private func scan(_ directory: String, fd: Int32, filter: Filter,
-                      rootListing: Bool = false, branches: Branches? = nil, save: (Leaves.Hint) -> Void) -> [String]? {
+    private func scan(
+        _ directory: String, fd: Int32, filter: Filter,
+        rootListing: Bool = false, branches: Branches? = nil, save: (Leaves.Hint) -> Void
+    ) -> [String]? {
         guard fd >= 0 else { return nil }
         #if PORPOISE_TEST_HOOKS
         if simulateReadError?(directory) == true { close(fd); return nil }
@@ -366,9 +373,10 @@ final class FolderSearch: @unchecked Sendable {
         if filter.ancestors.isEmpty {
             eligible = true
         } else if prefix.utf8.allSatisfy({ $0 < 128 }),
-                  let match = prefix.utf8.withContiguousStorageIfAvailable({ bytes in
-                      filter.ancestorBytes.allSatisfy { Self.possible(bytes, term: $0) }
-                  }) {
+            let match = prefix.utf8.withContiguousStorageIfAvailable({ bytes in
+                filter.ancestorBytes.allSatisfy { Self.possible(bytes, term: $0) }
+            })
+        {
             eligible = match
         } else {
             let parent = IndexQuery.fold(prefix)
@@ -379,7 +387,8 @@ final class FolderSearch: @unchecked Sendable {
         // don't require constructing and folding every full file path.
         var needle = filter.needle
         if eligible, let term = filter.pathTerm, term.utf8.count > needle.count,
-           !IndexQuery.fold(prefix).contains(term) {
+            !IndexQuery.fold(prefix).contains(term)
+        {
             needle = Array(term.utf8)
         }
         let byteMasks = Filter.byteMasks
@@ -419,7 +428,8 @@ final class FolderSearch: @unchecked Sendable {
             }
             guard possible, !finishedReading else { return }
             if previewSlots.load(ordering: .relaxed) > 0,
-               previewSlots.wrappingSubtract(1, ordering: .relaxed).oldValue > 0 {
+                previewSlots.wrappingSubtract(1, ordering: .relaxed).oldValue > 0
+            {
                 DispatchQueue.global(qos: .userInteractive).async(group: previews) { [self] in
                     if !finishedReading { loadName(path) }
                 }
@@ -653,7 +663,8 @@ final class FolderSearch: @unchecked Sendable {
         // Broad queries should not spend two extra stats on every candidate.
         let loaded: FileItem?
         if tools.nativeNames, !spec.contents, supplement == nil, let session,
-           lock.withLock({ found.count < 64 }) {
+            lock.withLock({ found.count < 64 })
+        {
             loaded = session.displayItem(path)
         } else {
             loaded = FileItem.load(URL(fileURLWithPath: path))

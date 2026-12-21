@@ -24,9 +24,10 @@ import PorpoiseServices
 
     func isCurrent() -> Bool {
         guard let browser, let pane, browser.tabs.indices.contains(browser.current),
-              browser.view === pane, pane.url == folder,
-              !usesSelection || pane.model.selection == selection,
-              !usesOther || browser.tab.inactive?.url == other else { return false }
+            browser.view === pane, pane.url == folder,
+            !usesSelection || pane.model.selection == selection,
+            !usesOther || browser.tab.inactive?.url == other
+        else { return false }
         return true
     }
 

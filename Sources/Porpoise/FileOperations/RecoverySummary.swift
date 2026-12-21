@@ -11,8 +11,10 @@ final class RecoverySummary: NSObject, NSWindowDelegate {
     private var closed = false
     var presentDecision: ((NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
 
-    init(controller: FileOperationsController, plans: [RecoveryPlan], retained: [TransferStageJournal.Retained] = [],
-         open: @escaping ([URL]) -> Void = { _ in }) {
+    init(
+        controller: FileOperationsController, plans: [RecoveryPlan], retained: [TransferStageJournal.Retained] = [],
+        open: @escaping ([URL]) -> Void = { _ in }
+    ) {
         self.controller = controller
         super.init()
         window.delegate = self
@@ -45,7 +47,8 @@ final class RecoverySummary: NSObject, NSWindowDelegate {
         }
         for plan in plans {
             label(plan.summary, heading: true)
-            let counts = "\(plan.completedCount) completed · \(plan.remainingCount) remaining · \(plan.failedCount) failed · \(plan.skippedCount) skipped"
+            let counts =
+                "\(plan.completedCount) completed · \(plan.remainingCount) remaining · \(plan.failedCount) failed · \(plan.skippedCount) skipped"
             label(counts + " · \(plan.cancelledCount) cancelled" + (plan.isDeferred ? " · Deferred" : ""))
             if let destination = plan.destination, destination.isFileURL { label(destination.path) }
             if plan.canResume {
@@ -118,9 +121,10 @@ final class RecoverySummary: NSObject, NSWindowDelegate {
         if action == .discard {
             alert = FileOperationsDialogs.explicitDecision(
                 "Discard this recovery record?",
-                detail: plan.summary + (plan.isDeferred || plan.isEmpty
-                    ? " Files will stay in place."
-                    : " Verified partial copies may be removed. Finished files stay in place. You cannot resume from this record afterward."),
+                detail: plan.summary
+                    + (plan.isDeferred || plan.isEmpty
+                        ? " Files will stay in place."
+                        : " Verified partial copies may be removed. Finished files stay in place. You cannot resume from this record afterward."),
                 action: "Discard")
         } else if action == .resume && plan.isDestructive {
             let trash = plan.kind == .trash
@@ -136,7 +140,6 @@ final class RecoverySummary: NSObject, NSWindowDelegate {
         let respond: (NSApplication.ModalResponse) -> Void = { response in
             if response == .alertSecondButtonReturn { apply() }
         }
-        if let presentDecision { presentDecision(alert, respond) }
-        else { alert.beginSheetModal(for: window, completionHandler: respond) }
+        if let presentDecision { presentDecision(alert, respond) } else { alert.beginSheetModal(for: window, completionHandler: respond) }
     }
 }

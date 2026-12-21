@@ -92,7 +92,8 @@ extension FileOperationsController {
         let records = recoveryTransferJournals().flatMap { origin in
             ((try? origin.reviews()) ?? []).map { (origin, $0) }
         }
-        let cloud = Dictionary(records.map { ($0.1.record.operationID, $0) }, uniquingKeysWith: { a, _ in a }).values.compactMap { pair -> RecoveryPlan? in
+        let cloud = Dictionary(records.map { ($0.1.record.operationID, $0) }, uniquingKeysWith: { a, _ in a }).values.compactMap {
+            pair -> RecoveryPlan? in
             let (origin, review) = pair
             let record = review.record
             guard record.topLevel, record.phase != .done, !live.contains(record.batchID ?? record.operationID),
@@ -149,7 +150,8 @@ extension FileOperationsController {
             let missing = !FileJob.itemExists(at: destination)
             if missing { plan.notes.append("The destination “\(destination.lastPathComponent)” is no longer there.") }
             if !missing || journal.items.contains(where: { $0.parentIdentity == nil }) {
-                plan.notes.append("This record lacks the original destination identity. Resume is unavailable. Confirm Discard to forget only the record.")
+                plan.notes.append(
+                    "This record lacks the original destination identity. Resume is unavailable. Confirm Discard to forget only the record.")
             }
             return plan
         }
@@ -236,7 +238,9 @@ extension FileOperationsController {
                 if let original = item.fingerprint, unchanged {
                     plan.identities[item.source] = original
                     plan.sources.append(item.source)
-                } else if plan.allowsAuthorization, kind == .copy, let now, let original = item.fingerprint, original.generation != nil, now.inode == original.inode {
+                } else if plan.allowsAuthorization, kind == .copy, let now, let original = item.fingerprint, original.generation != nil,
+                    now.inode == original.inode
+                {
                     // A fresh copy cannot remove the original. Never continue its old prefix.
                     plan.identities[item.source] = now
                     plan.sources.append(item.source)
@@ -247,7 +251,8 @@ extension FileOperationsController {
                     plan.notes.append("“\(name)” changed or is unavailable. It is left alone.")
                 }
                 guard kind == .copy || kind == .move, let staging = item.staging,
-                    let current = JobJournal.Fingerprint.root(staging) else { continue }
+                    let current = JobJournal.Fingerprint.root(staging)
+                else { continue }
                 let leaf = staging.lastPathComponent
                 guard staging.isFileURL, staging.deletingLastPathComponent().path == journal.destination?.path,
                     leaf.hasPrefix("."), leaf.dropLast(8).hasSuffix(".porpoise-"), leaf.suffix(8).allSatisfy(\.isHexDigit),
@@ -259,7 +264,8 @@ extension FileOperationsController {
                 if item.offset == nil, item.stagingFingerprint == nil {
                     // An unused name at start cannot identify a file created later,
                     // even if its contents happen to match a prefix of the source.
-                    let reason = item.stagingWasAbsent == true
+                    let reason =
+                        item.stagingWasAbsent == true
                         ? "The copy stopped before its first verified checkpoint."
                         : "The staging name may have already been in use."
                     plan.notes.append("\(reason) Review the item kept at “\(staging.path)”.")
@@ -278,8 +284,9 @@ extension FileOperationsController {
                 if unchanged, let offset = item.offset, offset > 0, saved.size == offset,
                     current.size >= offset, current.size <= (now?.size ?? 0),
                     lstat(staging.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-                    current.size == offset || (saved.birth != nil && saved.birth == current.birth
-                        && (item.stagingWasAbsent == true || Self.createdDuringJob(staging, journal)))
+                    current.size == offset
+                        || (saved.birth != nil && saved.birth == current.birth
+                            && (item.stagingWasAbsent == true || Self.createdDuringJob(staging, journal)))
                 {
                     plan.identities[staging] = current.size > offset ? current : saved
                     plan.resumePoints[item.source] = ResumePoint(staging: staging, offset: offset)
@@ -448,9 +455,10 @@ extension FileOperationsController {
         }
         let rest = out.sources
         let resumed = Set(rest)
-        let unresolved = out.journal.map { journal in
-            journal.items.contains { journal.unfinished($0) && !resumed.contains($0.source) }
-        } ?? true
+        let unresolved =
+            out.journal.map { journal in
+                journal.items.contains { journal.unfinished($0) && !resumed.contains($0.source) }
+            } ?? true
         guard !rest.isEmpty else {
             if !unresolved {
                 journals.remove(plan.id)
@@ -483,9 +491,10 @@ extension FileOperationsController {
                         guard let job, job.sources.indices.contains(index) else { return true }
                         let source = job.sources[index]
                         let expected = out.copyGenerations[source] ?? plan.identities[source]
-                        let validStage = job.resumePoints[source].map { point in
-                            point.staging == stage && plan.identities[point.staging]?.matches(point.staging) == true
-                        } ?? true
+                        let validStage =
+                            job.resumePoints[source].map { point in
+                                point.staging == stage && plan.identities[point.staging]?.matches(point.staging) == true
+                            } ?? true
                         guard validStage, plan.destinationAvailable, plan.parentAvailable(for: source), expected?.matches(source) == true
                         else {
                             job.interrupt()
@@ -587,7 +596,8 @@ extension FileOperationsController {
     }
 
     private static func validateHandoff(_ job: FileJob, plan: RecoveryPlan) {
-        guard plan.destinationAvailable, job.sources.allSatisfy({ plan.parentAvailable(for: $0) && plan.identities[$0]?.matchesRoot($0) == true }) else {
+        guard plan.destinationAvailable, job.sources.allSatisfy({ plan.parentAvailable(for: $0) && plan.identities[$0]?.matchesRoot($0) == true })
+        else {
             job.interrupt()
             return
         }
@@ -643,13 +653,13 @@ extension FileOperationsController {
         defer { if plan.fromStore && !checkingPrefixes { store.release(plan.id) } }
         if !plan.cloudOperations.isEmpty {
             guard let origin = plan.cloudOrigin, let review = plan.cloudReview,
-                  recoveryTransferJournals().contains(where: { $0 === origin }),
-                  review.record.topLevel, review.record.batchID == plan.cloudBatchID,
-                  review.record.operationID == plan.id, review.record.kind == plan.kind.rawValue,
-                  plan.sources == [review.record.source], plan.destination == review.record.destinationFolder,
-                  plan.cloudOperations == [review.record.source: plan.id] else { return }
-            do { try origin.retire(review) }
-            catch { showErrors(["The transfer record is unavailable or changed. Review it again."], window: nil) }
+                recoveryTransferJournals().contains(where: { $0 === origin }),
+                review.record.topLevel, review.record.batchID == plan.cloudBatchID,
+                review.record.operationID == plan.id, review.record.kind == plan.kind.rawValue,
+                plan.sources == [review.record.source], plan.destination == review.record.destinationFolder,
+                plan.cloudOperations == [review.record.source: plan.id]
+            else { return }
+            do { try origin.retire(review) } catch { showErrors(["The transfer record is unavailable or changed. Review it again."], window: nil) }
             return
         }
         if plan.remainingCount == 0 || reviewOnly || plan.isDeferred || (!plan.isDestructive && plan.journal?.destinationIdentity == nil) {

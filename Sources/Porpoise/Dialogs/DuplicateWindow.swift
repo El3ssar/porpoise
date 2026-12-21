@@ -115,7 +115,8 @@ final class DuplicateWindow: DiskUtilityWindow {
                     }
                     self.files = self.groups.enumerated().flatMap { i, group in group.files.map { (i, $0) } }
                     self.reload()
-                    self.status.stringValue = "Confirmed moves to Trash: \(moved.count) of \(review.urls.count)."
+                    self.status.stringValue =
+                        "Confirmed moves to Trash: \(moved.count) of \(review.urls.count)."
                         + (moved.isEmpty ? "" : " Edit → Undo restores moved copies.")
                 }
             })

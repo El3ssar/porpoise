@@ -95,12 +95,14 @@ public final class VideoPreview {
             guard allowed("asset") else { await MainActor.run { finish(nil) }; return }
             let asset = effects == nil ? AVURLAsset(url: url) : nil
             let playable: Bool
-            if let asset { playable = (try? await asset.load(.isPlayable)) ?? false }
-            else { playable = effects?.perform("asset", url) == true }
+            if let asset { playable = (try? await asset.load(.isPlayable)) ?? false } else { playable = effects?.perform("asset", url) == true }
             guard allowed("tracks") else { await MainActor.run { finish(nil) }; return }
             let hasTracks: Bool
-            if let asset { hasTracks = !((try? await asset.load(.tracks)) ?? []).isEmpty }
-            else { hasTracks = effects?.perform("tracks", url) == true }
+            if let asset {
+                hasTracks = !((try? await asset.load(.tracks)) ?? []).isEmpty
+            } else {
+                hasTracks = effects?.perform("tracks", url) == true
+            }
             await MainActor.run {
                 guard my == self.token else { return }
                 if playable && hasTracks { finish(url); return }
@@ -150,7 +152,9 @@ public final class VideoPreview {
             let info: (codecs: (video: String, audio: String), duration: Double?)
             if let effects {
                 info = (effects.perform("probe", url) ? ("h264", "aac") : ("", ""), nil)
-            } else { info = Self.probe(url) }
+            } else {
+                info = Self.probe(url)
+            }
             let playlist = dir.appendingPathComponent(Self.playlistName)
             /// Runs ffmpeg; true once the stream has its first part.
             func run(_ codecs: (video: String, audio: String), step: String) -> Bool {

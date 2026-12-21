@@ -82,8 +82,8 @@ extension DropboxEditEngine {
         let intent = edit.uploadIntent
         if let intent {
             guard intent.editID == edit.id, intent.originalID == edit.file.id, intent.snapshot == local,
-                  intent.hash == (try hash(local)), intent.expectedRevision == nil ||
-                    (intent.expectedRevision == edit.file.rev && intent.destination == edit.file.pathDisplay)
+                intent.hash == (try hash(local)),
+                intent.expectedRevision == nil || (intent.expectedRevision == edit.file.rev && intent.destination == edit.file.pathDisplay)
             else { throw CloudJournalError.invalidRecord }
         }
         guard let record = try connected().journal.load(operation) else { return nil }
@@ -126,8 +126,10 @@ extension CloudEditSessionStore where Engine == DropboxEditEngine {
         return edit
     }
 
-    func saveDropbox(_ id: UUID, copy: String? = nil, replacing: Bool = false, current: DropboxItem? = nil,
-                     context: CloudTransferContext = .init(), automatic: Bool = false) async throws -> Session {
+    func saveDropbox(
+        _ id: UUID, copy: String? = nil, replacing: Bool = false, current: DropboxItem? = nil,
+        context: CloudTransferContext = .init(), automatic: Bool = false
+    ) async throws -> Session {
         guard var edit = sessions[id], saving.insert(id).inserted else { throw CloudJournalError.busy }
         defer { saving.remove(id) }
         let previous = try engine.previous(edit)
@@ -149,8 +151,7 @@ extension CloudEditSessionStore where Engine == DropboxEditEngine {
         var operation = edit.uploadOperation ?? UUID()
         let old = engine.snapshot(operation)
         let priorHash: String?
-        do { priorHash = try engine.hash(old) }
-        catch where CloudMetadataOwnership.missing(error) { priorHash = nil }
+        do { priorHash = try engine.hash(old) } catch  where CloudMetadataOwnership.missing(error) { priorHash = nil }
         let different = priorHash != nil && priorHash != digest
         if replacing {
             if let current { file = current } else { file = try await engine.prepareReplacement(file) }
@@ -162,9 +163,9 @@ extension CloudEditSessionStore where Engine == DropboxEditEngine {
         }
         try engine.checkConnection()
         guard sessions[id]?.explicitSaveReason == edit.explicitSaveReason,
-              try engine.previous(edit)?.phase == previous?.phase,
-              file.id == edit.file.id, file.tag == "file", file.rev?.isEmpty == false,
-              let target = copyPath ?? file.pathDisplay, try engine.hash(edit.localURL) == digest
+            try engine.previous(edit)?.phase == previous?.phase,
+            file.id == edit.file.id, file.tag == "file", file.rev?.isEmpty == false,
+            let target = copyPath ?? file.pathDisplay, try engine.hash(edit.localURL) == digest
         else { throw CloudJournalError.invalidRecord }
         let revision = copyPath == nil ? file.rev : nil
         let oldTarget = edit.uploadIntent?.destination ?? edit.file.pathDisplay
@@ -186,15 +187,17 @@ extension CloudEditSessionStore where Engine == DropboxEditEngine {
         }
         guard try engine.hash(snapshot) == digest else { throw DropboxError.sourceChanged }
         edit.uploadOperation = operation
-        edit.uploadIntent = CloudUploadIntent(editID: edit.id, destination: target, expectedRevision: revision, originalID: file.id,
-                                              snapshot: snapshot, hash: digest)
+        edit.uploadIntent = CloudUploadIntent(
+            editID: edit.id, destination: target, expectedRevision: revision, originalID: file.id,
+            snapshot: snapshot, hash: digest)
         edit.file = file
         edit.state = .saving
         try update(edit)
         let result: DropboxItem
         do {
-            result = try await client.uploadSnapshot(snapshot, to: target, expectedRevision: revision,
-                                                     operationID: operation, context: context, intent: edit.uploadIntent)
+            result = try await client.uploadSnapshot(
+                snapshot, to: target, expectedRevision: revision,
+                operationID: operation, context: context, intent: edit.uploadIntent)
         } catch {
             edit.state = engine.conflict(error) ? .conflict : .unsent(error.localizedDescription)
             edit.explicitSaveReason = sessions[id]?.explicitSaveReason

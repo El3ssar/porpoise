@@ -72,8 +72,7 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
         return scoped.metadataCache.snapshot(location.itemID)?.files.map { item($0, client: scoped) }
     }
     @discardableResult public func refresh(_ folder: URL) async throws -> [FileItem] {
-        do { return try await refresh(folder, onPage: { _, _ in }) }
-        catch {
+        do { return try await refresh(folder, onPage: { _, _ in }) } catch {
             try Task.checkCancellation()
             guard (try? scoped(folder).isOffline) == true, let rows = cachedListing(folder) else { throw error }
             return rows
@@ -87,9 +86,12 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
             let result = files.map { item($0, client: scoped) }; await onPage(result, true); return result
         }
         if location.itemID == "collection:team" {
-            let files = try await client.list(allowCachedFallback: false); let result = files.map { item($0) }; await onPage(result, true); return result
+            let files = try await client.list(allowCachedFallback: false); let result = files.map { item($0) }; await onPage(result, true);
+            return result
         }
-        return try await scoped.list(location.itemID, allowCachedFallback: false) { files, done in await onPage(files.map { self.item($0, client: scoped) }, done) }.map {
+        return try await scoped.list(location.itemID, allowCachedFallback: false) { files, done in
+            await onPage(files.map { self.item($0, client: scoped) }, done)
+        }.map {
             item($0, client: scoped)
         }
     }

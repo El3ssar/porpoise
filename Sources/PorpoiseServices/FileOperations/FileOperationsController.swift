@@ -161,14 +161,15 @@ public final class FileOperationsController {
     ) {
         if let automationJournal {
             guard automationJournal.allowsAuthorization == false, automationJournal.automationApproval != nil,
-                  automationJournal.operation == kind, kind == .copy || kind == .move,
-                  automationJournal.destination == folder, folder?.isFileURL == true,
-                  automationJournal.items.map(\.source) == urls, urls.allSatisfy(\.isFileURL)
+                automationJournal.operation == kind, kind == .copy || kind == .move,
+                automationJournal.destination == folder, folder?.isFileURL == true,
+                automationJournal.items.map(\.source) == urls, urls.allSatisfy(\.isFileURL)
             else { done?([]); return }
         }
         if let reviewedTrash {
             guard kind == .trash, !urls.isEmpty, reviewedTrash.urls == urls,
-                  urls.allSatisfy({ $0.isFileURL && !AppLibrary.isBuiltIn($0) }) else {
+                urls.allSatisfy({ $0.isFileURL && !AppLibrary.isBuiltIn($0) })
+            else {
                 done?([]); return
             }
         }
@@ -193,7 +194,8 @@ public final class FileOperationsController {
                 }
                 runWithMoveReceipts(
                     kind, rest, to: folder, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback,
-                    allowAuthorization: allowAuthorization, resumePoints: resumePoints, automationJournal: automationJournal, completedTransfers: completedTransfers,
+                    allowAuthorization: allowAuthorization, resumePoints: resumePoints, automationJournal: automationJournal,
+                    completedTransfers: completedTransfers,
                     moved: moved, done: done)
                 return
             }
@@ -226,7 +228,9 @@ public final class FileOperationsController {
         }
         activity.start = { [weak self, weak activity] in
             guard let self, let activity, activity.state == .queued else { return }
-            self.start(activity, job: job, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback && !activity.reviewedTrash, reviewedTrash: reviewedTrash, moved: moved, done: done)
+            self.start(
+                activity, job: job, window: window, sound: sound, allowDeleteFallback: allowDeleteFallback && !activity.reviewedTrash,
+                reviewedTrash: reviewedTrash, moved: moved, done: done)
         }
         enqueue(activity)
     }
@@ -287,14 +291,17 @@ public final class FileOperationsController {
                 }
                 let transfer = kind == .copy || kind == .move
                 let automationErrors =
-                    !transfer && !activity.allowsAuthorization && !job.denied.isEmpty ? [activity.reviewedTrash ? "Reviewed items cannot be moved with administrator access." : "Automation transfers never use administrator access."] : []
+                    !transfer && !activity.allowsAuthorization && !job.denied.isEmpty
+                    ? [
+                        activity.reviewedTrash
+                            ? "Reviewed items cannot be moved with administrator access." : "Automation transfers never use administrator access."
+                    ] : []
                 let errs =
                     automationErrors + job.errors + (fatal.map { [($0 as? LocalizedError)?.errorDescription ?? $0.localizedDescription] } ?? [])
                 self.ended(activity, errors: errs, cause: job.firstError ?? fatal)
                 // Quitting: nothing more to say or do now; the journal resumes it next time.
                 if activity.reviewedTrash {
-                    if case .trashed(let pairs) = record { done?(pairs.map(\.original)) }
-                    else { done?([]) }
+                    if case .trashed(let pairs) = record { done?(pairs.map(\.original)) } else { done?([]) }
                 }
                 if job.isInterrupted { return }
                 // One sound per action: now, or once the items needing authentication are done too.
@@ -371,11 +378,13 @@ public final class FileOperationsController {
             ui.reviewAppCleanup(local, window: window) { review in
                 guard let review else { return }
                 guard Set(local).isSubset(of: review.urls),
-                      zip(initial, local).allSatisfy({ $0.0?.matchesRoot($0.1) == true }) else {
+                    zip(initial, local).allSatisfy({ $0.0?.matchesRoot($0.1) == true })
+                else {
                     self.showErrors(["The selected items changed. Review them again."], window: window)
                     return
                 }
-                self.runWithMoveReceipts(.trash, review.urls, window: window, sound: sound,
+                self.runWithMoveReceipts(
+                    .trash, review.urls, window: window, sound: sound,
                     allowDeleteFallback: false, allowAuthorization: false, reviewedTrash: review, moved: nil)
             }
             return
@@ -389,7 +398,8 @@ public final class FileOperationsController {
             detail: "Porpoise will check each copy and its keeper again. If anything changes, the operation stops.",
             confirmTitle: "Move to Trash")
         guard confirm(question, window: window) else { done([]); return }
-        runWithMoveReceipts(.trash, review.urls, window: window, sound: .moveToTrash,
+        runWithMoveReceipts(
+            .trash, review.urls, window: window, sound: .moveToTrash,
             allowDeleteFallback: false, allowAuthorization: false, reviewedTrash: review, moved: nil, done: done)
     }
 

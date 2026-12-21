@@ -370,7 +370,8 @@ final class InformationPanel: NSView, ThumbnailOwner {
 
     private func update(_ urls: [URL]) {
         guard let epoch = shareEpoch, urls.first.map({ FileOperationsController.shareReadGeneration($0) == epoch }) ?? true,
-              urls.dropFirst().allSatisfy({ FileOperationsController.allowsShareRead($0) }) else { return showOfflineShare() }
+            urls.dropFirst().allSatisfy({ FileOperationsController.allowsShareRead($0) })
+        else { return showOfflineShare() }
         if urls != scrollSelection {
             scrollSelection = urls
             detailsScroll.contentView.scroll(to: .zero)
@@ -474,7 +475,8 @@ final class InformationPanel: NSView, ThumbnailOwner {
     /// Reads it (nil: the item is gone). `spotlight`: details already read, by item and date.
     nonisolated static func readDetails(of u: URL, spotlight cache: [String: [(String, String)]]) -> Details? {
         guard let epoch = FileOperationsController.shareReadGeneration(u),
-              FileOperationsController.allowsShareRead(u, kind: "details") else { return nil }
+            FileOperationsController.allowsShareRead(u, kind: "details")
+        else { return nil }
         // A new URL: one already asked keeps the resource values it read then (a grown file would show its old size).
         guard let item = FileItem.load(URL(fileURLWithPath: u.path, isDirectory: u.hasDirectoryPath)) else { return nil }
         let key = String(epoch) + "|" + item.url.path + "|" + String(item.modificationDate?.timeIntervalSinceReferenceDate ?? 0)

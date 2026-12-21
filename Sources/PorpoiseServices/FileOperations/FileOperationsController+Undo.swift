@@ -125,11 +125,12 @@ extension FileOperationsController {
         TrashService.shared.record([])
         let trash = TrashService.shared.trash
         let probe = transferProbe
-        let execute: LocalUndo = localUndo ?? { record, trash in
-            try FileActions.checkedUndo(record, trash: trash) { source, target in
-                try self.undoMove(source, to: target, activity: activity, probe: probe, window: window)
+        let execute: LocalUndo =
+            localUndo ?? { record, trash in
+                try FileActions.checkedUndo(record, trash: trash) { source, target in
+                    try self.undoMove(source, to: target, activity: activity, probe: probe, window: window)
+                }
             }
-        }
         undoQueue.async {
             let result = Result { try execute(r, trash) }
             DispatchQueue.main.async { [self] in
@@ -219,16 +220,17 @@ extension FileOperationsController {
             TrashService.shared.record([])
             // The mount table is a scheduling hint. A stale entry must fail with EXDEV
             // instead of letting FileManager silently copy and delete on the main thread.
-            let execute: LocalUndo = localUndo ?? { record, trash in
-                try FileActions.checkedUndo(record, trash: trash) { source, target in
-                    if source.deletingLastPathComponent().path == target.deletingLastPathComponent().path {
-                        // FileManager handles case-only renames within one directory.
-                        try FileManager.default.moveItem(at: source, to: target)
-                    } else {
-                        try FilePublication.renameExclusively(source, to: target)
+            let execute: LocalUndo =
+                localUndo ?? { record, trash in
+                    try FileActions.checkedUndo(record, trash: trash) { source, target in
+                        if source.deletingLastPathComponent().path == target.deletingLastPathComponent().path {
+                            // FileManager handles case-only renames within one directory.
+                            try FileManager.default.moveItem(at: source, to: target)
+                        } else {
+                            try FilePublication.renameExclusively(source, to: target)
+                        }
                     }
                 }
-            }
             let inverse = try execute(r, TrashService.shared.trash)
             if let inverse {
                 // Items Undo put in the Trash can go back where they were (Restore to Former Location).

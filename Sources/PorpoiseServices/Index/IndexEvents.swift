@@ -57,15 +57,19 @@ final class IndexEvents: IndexEventWatching {
                     let lost = UInt32(
                         kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
                             | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagEventIdsWrapped)
-                    if flags[i] & lost != 0 { rescans.append(names[i]) }
-                    else if handler.bodySearch && flags[i] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 {
+                    if flags[i] & lost != 0 {
+                        rescans.append(names[i])
+                    } else if handler.bodySearch && flags[i] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 {
                         // File events already carry child edits. A parent mtime
                         // update must not turn a single write into a tree walk.
-                        let structural = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
-                            | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemChangeOwner
-                            | kFSEventStreamEventFlagItemInodeMetaMod)
+                        let structural = UInt32(
+                            kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                                | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemChangeOwner
+                                | kFSEventStreamEventFlagItemInodeMetaMod)
                         if flags[i] & structural != 0 { changed.append(names[i]) }
-                    } else { changed.append(names[i]) }
+                    } else {
+                        changed.append(names[i])
+                    }
                 }
                 // A loss flag applies to one reported path. Submit the cursor only
                 // with the last part so replay cannot skip the rest of the batch.

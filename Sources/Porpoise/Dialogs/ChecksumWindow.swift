@@ -113,11 +113,13 @@ final class ChecksumWindow: DiskUtilityWindow {
         panel.directoryURL = MainWindowController.commonFolder(of: results.map(\.url))
         panel.beginSheetModal(for: window!) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            self.perform({ token, _ in
-                try FileChecksums.exportManifest(snapshot.map { ($0.url, $0.entry) }, to: url, cancellation: token)
-            }, done: { [weak self] count in
-                self?.status.stringValue = "Exported \(count) checksums to \(url.path)"
-            })
+            self.perform(
+                { token, _ in
+                    try FileChecksums.exportManifest(snapshot.map { ($0.url, $0.entry) }, to: url, cancellation: token)
+                },
+                done: { [weak self] count in
+                    self?.status.stringValue = "Exported \(count) checksums to \(url.path)"
+                })
         }
     }
 }

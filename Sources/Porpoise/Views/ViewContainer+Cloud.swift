@@ -25,7 +25,8 @@ extension ViewContainer {
                 guard let self, self.isCurrentVisit(visit, folder, account), self.reconnectVisit?.location == folder else { return }
                 _ = accounts.signInAgain(account.id, openBrowser: ConnectSheet.openBrowser) { [weak self] result in
                     guard let self, self.isCurrentVisit(visit, folder, account),
-                          self.reconnectVisit?.account == account.id, self.reconnectVisit?.location == folder else { return }
+                        self.reconnectVisit?.account == account.id, self.reconnectVisit?.location == folder
+                    else { return }
                     switch result {
                     case .success: self.cloudAccountsChanged()
                     case .failure(.failed(let message)): self.messageBar.show(message, error: true)
@@ -102,14 +103,16 @@ extension ViewContainer {
             guard let self, self.driveReloadPending == visit else { return }
             self.driveReloadPending = nil
             guard self.visits == visit, self.model.location == folder, !self.model.isSearching,
-                  CloudAccounts.shared.backend?.accountID(for: folder) == account else { return }
+                CloudAccounts.shared.backend?.accountID(for: folder) == account
+            else { return }
             self.reload()
         }
     }
 
     private func isCurrentVisit(_ visit: Int, _ folder: URL, _ account: CloudAccount) -> Bool {
         guard visits == visit, model.location == folder,
-              let current = CloudAccounts.shared.account(for: folder) else { return false }
+            let current = CloudAccounts.shared.account(for: folder)
+        else { return false }
         return current.id == account.id && current.provider == account.provider
     }
 

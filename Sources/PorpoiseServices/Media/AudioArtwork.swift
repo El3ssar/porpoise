@@ -12,7 +12,10 @@ public enum AudioArtwork {
         for item in AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierArtwork) {
             guard generation == FileOperationsController.shareReadGeneration(url) else { return nil }
             if let data = try? await item.load(.dataValue), !data.isEmpty,
-               generation == FileOperationsController.shareReadGeneration(url) { return data }
+                generation == FileOperationsController.shareReadGeneration(url)
+            {
+                return data
+            }
         }
         return nil
     }

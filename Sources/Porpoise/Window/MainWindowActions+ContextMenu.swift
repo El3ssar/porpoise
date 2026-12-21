@@ -238,7 +238,8 @@ extension MainWindowController {
         guard epochs.count == urls.count else { return }
         runPanel(p) { [weak self] app in
             guard let self, self.selectedURLs == urls,
-                  urls.compactMap({ FileOperationsController.shareReadGeneration($0) }) == epochs else { return }
+                urls.compactMap({ FileOperationsController.shareReadGeneration($0) }) == epochs
+            else { return }
             self.openSelection(with: app, urls: urls, remote: remote)
         }
     }

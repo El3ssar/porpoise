@@ -23,7 +23,10 @@ public enum Migration {
         if !defaults.bool(forKey: settingsKey) {
             let domain = oldDomain as CFString
             if let keys = CFPreferencesCopyKeyList(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String] {
-                for key in keys where key != doneKey && key != settingsKey && key != "compare.recents" && defaults.object(forKey: key) == nil && !key.hasPrefix("NSWindow Frame") {
+                for key in keys
+                where key != doneKey && key != settingsKey && key != "compare.recents" && defaults.object(forKey: key) == nil
+                    && !key.hasPrefix("NSWindow Frame")
+                {
                     if let value = CFPreferencesCopyAppValue(key as CFString, domain) { defaults.set(value, forKey: key) }
                 }
             }
@@ -34,8 +37,9 @@ public enum Migration {
         do {
             if !fm.fileExists(atPath: new.path) {
                 let info: URLResourceValues
-                do { info = try old.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) }
-                catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                do { info = try old.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) } catch let error as CocoaError
+                    where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+                {
                     defaults.set(true, forKey: doneKey)
                     return
                 }
@@ -49,7 +53,7 @@ public enum Migration {
                 try fm.linkItem(at: staged, to: new)
             }
         } catch {
-            return // Leave the migration eligible for a retry at the next launch.
+            return  // Leave the migration eligible for a retry at the next launch.
         }
         defaults.set(true, forKey: doneKey)
     }

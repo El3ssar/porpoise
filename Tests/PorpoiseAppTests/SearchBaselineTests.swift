@@ -44,8 +44,10 @@ private struct Resources {
         guard energy > start.energy else {
             return ["unavailable": "proc_pid_rusage v6 ri_energy_nj did not advance (\(start.energy) to \(energy))"]
         }
-        return ["joules": Double(energy - start.energy) / 1e9,
-                "method": "proc_pid_rusage v6 ri_energy_nj delta for the test process from traversal through UI trials, excluding child processes"]
+        return [
+            "joules": Double(energy - start.energy) / 1e9,
+            "method": "proc_pid_rusage v6 ri_energy_nj delta for the test process from traversal through UI trials, excluding child processes",
+        ]
     }
 }
 
@@ -71,7 +73,8 @@ private struct Harness {
 
     init() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let suite = TestEnvironment.defaultsSuite.value(), suite.range(of: #"^app\.porpoise\.m1\.[a-f0-9]{24}$"#, options: .regularExpression) != nil,
+        guard let suite = TestEnvironment.defaultsSuite.value(),
+            suite.range(of: #"^app\.porpoise\.m1\.[a-f0-9]{24}$"#, options: .regularExpression) != nil,
             let bridge = TestEnvironment.bridge.value(), bridge.range(of: #"^m1-[a-f0-9]{16}$"#, options: .regularExpression) != nil,
             let index = TestEnvironment.testIndexDirectory.value(), let fixture = env["M1_ROOT"],
             let out = env["M1_OUT"], let file = env["M1_SNAPSHOT"],
@@ -95,10 +98,11 @@ private struct Harness {
         guard let temporary = FilePath.existing(fm.temporaryDirectory.path),
             parent.path.hasPrefix(temporary + "/"), FilePath.existing(parent.path) == parent.path
         else { throw MeasurementError("Expected disposable workspace") }
-        try check(root.lastPathComponent == "fixture" && FilePath.existing(root.path) == fixture
-            && directory.path == parent.appendingPathComponent("index").path && FilePath.existing(directory.path) == index
-            && snapshot.path == directory.appendingPathComponent("snapshot.idx").path
-            && output.path == parent.appendingPathComponent("porpoise.json").path && !fm.fileExists(atPath: out),
+        try check(
+            root.lastPathComponent == "fixture" && FilePath.existing(root.path) == fixture
+                && directory.path == parent.appendingPathComponent("index").path && FilePath.existing(directory.path) == index
+                && snapshot.path == directory.appendingPathComponent("snapshot.idx").path
+                && output.path == parent.appendingPathComponent("porpoise.json").path && !fm.fileExists(atPath: out),
             "Unexpected harness layout")
         try check(try fm.contentsOfDirectory(atPath: index).isEmpty, "Index directory must start empty")
         let attributes = try fm.attributesOfItem(atPath: index)
@@ -163,7 +167,7 @@ private func traverse(_ root: URL) throws -> (tree: [String: String], elapsed: D
         let index = SearchIndex(directory: storage, defaults: defaults)
         index.configure(configuration(folder), rebuild: true)
         try await until("scratch build") { index.hasReadySnapshot(for: folder) }
-        _ = index.queuedPaths // drain persistence on the service's serial queue
+        _ = index.queuedPaths  // drain persistence on the service's serial queue
         return index
     }
 
@@ -199,9 +203,11 @@ private func traverse(_ root: URL) throws -> (tree: [String: String], elapsed: D
                 return found == [target.path]
             }
             let elapsed = start.ms
-            rows.append(["tool": "refresh", "backend": "SearchIndex", "query": "addition", "input": "api", "origin": "call",
-                         "state": state, "trial": trial, "first": elapsed, "complete": elapsed,
-                         "paths": try found.map { try relative($0, to: folder) }])
+            rows.append([
+                "tool": "refresh", "backend": "SearchIndex", "query": "addition", "input": "api", "origin": "call",
+                "state": state, "trial": trial, "first": elapsed, "complete": elapsed,
+                "paths": try found.map { try relative($0, to: folder) },
+            ])
         }
         return rows
     }
@@ -219,7 +225,8 @@ private func traverse(_ root: URL) throws -> (tree: [String: String], elapsed: D
         let rect = list.nameTextRect(row).offsetBy(dx: shown.minX - target.minX, dy: shown.minY - target.minY)
             .intersection(list.visibleRect).integral
         guard !rect.isEmpty, let normal = list.bitmapImageRepForCachingDisplay(in: rect),
-            let omitted = list.bitmapImageRepForCachingDisplay(in: rect) else { return false }
+            let omitted = list.bitmapImageRepForCachingDisplay(in: rect)
+        else { return false }
         list.cacheDisplay(in: rect, to: normal)
         list.hiddenItems.insert(row)
         defer { list.hiddenItems.remove(row) }
@@ -254,19 +261,19 @@ private struct Replacement {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         do {
             let header = """
-            #!/bin/sh
-            set -eu
-            cd "${0%/*}"
-            await_file() {
-                count=0
-                while [ ! -f "$1" ]; do
-                    [ -d "$PWD" ] && [ "$count" -lt 1500 ] || exit 1
-                    count=$((count+1))
-                    /bin/sleep 0.01
-                done
-            }
+                #!/bin/sh
+                set -eu
+                cd "${0%/*}"
+                await_file() {
+                    count=0
+                    while [ ! -f "$1" ]; do
+                        [ -d "$PWD" ] && [ "$count" -lt 1500 ] || exit 1
+                        count=$((count+1))
+                        /bin/sleep 0.01
+                    done
+                }
 
-            """
+                """
             let scripts = [
                 earlier: """
                 fd "$@" > batch
@@ -280,7 +287,7 @@ private struct Replacement {
                 : > started
                 await_file drained
                 exec fd "$@"
-                """
+                """,
             ]
             for (path, body) in scripts {
                 try (header + body + "\n").write(toFile: path, atomically: true, encoding: .utf8)
@@ -315,7 +322,8 @@ private struct Replacement {
     func inspectReplacement(_ pane: ViewContainer) {
         if pane.model.searchMatches?.text == "noise"
             || pane.statusBar.displayText.hasPrefix(FileFormat.itemCount(1) + " found.")
-            || (pane.model.isSearching && pane.model.rows.contains { $0.item.name == "noise.txt" }) {
+            || (pane.model.isSearching && pane.model.rows.contains { $0.item.name == "noise.txt" })
+        {
             staleVisible = true
         }
     }
@@ -341,7 +349,8 @@ private struct Replacement {
     func draw(_ pane: ViewContainer, query: String) {
         let model = pane.model
         guard first != nil, model.rowsRevision > beforeFirst, model.searchMatches?.text == query,
-            !model.rows.isEmpty, renderComplete == nil else { return }
+            !model.rows.isEmpty, renderComplete == nil
+        else { return }
         let sorted = complete != nil && model.rowsRevision > beforeFinal && model.rows.count == model.searchResults?.count
         if renderFirst != nil && (!sorted || pane.list.transition != nil) { return }
         pane.layoutSubtreeIfNeeded()
@@ -350,7 +359,9 @@ private struct Replacement {
             if DisplayProbe.drewName(pane.list, row: i) {
                 if renderFirst == nil { renderFirst = origin.ms }
                 if !final { return }
-            } else if final { return }
+            } else if final {
+                return
+            }
         }
         if final { renderComplete = origin.ms }
     }
@@ -366,13 +377,17 @@ private struct Replacement {
             throw MeasurementError("Missing search field editor")
         }
         editor.selectAll(nil)
-        let keys: [Character: UInt16] = ["n": 45, "e": 14, "d": 2, "l": 37, "q": 12, "u": 32, "a": 0,
-                                         "r": 15, "t": 17, "z": 6, "o": 31, "i": 34, "s": 1, "\r": 36]
+        let keys: [Character: UInt16] = [
+            "n": 45, "e": 14, "d": 2, "l": 37, "q": 12, "u": 32, "a": 0,
+            "r": 15, "t": 17, "z": 6, "o": 31, "i": 34, "s": 1, "\r": 36,
+        ]
         let sequence = query + (submit ? "\r" : "")
         for (i, character) in sequence.enumerated() {
-            guard let code = keys[character], let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                characters: String(character), charactersIgnoringModifiers: String(character), isARepeat: false, keyCode: code)
+            guard let code = keys[character],
+                let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: String(character), charactersIgnoringModifiers: String(character), isARepeat: false, keyCode: code)
             else { throw MeasurementError("Cannot create field event") }
             if i == sequence.count - 1 { publication.origin = Origin() }
             editor.interpretKeyEvents([event])
@@ -421,8 +436,9 @@ private struct Replacement {
             reader = Mirror(reflecting: abandoned).descendant("folderSearch") as? FolderSearch
             try await until("held fd batch") { replacement.exists("ready") }
             stale = try replacement.heldPaths(root: root)
-            try check(stale == ["noise.txt"] && reader != nil && pane.statusBar.progress == 0.1
-                && !replacement.exists("delivered"), "Earlier search was not pending")
+            try check(
+                stale == ["noise.txt"] && reader != nil && pane.statusBar.progress == 0.1
+                    && !replacement.exists("delivered"), "Earlier search was not pending")
             active = current
         }
         guard let screen = NSScreen.main else { throw MeasurementError("Missing display") }
@@ -443,15 +459,17 @@ private struct Replacement {
             }
             drainedMs = current.origin.ms
             guard let abandoned = old.runner else { throw MeasurementError("Missing stopped runner") }
-            try check(Mirror(reflecting: abandoned).descendant("stopped") as? Bool == true
-                && !current.staleVisible && current.first == nil && pane.statusBar.progress == 0.1,
+            try check(
+                Mirror(reflecting: abandoned).descendant("stopped") as? Bool == true
+                    && !current.staleVisible && current.first == nil && pane.statusBar.progress == 0.1,
                 "Late batch published before replacement results")
             try Data().write(to: replacement.folder.appendingPathComponent("drained"))
         }
         try await until("\(tool) \(query) \(mode) rendered results") { current.renderComplete != nil }
         guard let runner = current.runner, let dispatch = current.dispatch, let first = current.first,
             let complete = current.complete, let renderFirst = current.renderFirst, let renderComplete = current.renderComplete,
-            let usedIndex = Mirror(reflecting: runner).descendant("usedIndex") as? Bool else {
+            let usedIndex = Mirror(reflecting: runner).descendant("usedIndex") as? Bool
+        else {
             throw MeasurementError("Incomplete runner observations")
         }
         try check(usedIndex == indexed && runner.snippetsMarkContentMatches && runner.queryError == nil, "Unexpected search fallback")
@@ -460,14 +478,17 @@ private struct Replacement {
         try check(paths == results && pane.model.searchMatches?.contents == (query == "quartz"), "Hidden or missing results")
         if replacement != nil {
             current.inspectReplacement(pane)
-            try check(!current.staleVisible && pane.model.searchMatches?.text == query && pane.statusBar.progress == nil
-                && pane.statusBar.displayText.hasPrefix(FileFormat.itemCount(paths.count) + " found."),
+            try check(
+                !current.staleVisible && pane.model.searchMatches?.text == query && pane.statusBar.progress == nil
+                    && pane.statusBar.displayText.hasPrefix(FileFormat.itemCount(paths.count) + " found."),
                 "Late query changed the rows or status")
         }
-        var row: Record = ["tool": tool, "query": query, "state": state, "trial": trial, "input": mode,
-                "backend": usedIndex ? "SearchIndex" : "FolderSearch", "origin": mode == "type" ? "keystroke" : "submit",
-                "dispatch": dispatch, "first": first, "complete": complete, "renderFirst": renderFirst,
-                "renderComplete": renderComplete, "paths": paths]
+        var row: Record = [
+            "tool": tool, "query": query, "state": state, "trial": trial, "input": mode,
+            "backend": usedIndex ? "SearchIndex" : "FolderSearch", "origin": mode == "type" ? "keystroke" : "submit",
+            "dispatch": dispatch, "first": first, "complete": complete, "renderFirst": renderFirst,
+            "renderComplete": renderComplete, "paths": paths,
+        ]
         if let drainedMs {
             try check(dispatch <= drainedMs && drainedMs <= first, "Invalid replacement order")
             row["rejectedPaths"] = stale
@@ -477,8 +498,9 @@ private struct Replacement {
     }
 
     func pair(tool: String, query: String, mode: String, trial: Int) async throws -> [Record] {
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 980, height: 640), styleMask: [.titled],
-                              backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 980, height: 640), styleMask: [.titled],
+            backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let pane = ViewContainer(url: root)
         window.contentView = pane
@@ -515,7 +537,8 @@ private struct Replacement {
         let harness = try Harness()
         let fm = FileManager.default
         let support = Settings.supportFolder.deletingLastPathComponent()
-        let ownsSupport = support.lastPathComponent == "porpoise-test-" + harness.suite.replacingOccurrences(of: ".", with: "-")
+        let ownsSupport =
+            support.lastPathComponent == "porpoise-test-" + harness.suite.replacingOccurrences(of: ".", with: "-")
             && !fm.fileExists(atPath: support.path)
         let scratch = harness.directory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
@@ -542,9 +565,11 @@ private struct Replacement {
                 let observation = try traverse(harness.root)
                 if tree.isEmpty { tree = observation.tree }
                 try check(tree == observation.tree, "Fixture changed")
-                rows.append(["tool": "crawl", "backend": "IndexCrawler", "input": "api", "query": "tree", "origin": "call",
-                             "trial": trial, "state": state, "entries": observation.tree.count,
-                             "first": observation.elapsed, "complete": observation.elapsed, "constructionMs": observation.construction])
+                rows.append([
+                    "tool": "crawl", "backend": "IndexCrawler", "input": "api", "query": "tree", "origin": "call",
+                    "trial": trial, "state": state, "entries": observation.tree.count,
+                    "first": observation.elapsed, "complete": observation.elapsed, "constructionMs": observation.construction,
+                ])
             }
             rows += try await harness.refresh(scratch, trial: trial)
         }
@@ -590,8 +615,9 @@ private struct Replacement {
                             _ = index.queuedPaths
                             loads.append(load.ms)
                             loadFootprints.append([beforeLoad.footprint, try Resources().footprint])
-                            try check(index.status.updated == manifest.updated && index.configuration.roots == [harness.root.path],
-                                      "Index rebuilt instead of loading the saved fixture")
+                            try check(
+                                index.status.updated == manifest.updated && index.configuration.roots == [harness.root.path],
+                                "Index rebuilt instead of loading the saved fixture")
                         }
                         rows += try await harness.pair(tool: tool, query: query, mode: mode, trial: trial)
                     }
@@ -610,17 +636,20 @@ private struct Replacement {
             "buildMs": buildMs, "loadMs": loads.sorted()[(loads.count - 1) / 2], "loadsMs": loads,
             "indexBytes": bytes, "peakBytes": usage.ru_maxrss,
             "buildFootprintBytes": [beforeBuild.footprint, afterBuild.footprint], "loadFootprintBytes": loadFootprints,
-            "memoryMethod": "Darwin getrusage RUSAGE_SELF peak RSS across the whole test. Footprints are proc_pid_rusage v6 ri_phys_footprint before and after build, each load in loadsMs order and each UI search. Process totals exclude fd children.",
+            "memoryMethod":
+                "Darwin getrusage RUSAGE_SELF peak RSS across the whole test. Footprints are proc_pid_rusage v6 ri_phys_footprint before and after build, each load in loadsMs order and each UI search. Process totals exclude fd children.",
             "energy": final.energySince(initial),
-            "buildMethod": "SearchIndex content build through persistence. Median load includes watcher setup and readiness polling."
+            "buildMethod": "SearchIndex content build through persistence. Median load includes watcher setup and readiness polling.",
         ]
         let report: Record = [
             "revision": revision, "versions": versions, "tree": tree, "rows": rows, "costs": costs, "cap": cap,
             "refreshFound": rows.filter { $0["tool"] as? String == "refresh" && ($0["paths"] as? [String])?.count == 1 }.count == 2 * harness.trials,
             "staleRejected": rows.filter { ($0["rejectedPaths"] as? [String]) == ["noise.txt"] }.count == 2 * harness.trials,
             "capScope": "SearchIndex.search only. Folder and UI truncation are untested.",
-            "replacement": "Real fd output held across cancellation. Replacement engine time includes shell startup and waiting for the old reader to drain.",
-            "timing": "Monotonic ms. Dispatch at runner configuration exit. Callbacks observed at synchronous progress writes after sort dispatch. AppKit display-link name bitmap proxy excludes physical scanout. Main-thread KVO, layout and paired cell renders after model changes can delay callbacks and draws."
+            "replacement":
+                "Real fd output held across cancellation. Replacement engine time includes shell startup and waiting for the old reader to drain.",
+            "timing":
+                "Monotonic ms. Dispatch at runner configuration exit. Callbacks observed at synchronous progress writes after sort dispatch. AppKit display-link name bitmap proxy excludes physical scanout. Main-thread KVO, layout and paired cell renders after model changes can delay callbacks and draws.",
         ]
         try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]).write(to: harness.output, options: .atomic)
         print("M1-completed")

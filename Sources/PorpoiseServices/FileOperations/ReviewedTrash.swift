@@ -22,7 +22,7 @@ public struct ReviewedTrash {
             func validate(_ from: URL, _ to: URL) throws {
                 let original = destinations[from] == to ? to : from
                 guard (destinations[from] == to || destinations[to] == from),
-                      let item = originals[original], item.identity == TrashIdentity(from)
+                    let item = originals[original], item.identity == TrashIdentity(from)
                 else { throw ReviewedTrash.changed(from) }
             }
             for pair in pairs { try validate(pair.inTrash, pair.original) }
@@ -82,8 +82,9 @@ public struct ReviewedTrash {
             let snapshot: JobJournal.Fingerprint
             init(_ url: URL) throws {
                 guard let identity = TrashIdentity(url), let entry = try? PhysicalTreeScanner.entry(url), !entry.symlink,
-                      let snapshot = JobJournal.Fingerprint.snapshot(url),
-                      identity == TrashIdentity(url), try PhysicalTreeScanner.entry(url) == entry else { throw ReviewedTrash.changed(url) }
+                    let snapshot = JobJournal.Fingerprint.snapshot(url),
+                    identity == TrashIdentity(url), try PhysicalTreeScanner.entry(url) == entry
+                else { throw ReviewedTrash.changed(url) }
                 self.identity = identity
                 self.entry = entry
                 self.snapshot = snapshot
@@ -139,15 +140,16 @@ public struct ReviewedTrash {
             for file in chosen {
                 let url = file.entry.url
                 guard file.entry.identity == items.items[url]?.entry.identity,
-                      file.entry.identity != keeper.entry.identity else { throw FileChecksumError.unsafeReview }
+                    file.entry.identity != keeper.entry.identity
+                else { throw FileChecksumError.unsafeReview }
                 keepers[url] = (keeper, group.digest)
             }
         }
         return Self(items) { url, token in
             guard let (keeper, digest) = keepers[url], let item = items.items[url],
-                  try FileChecksums.digest(url, expected: item.entry, cancellation: token) == digest,
-                  try FileChecksums.digest(keeper.entry.url, expected: keeper.entry, cancellation: token) == digest,
-                  try PhysicalTreeScanner.entry(keeper.entry.url).identity == keeper.entry.identity
+                try FileChecksums.digest(url, expected: item.entry, cancellation: token) == digest,
+                try FileChecksums.digest(keeper.entry.url, expected: keeper.entry, cancellation: token) == digest,
+                try PhysicalTreeScanner.entry(keeper.entry.url).identity == keeper.entry.identity
             else { throw FileChecksumError.unsafeReview }
         }
     }
@@ -170,7 +172,8 @@ public struct ReviewedTrash {
         var entries = originals.items
         for item in related {
             guard let captured = candidates.items[item.url], captured.entry == item.entry,
-                  entries[item.url] == nil else { throw changed(item.url) }
+                entries[item.url] == nil
+            else { throw changed(item.url) }
             entries[item.url] = captured
         }
         let urls = related.map(\.url) + originals.urls
@@ -181,8 +184,9 @@ public struct ReviewedTrash {
             try token.check()
             for app in apps {
                 guard installed.applications.contains(app),
-                      let original = originals.urls.first(where: { $0.standardizedFileURL.path == app.url.standardizedFileURL.path }),
-                      let evidence = originals.items[original] else { throw changed(app.url) }
+                    let original = originals.urls.first(where: { $0.standardizedFileURL.path == app.url.standardizedFileURL.path }),
+                    let evidence = originals.items[original]
+                else { throw changed(app.url) }
                 try evidence.check()
             }
             _ = try AppCleanupScanner.validate([item], applications: apps, installed: installed)

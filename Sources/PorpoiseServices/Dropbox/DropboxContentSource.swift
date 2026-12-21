@@ -69,7 +69,8 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
     ) async throws {
         guard let client, item.ref.account == accountID else { throw CloudContentError.unsupported }
         let fresh = try await client.metadata(item.ref.item)
-        guard fresh.tag == "file", fresh.rev == item.revision, fresh.size == item.size, fresh.contentHash.map(CloudChecksum.dropbox) == item.checksum else { throw CloudContentError.changed }
+        guard fresh.tag == "file", fresh.rev == item.revision, fresh.size == item.size, fresh.contentHash.map(CloudChecksum.dropbox) == item.checksum
+        else { throw CloudContentError.changed }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.appendingPathExtension("dropbox-operation"), item: item)
         if try await CloudStagedDownload.reuseVerified(item, partial: partial, refresh: { self.remoteItem(try await client.metadata(fresh.id)) }) {

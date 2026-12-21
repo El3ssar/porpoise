@@ -60,8 +60,7 @@ public final class FileJob: @unchecked Sendable {
     package var shareCheck: ((String, URL, URL) throws -> Void)?
     package private(set) var lostShare = false
     private func checkShare(_ point: String, _ source: URL, _ target: URL) throws {
-        do { try shareCheck?(point, source, target) }
-        catch { lostShare = true; throw error }
+        do { try shareCheck?(point, source, target) } catch { lostShare = true; throw error }
     }
     /// Recheck the resolved path on the worker. Returns whether to use the cross-volume path.
     package var validateTransfer: ((_ index: Int, _ source: URL, _ target: URL, _ replacing: Bool) throws -> Bool)?
@@ -135,9 +134,9 @@ public final class FileJob: @unchecked Sendable {
         for parent in mergeParents {
             var current = stat()
             guard lstat(parent.url.path, &current) == 0, current.st_mode & S_IFMT == S_IFDIR,
-                  current.st_dev == parent.identity.st_dev, current.st_ino == parent.identity.st_ino,
-                  current.st_birthtimespec.tv_sec == parent.identity.st_birthtimespec.tv_sec,
-                  current.st_birthtimespec.tv_nsec == parent.identity.st_birthtimespec.tv_nsec
+                current.st_dev == parent.identity.st_dev, current.st_ino == parent.identity.st_ino,
+                current.st_birthtimespec.tv_sec == parent.identity.st_birthtimespec.tv_sec,
+                current.st_birthtimespec.tv_nsec == parent.identity.st_birthtimespec.tv_nsec
             else { throw FileOperationError.failed("A folder changed during the merge. Review the files before continuing.") }
         }
     }
@@ -429,7 +428,8 @@ public final class FileJob: @unchecked Sendable {
             return src
         }
         if renameOnly.remove(src) != nil,
-            Self.itemExists(at: folder.appendingPathComponent(src.lastPathComponent)) || (transferPlan.isEmpty ? !Self.sameVolume(src, folder) : transferPlan[currentIndex].crossVolume)
+            Self.itemExists(at: folder.appendingPathComponent(src.lastPathComponent))
+                || (transferPlan.isEmpty ? !Self.sameVolume(src, folder) : transferPlan[currentIndex].crossVolume)
         {
             // A target or mount may have changed since preparation; recover the full conflict/copy inventory.
             sizes[src] = nil
@@ -695,8 +695,7 @@ public final class FileJob: @unchecked Sendable {
             try? fm.removeItem(at: dest)
         }
         try staging?.pin()
-        do { try checkShare("publication", src, target) }
-        catch {
+        do { try checkShare("publication", src, target) } catch {
             staging?.discardIfUnchanged()
             throw error
         }
@@ -1117,7 +1116,9 @@ public final class FileJob: @unchecked Sendable {
         guard lstat(url.path, &st) == 0 else { inventoryCountsComplete = false; return 0 }
         if let target, Self.itemExists(at: target), !FilePath.sameItem(url, target) {
             knownConflicts.insert(url)
-            if st.st_mode & S_IFMT != S_IFDIR, inventoryMethod != .content, let source = Self.transferItem(url), let destination = Self.transferItem(target) {
+            if st.st_mode & S_IFMT != S_IFDIR, inventoryMethod != .content, let source = Self.transferItem(url),
+                let destination = Self.transferItem(target)
+            {
                 let status = TransferComparator.statusOf(
                     TransferComparison.entry(source), TransferComparison.entry(destination), options: comparisonOptions)
                 if status == .same { identicalItems += 1 } else { differentItems += 1 }
@@ -1172,7 +1173,6 @@ extension FileActions {
     }
 }
 
-
 /// Cleanup must not follow the original path after the export disappears.
 /// Pin the directory before copying and the private file before publication.
 private final class ShareStaging {
@@ -1200,11 +1200,12 @@ private final class ShareStaging {
     func discardIfUnchanged() {
         var current = stat()
         guard descriptor >= 0, pinned.st_mode & S_IFMT == S_IFREG, pinned.st_nlink == 1,
-              fstatat(folder, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-              current.st_dev == pinned.st_dev, current.st_ino == pinned.st_ino,
-              current.st_size == pinned.st_size, current.st_mode == pinned.st_mode, current.st_nlink == 1,
-              current.st_ctimespec.tv_sec == pinned.st_ctimespec.tv_sec,
-              current.st_ctimespec.tv_nsec == pinned.st_ctimespec.tv_nsec else { return }
+            fstatat(folder, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+            current.st_dev == pinned.st_dev, current.st_ino == pinned.st_ino,
+            current.st_size == pinned.st_size, current.st_mode == pinned.st_mode, current.st_nlink == 1,
+            current.st_ctimespec.tv_sec == pinned.st_ctimespec.tv_sec,
+            current.st_ctimespec.tv_nsec == pinned.st_ctimespec.tv_nsec
+        else { return }
         _ = unlinkat(folder, name, 0)
     }
 }

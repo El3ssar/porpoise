@@ -70,7 +70,8 @@ final class Thumbnails {
     private func key(_ item: FileItem, _ size: CGFloat, epoch: UInt64? = nil) -> String {
         // The whole URL for remote items: the same path on two servers is two files.
         let epoch = epoch ?? FileOperationsController.shareReadGeneration(item.url) ?? UInt64.max
-        return "\(epoch)|\(item.url.isFileURL ? item.url.path : item.url.absoluteString)|\(item.modificationDate?.timeIntervalSince1970 ?? 0)|\(Int(Self.bucket(size)))"
+        return
+            "\(epoch)|\(item.url.isFileURL ? item.url.path : item.url.absoluteString)|\(item.modificationDate?.timeIntervalSince1970 ?? 0)|\(Int(Self.bucket(size)))"
     }
 
     /// Any already-made preview of the item (nearest size first), shown while the right size is generated.
@@ -191,7 +192,8 @@ final class Thumbnails {
         beforeMediaCheck?("folderPublish", item.url)
         let urls = candidates.map(\.url)
         guard FileOperationsController.shareReadGeneration(item.url) == epoch,
-              urls.allSatisfy({ FileOperationsController.shareReadGeneration($0) == epoch }) else { return nil }
+            urls.allSatisfy({ FileOperationsController.shareReadGeneration($0) == epoch })
+        else { return nil }
         if epoch != 0 { collageInputs[item.url.path] = urls }
         willStoreCollage?(item.url, img)
         folderCache.setObject(img, forKey: key as NSString, cost: Self.cost(of: img))
@@ -226,12 +228,14 @@ final class Thumbnails {
                     func permit(_ stage: String, _ path: URL) -> Bool {
                         barrier?(stage, path)
                         guard !cancellation.isSet, FileOperationsController.shareReadGeneration(path) == epoch,
-                              FileOperationsController.allowsShareRead(path, kind: stage) else { valid = false; return false }
+                            FileOperationsController.allowsShareRead(path, kind: stage)
+                        else { valid = false; return false }
                         return true
                     }
                     if permit("folderOpen", url) {
-                        let names = Self.firstNames(in: url, count: 80, cancelled: { cancellation.isSet },
-                                                    mayRead: { permit("folderEntry", url) })
+                        let names = Self.firstNames(
+                            in: url, count: 80, cancelled: { cancellation.isSet },
+                            mayRead: { permit("folderEntry", url) })
                         for name in names {
                             let child = url.appendingPathComponent(name, isDirectory: false)
                             guard valid, permit("folderChild", child) else { break }
@@ -250,7 +254,8 @@ final class Thumbnails {
                         guard completed else { return }
                         barrier?("folderCandidates", url)
                         guard FileOperationsController.shareReadGeneration(url) == epoch,
-                              files.allSatisfy({ FileOperationsController.shareReadGeneration($0.url) == epoch }) else { return }
+                            files.allSatisfy({ FileOperationsController.shareReadGeneration($0.url) == epoch })
+                        else { return }
                         if self.folderCandidates.count > Self.maxRemembered / 10 { self.folderCandidates.removeAll() }
                         self.folderCandidates[version] = Array(files.filter(Self.wantsPreview).prefix(8))
                         NotificationCenter.default.post(name: Thumbnails.ready, object: url)
@@ -313,8 +318,10 @@ final class Thumbnails {
 
     /// A frame a few seconds in (or the first one for short clips), scaled to fit `size` pixels. ffmpeg is stopped
     /// once `isCancelled` says so.
-    static func ffmpegFrame(_ url: URL, size: CGFloat, timeout: TimeInterval = 15, epoch: UInt64? = nil,
-                            isCancelled: @escaping () -> Bool = { false }) -> NSImage? {
+    static func ffmpegFrame(
+        _ url: URL, size: CGFloat, timeout: TimeInterval = 15, epoch: UInt64? = nil,
+        isCancelled: @escaping () -> Bool = { false }
+    ) -> NSImage? {
         guard let original = epoch ?? FileOperationsController.shareReadGeneration(url), let ff = VideoPreview.ffmpeg else { return nil }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("porpoise-frame-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: out) }
@@ -359,7 +366,8 @@ final class Thumbnails {
         let dropped = { [weak self] in _ = self?.pending.remove(k) }
         if item.url.isFileURL {
             scheduler.submit(
-                k, lane: .preview, interest: interest, body: { [weak self] job in self?.generate(job, for: item, file: item.url, size: size, epoch: epoch) },
+                k, lane: .preview, interest: interest,
+                body: { [weak self] job in self?.generate(job, for: item, file: item.url, size: size, epoch: epoch) },
                 dropped: dropped)
         } else {
             // A cloud service's thumbnail, or (Settings › Previews › remote files) a temporary copy of a server's file
@@ -440,9 +448,13 @@ final class Thumbnails {
         if let t = item.utType, t.conforms(to: .audio), !t.conforms(to: .movie) {
             let task = Task {
                 let data: Data?
-                if !valid("audio") { data = nil }
-                else if let renderer, item.url.isFileURL { data = renderer("audio", file) }
-                else { data = await AudioArtwork.load(file) }
+                if !valid("audio") {
+                    data = nil
+                } else if let renderer, item.url.isFileURL {
+                    data = renderer("audio", file)
+                } else {
+                    data = await AudioArtwork.load(file)
+                }
                 await MainActor.run { finish(data.flatMap(NSImage.init(data:))) }
             }
             job.onCancel { task.cancel() }
@@ -453,8 +465,9 @@ final class Thumbnails {
         let deliver: (NSImage?) -> Void = { image in
             DispatchQueue.main.async {
                 if image == nil, !job.isCancelled, VideoPreview.isVideoExtension(item.fileExtension),
-                   item.url.isFileURL, renderer != nil || VideoPreview.ffmpeg != nil,
-                   self.key(item, size) == k {
+                    item.url.isFileURL, renderer != nil || VideoPreview.ffmpeg != nil,
+                    self.key(item, size) == k
+                {
                     self.scheduler.hand(
                         job, to: .video, body: { [weak self] job in self?.extractFrame(job, for: item, size: gen * scale, epoch: epoch) },
                         dropped: { [weak self] in _ = self?.pending.remove(k) })
@@ -481,9 +494,13 @@ final class Thumbnails {
         DispatchQueue(label: "porpoise.thumbnails.video", qos: .utility).async { [weak self] in
             barrier?("frame", url)
             let img: NSImage?
-            if cancelled.isSet || epoch != FileOperationsController.shareReadGeneration(url) { img = nil }
-            else if let renderer { img = NSImage(data: renderer("frame", url)) }
-            else { img = Self.ffmpegFrame(url, size: size, epoch: epoch) { cancelled.isSet } }
+            if cancelled.isSet || epoch != FileOperationsController.shareReadGeneration(url) {
+                img = nil
+            } else if let renderer {
+                img = NSImage(data: renderer("frame", url))
+            } else {
+                img = Self.ffmpegFrame(url, size: size, epoch: epoch) { cancelled.isSet }
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard !job.isCancelled else { self.finishCancelled(job); return }

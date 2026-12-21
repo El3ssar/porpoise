@@ -5,8 +5,10 @@ import Testing
 @testable import PorpoiseServices
 
 struct DocumentExtractionTests {
-    private func scan(_ file: URL, _ query: String = "Harbor", regex: Bool = false,
-                      reader: DocumentReader.Selection, cancelled: () -> Bool = { false }) -> ContentScanResult {
+    private func scan(
+        _ file: URL, _ query: String = "Harbor", regex: Bool = false,
+        reader: DocumentReader.Selection, cancelled: () -> Bool = { false }
+    ) -> ContentScanResult {
         ContentScanner.scan(file, query: query, regex: regex, reader: reader, cancelled: cancelled)
     }
 
@@ -28,26 +30,37 @@ struct DocumentExtractionTests {
         let missing = scan(file, reader: .none)
         expectSkip(missing)
         #expect(missing.skipReason?.contains("reader") == true)
-        expectSkip(scan(file, reader: .custom { _, _, emit in
-            try emit("Harbor")
-            throw CocoaError(.fileReadCorruptFile)
-        }))
-        expectSkip(scan(file, reader: .custom { _, _, emit in
-            for _ in 0...DocumentReader.pageLimit { try emit("Harbor") }
-        }))
-        expectSkip(scan(file, reader: .custom { _, _, emit in
-            try emit("Harbor")
-            try emit(String(repeating: "a", count: DocumentBody.limit))
-        }))
+        expectSkip(
+            scan(
+                file,
+                reader: .custom { _, _, emit in
+                    try emit("Harbor")
+                    throw CocoaError(.fileReadCorruptFile)
+                }))
+        expectSkip(
+            scan(
+                file,
+                reader: .custom { _, _, emit in
+                    for _ in 0...DocumentReader.pageLimit { try emit("Harbor") }
+                }))
+        expectSkip(
+            scan(
+                file,
+                reader: .custom { _, _, emit in
+                    try emit("Harbor")
+                    try emit(String(repeating: "a", count: DocumentBody.limit))
+                }))
     }
 
     @Test func changedDuringExtraction() throws {
         let scratch = try Scratch()
         let file = try scratch.file("edit.pdf", "%PDF-1.4\n%%EOF")
-        let result = scan(file, reader: .custom { _, _, emit in
-            try emit("Harbor")
-            try Data("replacement".utf8).write(to: file, options: .atomic)
-        })
+        let result = scan(
+            file,
+            reader: .custom { _, _, emit in
+                try emit("Harbor")
+                try Data("replacement".utf8).write(to: file, options: .atomic)
+            })
         expectSkip(result)
         #expect(result.skipReason?.contains("changed") == true)
     }
@@ -68,7 +81,8 @@ struct DocumentExtractionTests {
     @Test(arguments: ["\n", "\r", "\r\n"])
     func textEditParagraphs(_ newline: String) throws {
         let scratch = try Scratch()
-        let text = #"{\rtf1\ansi{\fonttbl{\f0 \'81\'40;}}{\info \'8d}one"# + "\\" + newline
+        let text =
+            #"{\rtf1\ansi{\fonttbl{\f0 \'81\'40;}}{\info \'8d}one"# + "\\" + newline
             + #"t\u119\'90o}"#
         let file = try scratch.file("text.rtf", text)
         #expect(scan(file, "one\ntwo", reader: .none).snippet?.contains("one\ntwo") == true)
@@ -150,12 +164,15 @@ struct DocumentExtractionTests {
         let scratch = try Scratch()
         let file = try scratch.file("padded.pdf", " \n%PDF-1.4\n%%EOF" + String(repeating: " ", count: 2048))
         let stop = DispatchSemaphore(value: 0)
-        let result = scan(file, reader: .custom { _, _, emit in
-            try emit("Harbor")
-            stop.signal()
-            try emit("Second")
-            Issue.record("A cancelled page was accepted")
-        }) {
+        let result = scan(
+            file,
+            reader: .custom { _, _, emit in
+                try emit("Harbor")
+                stop.signal()
+                try emit("Second")
+                Issue.record("A cancelled page was accepted")
+            }
+        ) {
             stop.wait(timeout: .now()) == .success
         }
         #expect(result.snippet == nil && result.skipReason == nil)
@@ -196,11 +213,14 @@ struct DocumentExtractionTests {
         }
         // All slots are held. The next scan must poll cancellation before doing I/O.
         var polls = 0
-        let result = DocumentText.scan(fd: -1, size: 1, ext: ext, reader: .none,
-                                       query: "x", regex: false, gates: gates, cancelled: {
-            polls += 1
-            return polls >= 3
-        }) { _, _ in
+        let result = DocumentText.scan(
+            fd: -1, size: 1, ext: ext, reader: .none,
+            query: "x", regex: false, gates: gates,
+            cancelled: {
+                polls += 1
+                return polls >= 3
+            }
+        ) { _, _ in
             Issue.record("Read past the extraction concurrency limit")
             return 0
         }
@@ -254,15 +274,15 @@ struct DocumentExtractionTests {
         [
             "[Content_Types].xml": types("word/document.xml", "wordprocessingml.document"),
             "_rels/.rels": """
-                <Relationships><Relationship Id="main" Type="officeDocument" Target="word/document.xml"/>
-                <Relationship Id="link" Type="hyperlink" TargetMode="External" Target="https://example.invalid/Decoy"/>
-                </Relationships>
-                """,
+            <Relationships><Relationship Id="main" Type="officeDocument" Target="word/document.xml"/>
+            <Relationship Id="link" Type="hyperlink" TargetMode="External" Target="https://example.invalid/Decoy"/>
+            </Relationships>
+            """,
             "word/document.xml": """
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-                <w:body><w:p>\(properties)<w:r><w:t>Har</w:t></w:r><w:r><w:t>bor</w:t></w:r>\(xml)</w:p></w:body></w:document>
-                """,
-            "docProps/core.xml": "<title>Decoy</title>"
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p>\(properties)<w:r><w:t>Har</w:t></w:r><w:r><w:t>bor</w:t></w:r>\(xml)</w:p></w:body></w:document>
+            """,
+            "docProps/core.xml": "<title>Decoy</title>",
         ]
     }
 
@@ -273,26 +293,28 @@ struct DocumentExtractionTests {
         let rel = schema + "officeDocument/2006/relationships"
         let ns = schema + "spreadsheetml/2006/main"
         let files = [
-            "[Content_Types].xml": types(main, "spreadsheetml.sheet").replacingOccurrences(of: "</Types>", with: """
-                <Override PartName="/data/one.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-                </Types>
-                """),
+            "[Content_Types].xml": types(main, "spreadsheetml.sheet").replacingOccurrences(
+                of: "</Types>",
+                with: """
+                    <Override PartName="/data/one.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                    </Types>
+                    """),
             "_rels/.rels": """
-                <Relationships xmlns="\(schema)package/2006/relationships">
-                <Relationship Id="main" Type="\(rel)/officeDocument" Target="/\(main)"/></Relationships>
-                """,
+            <Relationships xmlns="\(schema)package/2006/relationships">
+            <Relationship Id="main" Type="\(rel)/officeDocument" Target="/\(main)"/></Relationships>
+            """,
             main: """
-                <workbook xmlns="\(ns)" xmlns:r="\(rel)"><sheets>
-                <sheet name="First" sheetId="1" r:id="sheet"/></sheets></workbook>
-                """,
+            <workbook xmlns="\(ns)" xmlns:r="\(rel)"><sheets>
+            <sheet name="First" sheetId="1" r:id="sheet"/></sheets></workbook>
+            """,
             "books/_rels/second.xml.rels": """
-                <Relationships xmlns="\(schema)package/2006/relationships">
-                <Relationship Id="sheet" Type="\(rel)/worksheet" Target="../data/one.xml"/></Relationships>
-                """,
+            <Relationships xmlns="\(schema)package/2006/relationships">
+            <Relationship Id="sheet" Type="\(rel)/worksheet" Target="../data/one.xml"/></Relationships>
+            """,
             "data/one.xml": """
-                <worksheet xmlns="\(ns)"><sheetData><row r="1">
-                <c r="A1" t="inlineStr"><is><t>Harbor</t></is></c></row></sheetData></worksheet>
-                """
+            <worksheet xmlns="\(ns)"><sheetData><row r="1">
+            <c r="A1" t="inlineStr"><is><t>Harbor</t></is></c></row></sheetData></worksheet>
+            """,
         ]
         let file = try pack(scratch, "xlsx", files)
         #expect(scan(file, reader: .none).snippet?.contains("Harbor") == true)
@@ -300,9 +322,11 @@ struct DocumentExtractionTests {
 
     @Test func wordTabStopsDoNotIndentParagraphs() throws {
         let scratch = try Scratch()
-        let files = word("<w:r><w:tab/><w:t>7462</w:t></w:r>", properties: """
-            <w:pPr><w:tabs><w:tab w:val="right" w:pos="1440"/></w:tabs></w:pPr>
-            """)
+        let files = word(
+            "<w:r><w:tab/><w:t>7462</w:t></w:r>",
+            properties: """
+                <w:pPr><w:tabs><w:tab w:val="right" w:pos="1440"/></w:tabs></w:pPr>
+                """)
         let file = try pack(scratch, "docx", files)
         let hit = scan(file, "^Harbor", regex: true, reader: .none)
         #expect(hit.snippet?.contains("Harbor\t7462") == true)
@@ -310,10 +334,13 @@ struct DocumentExtractionTests {
 
     @Test func inlineRunsAndExternalLinks() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "docx", word("""
-            <w:r><w:rPr><w:vanish/></w:rPr><w:t>Decoy</w:t></w:r>
-            <w:r><w:t> 7462</w:t></w:r>
-            """))
+        let file = try pack(
+            scratch, "docx",
+            word(
+                """
+                <w:r><w:rPr><w:vanish/></w:rPr><w:t>Decoy</w:t></w:r>
+                <w:r><w:t> 7462</w:t></w:r>
+                """))
         #expect(scan(file, reader: .none).snippet?.contains("Harbor 7462") == true)
         let miss = scan(file, "Decoy", reader: .none)
         #expect(miss.snippet == nil && miss.skipReason == nil)
@@ -321,20 +348,24 @@ struct DocumentExtractionTests {
 
     @Test func onlyCurrentRunPropertiesHideText() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "docx", word("""
-            <w:r><w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr>
-            <w:t>Current</w:t></w:r>
-            <w:r><w:drawing><w:txbxContent><w:p>
-            <w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>
-            <w:r><w:t>Textbox</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>
-            """))
+        let file = try pack(
+            scratch, "docx",
+            word(
+                """
+                <w:r><w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr>
+                <w:t>Current</w:t></w:r>
+                <w:r><w:drawing><w:txbxContent><w:p>
+                <w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>
+                <w:r><w:t>Textbox</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>
+                """))
         #expect(scan(file, "Current", reader: .none).snippet != nil)
         #expect(scan(file, "Textbox", reader: .none).snippet != nil)
     }
 
     @Test func externalHeaderCannotSelectLocalPart() throws {
         let scratch = try Scratch()
-        var files = word("""
+        var files = word(
+            """
             <w:sectPr xmlns:r="urn:relationships"><w:headerReference r:id="h"/></w:sectPr>
             """)
         files["word/_rels/document.xml.rels"] = """
@@ -366,17 +397,19 @@ struct DocumentExtractionTests {
 
     @Test func inlineImageDescriptionsAreNotParagraphText() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "odt", [
-            "mimetype": "application/vnd.oasis.opendocument.text",
-            "META-INF/manifest.xml": "<manifest/>",
-            "content.xml": """
+        let file = try pack(
+            scratch, "odt",
+            [
+                "mimetype": "application/vnd.oasis.opendocument.text",
+                "META-INF/manifest.xml": "<manifest/>",
+                "content.xml": """
                 <document-content xmlns:draw="urn:draw" xmlns:text="urn:text"
                     xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0">
                 <body><text><text:p>Har<draw:frame><draw:image/><svg:title>Decoy</svg:title>
                 <svg:desc>Decoy description</svg:desc></draw:frame>bor</text:p></text></body>
                 </document-content>
-                """
-        ])
+                """,
+            ])
         #expect(scan(file, reader: .none).snippet?.contains("Harbor") == true)
         let miss = scan(file, "Decoy", reader: .none)
         #expect(miss.snippet == nil && miss.skipReason == nil)
@@ -384,11 +417,13 @@ struct DocumentExtractionTests {
 
     @Test func encryptedOpenDocumentCannotPublishPlaintext() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "odt", [
-            "mimetype": "application/vnd.oasis.opendocument.text",
-            "META-INF/manifest.xml": "<manifest><file-entry><encryption-data/></file-entry></manifest>",
-            "content.xml": "<document-content><body><text><p>Harbor</p></text></body></document-content>"
-        ])
+        let file = try pack(
+            scratch, "odt",
+            [
+                "mimetype": "application/vnd.oasis.opendocument.text",
+                "META-INF/manifest.xml": "<manifest><file-entry><encryption-data/></file-entry></manifest>",
+                "content.xml": "<document-content><body><text><p>Harbor</p></text></body></document-content>",
+            ])
         let result = scan(file, reader: .none)
         expectSkip(result)
         #expect(result.skipReason?.contains("Encrypted") == true)
@@ -405,17 +440,19 @@ struct DocumentExtractionTests {
 
     @Test func workbookOrderAndReferencedStringsOnly() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "xlsx", [
-            "[Content_Types].xml": types("xl/workbook.xml", "spreadsheetml.sheet"),
-            "_rels/.rels": """
+        let file = try pack(
+            scratch, "xlsx",
+            [
+                "[Content_Types].xml": types("xl/workbook.xml", "spreadsheetml.sheet"),
+                "_rels/.rels": """
                 <Relationships><Relationship Id="main" Type="officeDocument" Target="xl/workbook.xml"/></Relationships>
                 """,
-            "xl/workbook.xml": """
+                "xl/workbook.xml": """
                 <workbook xmlns:rel="urn:relationships"><sheets><sheet rel:id="b"/><sheet rel:id="chart"/>
                 <sheet rel:id="dialog"/><sheet rel:id="a"/><sheet rel:id="hidden" state="veryHidden"/></sheets></workbook>
                 """,
-            "customXml/item1.xml": "<text>Decoy</text>",
-            "xl/_rels/workbook.xml.rels": """
+                "customXml/item1.xml": "<text>Decoy</text>",
+                "xl/_rels/workbook.xml.rels": """
                 <Relationships>
                 <Relationship Id="custom" Type="customXml" Target="../customXml/item1.xml"/>
                 <Relationship Id="strings" Type="sharedStrings" Target="sharedStrings.xml"/>
@@ -425,18 +462,20 @@ struct DocumentExtractionTests {
                 <Relationship Id="hidden" Type="worksheet" Target="worksheets/hidden.xml"/>
                 <Relationship Id="b" Type="worksheet" Target="worksheets/sheet2.xml"/></Relationships>
                 """,
-            "xl/worksheets/hidden.xml": "<worksheet><sheetData><row><c><v>Decoy</v></c></row></sheetData></worksheet>",
-            "xl/sharedStrings.xml": "<sst><si><t>Decoy</t></si><si><r><t>Har</t></r><r><t>bor</t></r></si></sst>",
-            "xl/worksheets/sheet1.xml": "<worksheet><sheetData><row><c t=\"s\"><v>1</v></c></row></sheetData></worksheet>",
-            "xl/worksheets/sheet2.xml": "<worksheet><sheetData><row hidden=\"1\"><c><v>Decoy</v></c></row><row><c><v>7462</v></c></row></sheetData></worksheet>"
-        ])
+                "xl/worksheets/hidden.xml": "<worksheet><sheetData><row><c><v>Decoy</v></c></row></sheetData></worksheet>",
+                "xl/sharedStrings.xml": "<sst><si><t>Decoy</t></si><si><r><t>Har</t></r><r><t>bor</t></r></si></sst>",
+                "xl/worksheets/sheet1.xml": "<worksheet><sheetData><row><c t=\"s\"><v>1</v></c></row></sheetData></worksheet>",
+                "xl/worksheets/sheet2.xml":
+                    "<worksheet><sheetData><row hidden=\"1\"><c><v>Decoy</v></c></row><row><c><v>7462</v></c></row></sheetData></worksheet>",
+            ])
         #expect(scan(file, reader: .none).snippet?.contains("7462\t\nHarbor") == true)
         #expect(scan(file, "Decoy", reader: .none).snippet == nil)
     }
 
     @Test func relatedWordParts() throws {
         let scratch = try Scratch()
-        var files = word("""
+        var files = word(
+            """
             <x:r xmlns:x="urn:word"><x:rPr><x:vanish x:val="off"/></x:rPr><x:t>Visible</x:t>
             <x:footnoteReference x:id="1"/><x:endnoteReference x:id="2"/></x:r>
             <w:sectPr xmlns:rel="urn:relationships"><w:headerReference rel:id="h"/>
@@ -471,28 +510,30 @@ struct DocumentExtractionTests {
 
     @Test func presentationOrderFieldsAndHiddenSlides() throws {
         let scratch = try Scratch()
-        let file = try pack(scratch, "pptx", [
-            "[Content_Types].xml": types("ppt/presentation.xml", "presentationml.presentation"),
-            "_rels/.rels": """
+        let file = try pack(
+            scratch, "pptx",
+            [
+                "[Content_Types].xml": types("ppt/presentation.xml", "presentationml.presentation"),
+                "_rels/.rels": """
                 <Relationships><Relationship Id="main" Type="officeDocument" Target="ppt/presentation.xml"/></Relationships>
                 """,
-            "ppt/presentation.xml": """
+                "ppt/presentation.xml": """
                 <presentation xmlns:rel="urn:relationships"><sldIdLst>
                 <sldId id="256" rel:id="b"/><sldId id="257" rel:id="c"/><sldId id="258" rel:id="a"/>
                 </sldIdLst></presentation>
                 """,
-            "customXml/item1.xml": "<text>Decoy</text>",
-            "ppt/_rels/presentation.xml.rels": """
+                "customXml/item1.xml": "<text>Decoy</text>",
+                "ppt/_rels/presentation.xml.rels": """
                 <Relationships>
                 <Relationship Id="custom" Type="customXml" Target="../customXml/item1.xml"/>
                 <Relationship Id="a" Type="slide" Target="slides/one.xml"/>
                 <Relationship Id="b" Type="slide" Target="slides/two.xml"/>
                 <Relationship Id="c" Type="slide" Target="slides/three.xml"/></Relationships>
                 """,
-            "ppt/slides/one.xml": "<sld><cSld><p><r><t>Har</t></r><fld><t>bor</t></fld></p></cSld></sld>",
-            "ppt/slides/two.xml": "<sld><cSld><p><r><t>First</t></r></p></cSld></sld>",
-            "ppt/slides/three.xml": "<sld show=\"0\"><cSld><p><r><t>Decoy</t></r></p></cSld></sld>"
-        ])
+                "ppt/slides/one.xml": "<sld><cSld><p><r><t>Har</t></r><fld><t>bor</t></fld></p></cSld></sld>",
+                "ppt/slides/two.xml": "<sld><cSld><p><r><t>First</t></r></p></cSld></sld>",
+                "ppt/slides/three.xml": "<sld show=\"0\"><cSld><p><r><t>Decoy</t></r></p></cSld></sld>",
+            ])
         #expect(scan(file, reader: .none).snippet?.contains("First\nHarbor") == true)
         #expect(scan(file, "Decoy", reader: .none).snippet == nil)
     }
@@ -500,14 +541,16 @@ struct DocumentExtractionTests {
     @Test func discardedParagraphsStillConsumeExpansionBudget() throws {
         let scratch = try Scratch()
         let hidden = #"<p><s t:c="4096"/><hidden-paragraph t:is-hidden="true"/></p>"#
-        let file = try pack(scratch, "odt", [
-            "mimetype": "application/vnd.oasis.opendocument.text",
-            "META-INF/manifest.xml": "<manifest/>",
-            "content.xml": """
+        let file = try pack(
+            scratch, "odt",
+            [
+                "mimetype": "application/vnd.oasis.opendocument.text",
+                "META-INF/manifest.xml": "<manifest/>",
+                "content.xml": """
                 <document-content xmlns:t="urn:text"><body><text><p>Harbor</p>
                 \(String(repeating: hidden, count: 1024))</text></body></document-content>
-                """
-        ], store: true)
+                """,
+            ], store: true)
         let result = scan(file, reader: .none)
         expectSkip(result)
         #expect(result.skipReason?.contains("limits") == true)
@@ -516,15 +559,17 @@ struct DocumentExtractionTests {
     @Test func softPageBreaksPreserveVisibleText() throws {
         let scratch = try Scratch()
         let breaks = String(repeating: "<text:soft-page-break/>", count: 600)
-        let file = try pack(scratch, "odt", [
-            "mimetype": "application/vnd.oasis.opendocument.text",
-            "META-INF/manifest.xml": "<manifest/>",
-            "content.xml": """
+        let file = try pack(
+            scratch, "odt",
+            [
+                "mimetype": "application/vnd.oasis.opendocument.text",
+                "META-INF/manifest.xml": "<manifest/>",
+                "content.xml": """
                 <document-content xmlns:text="urn:text"><body><text>
                 \(breaks)<text:p>Har<text:hidden-paragraph/><text:hidden-text>bor</text:hidden-text></text:p>
                 </text></body></document-content>
-                """
-        ])
+                """,
+            ])
         #expect(scan(file, reader: .none).snippet?.contains("Harbor") == true)
     }
 
@@ -553,17 +598,19 @@ struct DocumentExtractionTests {
         default:
             body = "<text:section text:display=\"none\"><text:p>Decoy</text:p></text:section>" + text
         }
-        let file = try pack(scratch, ext, [
-            "mimetype": "application/vnd.oasis.opendocument." + kind,
-            "META-INF/manifest.xml": "<manifest/>",
-            "content.xml": """
+        let file = try pack(
+            scratch, ext,
+            [
+                "mimetype": "application/vnd.oasis.opendocument." + kind,
+                "META-INF/manifest.xml": "<manifest/>",
+                "content.xml": """
                 <document-content xmlns:table="urn:table" xmlns:style="urn:style" xmlns:text="urn:text"
                     xmlns:draw="urn:draw" xmlns:presentation="urn:presentation">
                 <automatic-styles><style:style style:name="secret" style:family="table">
                 <style:table-properties table:display="false"/></style:style></automatic-styles>
                 <body><\(kind)>\(body)</\(kind)></body></document-content>
-                """
-        ])
+                """,
+            ])
         #expect(scan(file, reader: .none).snippet?.contains("First\nHarbor") == true)
         #expect(scan(file, "Decoy", reader: .none).snippet == nil)
     }
@@ -597,7 +644,8 @@ struct DocumentExtractionTests {
         case "expansion": files = word("<w:r><w:t>" + String(repeating: "x", count: 2_000_000) + "</w:t></w:r>")
         case "malformed": files["word/document.xml"]! += "<broken>"
         case "entity":
-            files["word/document.xml"] = #"<!DOCTYPE document [<!ENTITY x SYSTEM "file:///Decoy">]>"#
+            files["word/document.xml"] =
+                #"<!DOCTYPE document [<!ENTITY x SYSTEM "file:///Decoy">]>"#
                 + (files["word/document.xml"] ?? "")
         case "external":
             files["_rels/.rels"] = """

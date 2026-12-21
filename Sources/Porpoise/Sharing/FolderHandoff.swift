@@ -10,9 +10,11 @@ import PorpoiseServices
     let cachedEligible: (URL) -> Bool
     let inspect: @MainActor (URL) async -> (dev_t, ino_t)?
 
-    init(current: @escaping () -> (AnyObject, URL)?, volume: @escaping @MainActor (URL) async -> String?,
-         confirm: @escaping @MainActor (URL) async -> Bool, copyPath: @escaping (String) -> Bool,
-         cachedEligible: @escaping (URL) -> Bool, inspect: ((URL) -> (dev_t, ino_t)?)? = nil) {
+    init(
+        current: @escaping () -> (AnyObject, URL)?, volume: @escaping @MainActor (URL) async -> String?,
+        confirm: @escaping @MainActor (URL) async -> Bool, copyPath: @escaping (String) -> Bool,
+        cachedEligible: @escaping (URL) -> Bool, inspect: ((URL) -> (dev_t, ino_t)?)? = nil
+    ) {
         self.current = current
         self.volume = volume
         self.confirm = confirm
@@ -33,12 +35,13 @@ import PorpoiseServices
     }
     private func candidate() -> (AnyObject, URL)? {
         guard let (pane, url) = current(), url.baseURL == nil, url.isFileURL,
-              url.absoluteString.hasPrefix("file:///"), url.query == nil, url.fragment == nil,
-              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path,
-              path.hasPrefix("/"), !path.contains("//"), path.rangeOfCharacter(from: .controlCharacters) == nil,
-              !url.absoluteString.lowercased().contains("%2f"), !url.absoluteString.contains("%00"),
-              url.path.hasPrefix("/"),
-              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+            url.absoluteString.hasPrefix("file:///"), url.query == nil, url.fragment == nil,
+            let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path,
+            path.hasPrefix("/"), !path.contains("//"), path.rangeOfCharacter(from: .controlCharacters) == nil,
+            !url.absoluteString.lowercased().contains("%2f"), !url.absoluteString.contains("%00"),
+            url.path.hasPrefix("/"),
+            !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        else { return nil }
         guard cachedEligible(url) else { return nil }
         return (pane, url)
     }
@@ -56,15 +59,17 @@ import PorpoiseServices
 
     private func snapshot() async -> Folder? {
         guard let (pane, url) = candidate(), let id = await volume(url),
-              let (device, inode) = await inspect(url), let (active, location) = candidate(),
-              pane === active, location == url else { return nil }
+            let (device, inode) = await inspect(url), let (active, location) = candidate(),
+            pane === active, location == url
+        else { return nil }
         return Folder(pane: pane, url: url, volume: id, device: device, inode: inode)
     }
     var available: Bool { candidate() != nil }
     func copy() async -> Bool {
         guard let first = await snapshot(), await confirm(first.url), !Task.isCancelled, let last = await snapshot(),
-              !Task.isCancelled, first.pane === last.pane, first.url == last.url, first.volume == last.volume,
-              first.device == last.device, first.inode == last.inode else { return false }
+            !Task.isCancelled, first.pane === last.pane, first.url == last.url, first.volume == last.volume,
+            first.device == last.device, first.inode == last.inode
+        else { return false }
         return copyPath(last.url.path)
     }
 }

@@ -1,6 +1,6 @@
 import CoreFoundation
-import Foundation
 import Darwin
+import Foundation
 
 public struct DesktopRecoveryStore {
     let read: (String) -> Any?
@@ -11,10 +11,12 @@ public struct DesktopRecoveryStore {
     // Synthetic stores have no corresponding OS processes.
     fileprivate let ownerGone: ((Int32) -> Bool)?
 
-    public init(read: @escaping (String) -> Any?, write: @escaping (String, Any?) -> Void,
-                synchronize: @escaping () -> Bool, refresh: @escaping () -> Bool,
-                acquire: @escaping () -> Bool, release: @escaping () -> Void,
-                ownerGone: ((Int32) -> Bool)? = nil) {
+    public init(
+        read: @escaping (String) -> Any?, write: @escaping (String, Any?) -> Void,
+        synchronize: @escaping () -> Bool, refresh: @escaping () -> Bool,
+        acquire: @escaping () -> Bool, release: @escaping () -> Void,
+        ownerGone: ((Int32) -> Bool)? = nil
+    ) {
         self.ownerGone = ownerGone
         self.read = read
         self.write = write
@@ -58,30 +60,36 @@ public struct DesktopRecoveryStore {
         func refresh() -> Bool {
             if suite == nil && defaults !== UserDefaults.standard { return true }
             guard let domain = suite ?? Bundle.main.bundleIdentifier,
-                  !domain.isEmpty, !domain.contains("/") else { return false }
+                !domain.isEmpty, !domain.contains("/")
+            else { return false }
             let file = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Preferences/\(domain).plist")
             let disk: [String: Any]
             do {
-                guard let contents = try PropertyListSerialization.propertyList(
-                    from: Data(contentsOf: file), format: nil) as? [String: Any] else { return false }
+                guard
+                    let contents = try PropertyListSerialization.propertyList(
+                        from: Data(contentsOf: file), format: nil) as? [String: Any]
+                else { return false }
                 disk = contents
-            } catch CocoaError.fileReadNoSuchFile { disk = [:] }
-            catch { return false }
+            } catch CocoaError.fileReadNoSuchFile { disk = [:] } catch { return false }
             return matchesPersistedJournal(cached: defaults.object(forKey:), persisted: disk)
         }
-        return Self(read: defaults.object(forKey:), write: { defaults.set($1, forKey: $0) },
-                    synchronize: { defaults.synchronize() && refresh() }, refresh: refresh, acquire: {
-            let url = Settings.supportFolder
-            do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
-            catch { return false }
-            let fd = open(url.appendingPathComponent("desktop.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { return false }
-            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return false }
-            descriptor = fd
-            return true
-        }, release: { close(descriptor); descriptor = -1 },
-        ownerGone: { pid in kill(pid, 0) == -1 && errno == ESRCH })
+        return Self(
+            read: defaults.object(forKey:), write: { defaults.set($1, forKey: $0) },
+            synchronize: { defaults.synchronize() && refresh() }, refresh: refresh,
+            acquire: {
+                let url = Settings.supportFolder
+                do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) } catch { return false }
+                let fd = open(url.appendingPathComponent("desktop.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { return false }
+                guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return false }
+                descriptor = fd
+                return true
+            },
+            release: {
+                close(descriptor); descriptor = -1
+            },
+            ownerGone: { pid in kill(pid, 0) == -1 && errno == ESRCH })
     }
 }
 
@@ -109,7 +117,9 @@ public struct DesktopRecoveryStore {
         defer { engine.j.release() }
         if let id = generation {
             guard engine.owns(owner, id) else { return }
-        } else if !canRecoverPriorOwner() { return }
+        } else if !canRecoverPriorOwner() {
+            return
+        }
         guard engine.valid(proposal, evidence: evidence) else { return }
         hasPendingRecovery = !engine.restore(decision: (proposal, choice))
         if !hasPendingRecovery { retire() }
@@ -149,14 +159,16 @@ public struct DesktopRecoveryStore {
     public var scheduledRetryFinished: Event?
     public private(set) var hasPendingRecovery = false
 
-    public init(preferences: DesktopPreferences, store: DesktopRecoveryStore, owner: Int32,
-                startGuard: @escaping (UUID, @escaping Event) -> Bool, stopGuard: @escaping Event,
-                startWatch: @escaping (@escaping Event, @escaping Event) -> Bool, stopWatch: @escaping Event,
-                watchHealthy: @escaping () -> Bool = { true },
-                guardHealthy: @escaping () -> Bool,
-                scheduleRetry: @escaping (@escaping Event) -> Void = { retry in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { retry() }
-                }, setActive: @escaping (Bool) -> Void) {
+    public init(
+        preferences: DesktopPreferences, store: DesktopRecoveryStore, owner: Int32,
+        startGuard: @escaping (UUID, @escaping Event) -> Bool, stopGuard: @escaping Event,
+        startWatch: @escaping (@escaping Event, @escaping Event) -> Bool, stopWatch: @escaping Event,
+        watchHealthy: @escaping () -> Bool = { true },
+        guardHealthy: @escaping () -> Bool,
+        scheduleRetry: @escaping (@escaping Event) -> Void = { retry in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { retry() }
+        }, setActive: @escaping (Bool) -> Void
+    ) {
         self.watchHealthy = watchHealthy
         self.guardHealthy = guardHealthy
         self.scheduleRetry = scheduleRetry
@@ -234,10 +246,14 @@ public struct DesktopRecoveryStore {
             guard let self, self.generation == id else { return }
             self.monitorLost()
         }
-        let ready = arm(id) && !interrupted && startWatch(changed, lost) && !interrupted
+        let ready =
+            arm(id) && !interrupted && startWatch(changed, lost) && !interrupted
             && guardHealthy() && watchHealthy()
-        guard ready, engine.apply(owner, id, fresh: fresh, interruptedSave: { self.interruptedSave = $0 },
-                                  ready: { !self.interrupted && self.guardHealthy() && self.watchHealthy() }) else {
+        guard ready,
+            engine.apply(
+                owner, id, fresh: fresh, interruptedSave: { self.interruptedSave = $0 },
+                ready: { !self.interrupted && self.guardHealthy() && self.watchHealthy() })
+        else {
             monitorFailed = !ready || interrupted || !guardHealthy() || !watchHealthy()
             starting = false
             hasPendingRecovery = engine.pending
@@ -246,8 +262,7 @@ public struct DesktopRecoveryStore {
             }
             // A failed rollback still needs its parent-exit guard. A rejected
             // handshake or an unrelated journal does not belong to this pair.
-            if !hasPendingRecovery || !engine.owns(owner, id) { retire() }
-            else { protectPending(id) }
+            if !hasPendingRecovery || !engine.owns(owner, id) { retire() } else { protectPending(id) }
             return
         }
         starting = false
@@ -428,8 +443,9 @@ public struct DesktopRecoveryStore {
             // Keep the startup restriction for subsequent attempts so a newly
             // installed owner must still pass the liveness check.
             if unverifiedStartup, !retired, engine.j.read(DesktopSystemSettings.ownerKey) == nil,
-               let raw = engine.j.read(DesktopSystemSettings.activationKey) as? String,
-               UUID(uuidString: raw)?.uuidString == raw, engine.originals() != nil {
+                let raw = engine.j.read(DesktopSystemSettings.activationKey) as? String,
+                UUID(uuidString: raw)?.uuidString == raw, engine.originals() != nil
+            {
                 finishRecovery()
                 return
             }

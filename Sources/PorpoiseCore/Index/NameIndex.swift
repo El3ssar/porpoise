@@ -57,7 +57,8 @@ public struct NameIndex: @unchecked Sendable {
 
     /// Retained capacity of the filename columns, including unused append slots.
     var filenameCapacityBytes: Int {
-        let words = parents.capacity + foldedStarts.capacity + foldedIDs.capacity + slots.capacity
+        let words =
+            parents.capacity + foldedStarts.capacity + foldedIDs.capacity + slots.capacity
             + nameStarts.capacity + mtimes.capacity + roots.capacity
         return 4 * words + 8 * sizes.capacity + flags.capacity + folded.capacity + names.capacity
     }
@@ -269,9 +270,12 @@ public struct NameIndex: @unchecked Sendable {
         while slots[slot] != .max {
             let ordinal = slots[slot]
             let range = ordinalRange(Int(ordinal))
-            if range.count == bytes.count && (bytes.isEmpty || folded.withUnsafeBytes { arena in
-                memcmp(arena.baseAddress! + range.lowerBound, bytes.baseAddress!, bytes.count) == 0
-            }) {
+            if range.count == bytes.count
+                && (bytes.isEmpty
+                    || folded.withUnsafeBytes { arena in
+                        memcmp(arena.baseAddress! + range.lowerBound, bytes.baseAddress!, bytes.count) == 0
+                    })
+            {
                 foldedIDs.append(ordinal)
                 return
             }
@@ -631,7 +635,8 @@ public struct NameIndex: @unchecked Sendable {
         // Walk each arena once. Never search beyond the supplied snapshot.
         func nextOffset(_ arena: UnsafeRawBufferPointer, _ offset: Int) throws -> Int {
             guard offset < arena.count, let base = arena.baseAddress,
-                  let end = memchr(base + offset, 0, arena.count - offset) else { throw Corrupt.snapshot }
+                let end = memchr(base + offset, 0, arena.count - offset)
+            else { throw Corrupt.snapshot }
             return UnsafeRawPointer(end) - base + 1
         }
         try folded.withUnsafeBytes { arena in
@@ -650,7 +655,9 @@ public struct NameIndex: @unchecked Sendable {
                 if nameStarts[i] != Self.sameAsFolded {
                     guard Int(nameStarts[i]) == offset else { throw Corrupt.snapshot }
                     offset = try nextOffset(arena, offset)
-                } else if p == Self.noParent { throw Corrupt.snapshot }
+                } else if p == Self.noParent {
+                    throw Corrupt.snapshot
+                }
                 if p == Self.noParent { roots.append(UInt32(i)) }
             }
             guard offset == nb else { throw Corrupt.snapshot }

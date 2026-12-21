@@ -14,11 +14,11 @@ extension RemoteTransferJob {
         }
         var parent = stat(), directory = stat(), retained = stat(), info = stat()
         guard path(saved) == path(owned),
-              lstat(sources.path, &parent) == 0, parent.st_mode & S_IFMT == S_IFDIR,
-              lstat(owned.path, &directory) == 0, directory.st_mode & S_IFMT == S_IFDIR,
-              lstat(saved.path, &retained) == 0, retained.st_mode & S_IFMT == S_IFDIR,
-              retained.st_dev == directory.st_dev, retained.st_ino == directory.st_ino,
-              lstat(local.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
+            lstat(sources.path, &parent) == 0, parent.st_mode & S_IFMT == S_IFDIR,
+            lstat(owned.path, &directory) == 0, directory.st_mode & S_IFMT == S_IFDIR,
+            lstat(saved.path, &retained) == 0, retained.st_mode & S_IFMT == S_IFDIR,
+            retained.st_dev == directory.st_dev, retained.st_ino == directory.st_ino,
+            lstat(local.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
         else { return false }
         return true
     }
@@ -43,7 +43,10 @@ extension RemoteTransferJob {
             if record.phase == .transferring, let child = record.childOperationID, let provider = targetProvider as? DropboxProvider {
                 do {
                     if let state = try provider.scoped(folder).journal.load(child),
-                       ["uncertain", "committing", "submitted"].contains(state.phase) { publicationUncertain = true }
+                        ["uncertain", "committing", "submitted"].contains(state.phase)
+                    {
+                        publicationUncertain = true
+                    }
                 } catch { publicationUncertain = true }
             }
             if control.isCancelled && !control.isInterrupted {
@@ -53,8 +56,9 @@ extension RemoteTransferJob {
                 if let download = record.downloadOperationID { try? sourceProvider?.cancelTransferredOperation(download, at: source) }
                 let owned = journal.folder.appendingPathComponent("Sources").appendingPathComponent(operation.uuidString)
                 if let staging = record.stagingURL, let expected = record.stagingFingerprint,
-                   Self.ownsStage(staging, journal: journal, operation: operation),
-                   JobJournal.Fingerprint(staging) == expected, unlink(staging.path) == 0 {
+                    Self.ownsStage(staging, journal: journal, operation: operation),
+                    JobJournal.Fingerprint(staging) == expected, unlink(staging.path) == 0
+                {
                     _ = rmdir(owned.path)
                 }
             }
@@ -62,17 +66,18 @@ extension RemoteTransferJob {
         }
         if let saved = try journal.load(operation) {
             guard (saved.shares ?? []) == originalShares, saved.operationID == operation, saved.source == source, saved.destinationFolder == folder,
-                  saved.kind == (kind == .move ? "move" : "copy"), saved.batchID == cloudBatchID,
-                  saved.topLevel == (!temporaryCopy && sources.contains(source)) else { throw CloudTransferError.sourceChanged }
+                saved.kind == (kind == .move ? "move" : "copy"), saved.batchID == cloudBatchID,
+                saved.topLevel == (!temporaryCopy && sources.contains(source))
+            else { throw CloudTransferError.sourceChanged }
             record = saved
             #if DEBUG
             beforeCloudRecovery?(record)
             #endif
             try control.checkpoint()
             if kind == .move, let dropbox = targetProvider as? DropboxProvider,
-               saved.phase == .transferring || saved.phase == .committed {
-                if saved.sourceSnapshot?.item.isFolder == true ||
-                   (source.isFileURL && FileItem.load(source)?.isDirectory == true) {
+                saved.phase == .transferring || saved.phase == .committed
+            {
+                if saved.sourceSnapshot?.item.isFolder == true || (source.isFileURL && FileItem.load(source)?.isDirectory == true) {
                     return try resumeDropboxFolder(&record, journal: journal, provider: dropbox, sourceProvider: sourceProvider)
                 }
                 return try resumeDropboxMove(&record, journal: journal, provider: dropbox, sourceProvider: sourceProvider)

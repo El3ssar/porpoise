@@ -99,8 +99,7 @@ import Testing
                 guard case .started = event else { return }
                 do {
                     try FileManager.default.moveItem(at: stage, to: scratch.path("original"))
-                    if hardLink { try FileManager.default.linkItem(at: other, to: stage) }
-                    else { try Data("unrelated".utf8).write(to: stage) }
+                    if hardLink { try FileManager.default.linkItem(at: other, to: stage) } else { try Data("unrelated".utf8).write(to: stage) }
                 } catch { Issue.record(error) }
             }
             _ = try? job.run()

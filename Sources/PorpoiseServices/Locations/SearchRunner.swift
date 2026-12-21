@@ -60,7 +60,8 @@ public final class SearchRunner: NSObject {
         private func stamp(_ path: String) -> stat? {
             var info = stat()
             guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_ctimespec.tv_nsec != 0, info.st_flags & LocalIndexPolicy.dataless == 0 else { return nil }
+                info.st_ctimespec.tv_nsec != 0, info.st_flags & LocalIndexPolicy.dataless == 0
+            else { return nil }
             return info
         }
 
@@ -123,15 +124,15 @@ public final class SearchRunner: NSObject {
                 open = more
                 return true
             }
-            if accepted { ready.signal() }
-            else { DispatchQueue.main.async(execute: action) }
+            if accepted { ready.signal() } else { DispatchQueue.main.async(execute: action) }
         }
 
         func finish(by deadline: DispatchTime, completionDeadline: DispatchTime? = nil) {
             var received = false
             while true {
                 if launched, ready.wait(timeout: deadline) == .timedOut,
-                   received, let completionDeadline, lock.withLock({ shortWalk }) {
+                    received, let completionDeadline, lock.withLock({ shortWalk })
+                {
                     _ = ready.wait(timeout: completionDeadline)
                 }
                 let (action, more) = lock.withLock { () -> ((() -> Void)?, Bool) in
@@ -272,8 +273,10 @@ public final class SearchRunner: NSObject {
         super.init()
     }
 
-    public convenience init(body text: String, scope: URL, pattern: Bool, everywhere: Bool = false,
-                            update: @escaping ([FileItem], Bool) -> Void) {
+    public convenience init(
+        body text: String, scope: URL, pattern: Bool, everywhere: Bool = false,
+        update: @escaping ([FileItem], Bool) -> Void
+    ) {
         self.init(text: text, scope: scope, contents: true, everywhere: everywhere, update: update)
         bodyPattern = pattern
         queryError = ContentSearch.error(text, pattern: pattern)
@@ -336,14 +339,20 @@ public final class SearchRunner: NSObject {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.watchToken == token, !self.stopped else { return }
                         self.folderFinished = true
-                        if edits.isEmpty { self.scheduleBodyChanges(pattern: pattern) }
-                        else { self.searchBodies(pattern: pattern, changes: edits, refreshing: true) }
+                        if edits.isEmpty {
+                            self.scheduleBodyChanges(pattern: pattern)
+                        } else {
+                            self.searchBodies(pattern: pattern, changes: edits, refreshing: true)
+                        }
                     }
                 }
                 return
             }
-            if paths.contains(root) { self.scheduleRefill(pattern: pattern) }
-            else { self.searchBodies(pattern: pattern, changes: paths, refreshing: true) }
+            if paths.contains(root) {
+                self.scheduleRefill(pattern: pattern)
+            } else {
+                self.searchBodies(pattern: pattern, changes: paths, refreshing: true)
+            }
         }
         bodyTimer = timer
         let deadline = DispatchTime.now() + (everywhere ? 0.5 : 0.2)
@@ -413,12 +422,15 @@ public final class SearchRunner: NSObject {
                     }
                 }
             }
-            let plan = index.contentPlan(scope: root, query: query, pattern: pattern,
-                                         useIndex: useIndex && (previous == nil || everywhere), cancelled: cancelled)
+            let plan = index.contentPlan(
+                scope: root, query: query, pattern: pattern,
+                useIndex: useIndex && (previous == nil || everywhere), cancelled: cancelled)
             guard !cancelled() else { return }
             var publishedCount = 0
-            ContentSearch.run(scope: scope, plan: plan, everywhere: everywhere, query: query, pattern: pattern, limit: limit,
-                              previous: previous, changes: changes, cancelled: cancelled) { batch, done in
+            ContentSearch.run(
+                scope: scope, plan: plan, everywhere: everywhere, query: query, pattern: pattern, limit: limit,
+                previous: previous, changes: changes, cancelled: cancelled
+            ) { batch, done in
                 let changed = batch.items.count != publishedCount
                 publishedCount = batch.items.count
                 #if PORPOISE_TEST_HOOKS
@@ -430,7 +442,8 @@ public final class SearchRunner: NSObject {
                     self?.queuedBodyHits += batch.items.count
                     #endif
                     guard let self, !work.isCancelled, self.indexWork === work,
-                          generation == index.contentGeneration(for: root) else { return }
+                        generation == index.contentGeneration(for: root)
+                    else { return }
                     self.usedIndex = batch.indexed
                     self.scannedDirectly = batch.direct
                     self.skippedReasons = reasons
@@ -535,14 +548,14 @@ public final class SearchRunner: NSObject {
         loadQueue.async(qos: edit == nil ? .userInitiated : .userInteractive) { [weak self] in
             guard let self, !work.isCancelled else { return }
             func deliver(more: Bool = false, _ action: @escaping () -> Void) {
-                if let edit { edit.submit(more: more, action) }
-                else { DispatchQueue.main.async(execute: action) }
+                if let edit { edit.submit(more: more, action) } else { DispatchQueue.main.async(execute: action) }
             }
             // SearchIndex removes the scope before counting hits. Request one
             // additional result to detect truncation across all covered roots.
             guard let spec = self.spec,
-                let result = self.index.searchSnapshot(spec, scope: self.scope, limit: limit + 1,
-                                                       cancelled: { work.isCancelled }, allowSupplement: true)
+                let result = self.index.searchSnapshot(
+                    spec, scope: self.scope, limit: limit + 1,
+                    cancelled: { work.isCancelled }, allowSupplement: true)
             else {
                 guard !work.isCancelled else { return }
                 let identity = ScopeIdentity(self.scope, configuration: self.index.configuration, contents: self.contents)
@@ -574,7 +587,8 @@ public final class SearchRunner: NSObject {
                 return autoreleasepool {
                     let loaded = if let reuse { reuse.displayItem(path) } else { FileItem.load(URL(fileURLWithPath: path)) }
                     guard let item = loaded,
-                        (self.contents ? !item.isBrowsableFolder : spec.metadataMatches(item)) else { return nil }
+                        (self.contents ? !item.isBrowsableFolder : spec.metadataMatches(item))
+                    else { return nil }
                     return item
                 }
             }
@@ -639,7 +653,8 @@ public final class SearchRunner: NSObject {
                 guard let self, !work.isCancelled else { return }
                 self.stopFallback()
                 self.fallbackScope = nil
-                let changed = self.indexedItems != byURL || self.snippets != snippets || self.queryError != result.error
+                let changed =
+                    self.indexedItems != byURL || self.snippets != snippets || self.queryError != result.error
                     || self.isTruncated != truncated
                 self.isTruncated = truncated
                 self.usedIndex = true
@@ -804,7 +819,8 @@ public final class SearchRunner: NSObject {
             self.isTruncated = active.isTruncated
             self.snippets = snippets
             let previousError = self.queryError
-            self.queryError = active.hasInvalidNames
+            self.queryError =
+                active.hasInvalidNames
                 ? "Partial results. Some files or folders have names that aren't valid UTF-8." : nil
             if done && supplement != nil {
                 let byURL = Dictionary(items.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })

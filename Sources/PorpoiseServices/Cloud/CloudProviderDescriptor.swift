@@ -81,7 +81,8 @@ public struct CloudProviderDescriptor: Sendable {
     private static let catalogLock = NSLock()
     nonisolated(unsafe) private static var cachedCatalog: (key: CatalogKey, catalog: [CloudProviderDescriptor])?
     public static func catalog(
-        dropbox configuration: DropboxConfiguration, oneDrive: OneDriveConfiguration = .selected(), box: BoxConfiguration = .init(clientID: "", clientSecret: "")
+        dropbox configuration: DropboxConfiguration, oneDrive: OneDriveConfiguration = .selected(),
+        box: BoxConfiguration = .init(clientID: "", clientSecret: "")
     ) -> [CloudProviderDescriptor] {
         [
             .init(

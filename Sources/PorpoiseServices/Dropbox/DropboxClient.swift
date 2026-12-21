@@ -49,11 +49,14 @@ public final class DropboxClient: @unchecked Sendable {
         accountID: UUID, configuration: DropboxConfiguration, tokens: CloudOAuthSession,
         namespaceID: String? = nil, directory: URL, http: CloudHTTPTransport = .init()
     ) {
-        self.init(accountID: accountID, configuration: configuration, tokens: tokens, namespaceID: namespaceID,
-                  directory: directory, http: http, eligible: { true })
+        self.init(
+            accountID: accountID, configuration: configuration, tokens: tokens, namespaceID: namespaceID,
+            directory: directory, http: http, eligible: { true })
     }
-    init(accountID: UUID, configuration: DropboxConfiguration, tokens: CloudOAuthSession,
-         namespaceID: String?, directory: URL, http: CloudHTTPTransport, eligible: @escaping () -> Bool) {
+    init(
+        accountID: UUID, configuration: DropboxConfiguration, tokens: CloudOAuthSession,
+        namespaceID: String?, directory: URL, http: CloudHTTPTransport, eligible: @escaping () -> Bool
+    ) {
         self.eligible = eligible
         self.accountID = accountID; self.configuration = configuration; self.tokens = tokens; self.namespaceID = namespaceID
         self.directory = directory; self.http = http
@@ -92,14 +95,16 @@ public final class DropboxClient: @unchecked Sendable {
                 if let isolatedToken { return isolatedToken() }
                 #endif
                 do { return try await tokens.accessToken(rejectedToken: rejected) } catch is CloudOAuthSessionError { throw DropboxError.reconnect }
-            }, classify: { body, response, idempotent in
+            },
+            classify: { body, response, idempotent in
                 if finishing && !(200...299).contains(response.statusCode) {
                     if response.statusCode == 409,
-                       let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-                       let error = root["error"] as? [String: Any], error[".tag"] as? String == "path",
-                       let path = error["path"] as? [String: Any], path[".tag"] as? String == "conflict",
-                       let conflict = path["conflict"] as? [String: Any], let subtype = conflict[".tag"] as? String,
-                       ["file", "folder", "file_ancestor"].contains(subtype) {
+                        let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                        let error = root["error"] as? [String: Any], error[".tag"] as? String == "path",
+                        let path = error["path"] as? [String: Any], path[".tag"] as? String == "conflict",
+                        let conflict = path["conflict"] as? [String: Any], let subtype = conflict[".tag"] as? String,
+                        ["file", "folder", "file_ancestor"].contains(subtype)
+                    {
                         return .fail(DropboxRejection(subtype: subtype))
                     }
                     return .fail(DropboxError.uncertain)
@@ -142,9 +147,11 @@ public final class DropboxClient: @unchecked Sendable {
         do {
             let request = try request(route, arguments: arguments, content: content, body: body)
             let transport = authorization(finishing: route == "files/upload_session/finish")
-            let (data, _) = try await transport.send(request, idempotent: Self.reads(route), before: { [self] in
-                guard eligible() else { throw DropboxError.reconnect }
-            })
+            let (data, _) = try await transport.send(
+                request, idempotent: Self.reads(route),
+                before: { [self] in
+                    guard eligible() else { throw DropboxError.reconnect }
+                })
             reached(nil); return data
         } catch { reached(error); throw error }
     }
@@ -162,7 +169,7 @@ public final class DropboxClient: @unchecked Sendable {
     public func metadata(_ path: String, includeDeleted: Bool = false) async throws -> DropboxItem {
         let item: DropboxItem = try await rpc("files/get_metadata", ["path": path, "include_deleted": includeDeleted])
         guard !path.hasPrefix("id:") || item.id.utf8.elementsEqual(path.utf8),
-              Self.validMetadata(item), includeDeleted || item.tag != "deleted"
+            Self.validMetadata(item), includeDeleted || item.tag != "deleted"
         else { throw DropboxError.invalidResponse }
         if item.tag != "deleted" { metadataCache.remember([item]) }
         return item
@@ -187,7 +194,9 @@ public final class DropboxClient: @unchecked Sendable {
         guard !page.cursor.isEmpty, page.entries.allSatisfy(Self.validMetadata) else { throw DropboxError.invalidResponse }
         return page
     }
-    public func list(_ path: String = "", allowCachedFallback: Bool = true, onPage: @Sendable ([DropboxItem], Bool) async -> Void = { _, _ in }) async throws -> [DropboxItem] {
+    public func list(_ path: String = "", allowCachedFallback: Bool = true, onPage: @Sendable ([DropboxItem], Bool) async -> Void = { _, _ in })
+        async throws -> [DropboxItem]
+    {
         do {
             let read = metadataCache.beginRead()
             defer { withExtendedLifetime(read) {} }

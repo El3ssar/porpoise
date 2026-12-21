@@ -61,8 +61,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
     }
 
     @discardableResult public func refresh(_ folder: URL) async throws -> [FileItem] {
-        do { return try await refresh(folder, onPage: { _, _ in }) }
-        catch {
+        do { return try await refresh(folder, onPage: { _, _ in }) } catch {
             try Task.checkCancellation()
             guard client?.isOffline == true, let rows = cachedListing(folder) else { throw error }
             return rows

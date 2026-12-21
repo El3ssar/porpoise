@@ -150,7 +150,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 && request.intent == model.selectionIntentRevision
         }
         set {
-            firstRowRequest = newValue && (model.isLoading || model.isRefreshing)
+            firstRowRequest =
+                newValue && (model.isLoading || model.isRefreshing)
                 ? (navigations, model.props.mode, model.selectionIntentRevision) : nil
         }
     }
@@ -731,8 +732,10 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 guard let self else { return }
                 let destination: Result<URL, Error> = result.flatMap { local, root in
                     guard self.shareOperations.rememberShare(NetworkMounts.mountURL(newURL), at: local, volumeRoot: root) else {
-                        return .failure(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
-                                                userInfo: [NSLocalizedDescriptionKey: "This network share is offline. Reconnect and try again."]))
+                        return .failure(
+                            NSError(
+                                domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
+                                userInfo: [NSLocalizedDescriptionKey: "This network share is offline. Reconnect and try again."]))
                     }
                     return .success(local)
                 }
@@ -829,8 +832,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     private var viewPositions: [Int: ViewPosition] = [:]
 
     private func livePosition(origin: CGPoint) -> ViewPosition {
-        ViewPosition(origin: origin, current: model.currentURL, anchor: model.anchorURL,
-                     selection: columnBrowser == nil ? model.selection : nil)
+        ViewPosition(
+            origin: origin, current: model.currentURL, anchor: model.anchorURL,
+            selection: columnBrowser == nil ? model.selection : nil)
     }
 
     // Missing column rows can outlast the focused pane's scroll restoration.
@@ -911,7 +915,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         // A synchronous load may already have consumed the request. Otherwise
         // show the child now, without displacing a scroll made since Back.
         guard let visit = currentVisit, let child = pendingVisitChild,
-            let i = model.index(of: child) else { return }
+            let i = model.index(of: child)
+        else { return }
         pendingSelect = nil
         restoreColumnSelection {
             list.select(model.rows[i].item.url, scroll: visit.scroll != .superseded)
@@ -972,8 +977,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         guard navigation == navigations, model.isRefreshing, var retry = visit else { return }
         if pendingSelect == nil {
             guard let saved = retry.position else { return }
-            let missingSelection = columnBrowser == nil && saved.selection != nil &&
-                (saved.selection != model.selection || saved.current != model.currentURL || saved.anchor != model.anchorURL)
+            let missingSelection =
+                columnBrowser == nil && saved.selection != nil
+                && (saved.selection != model.selection || saved.current != model.currentURL || saved.anchor != model.anchorURL)
             guard retry.scroll == .pending || missingSelection else { return }
         }
         retry.selectionIntent = model.selectionIntentRevision
@@ -1023,7 +1029,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         if model.isSearching && (statusBar.progress != nil || model.searchMatches == nil) { return listState.show(nil) }
         let location = model.location
         if let e = model.loadError, !model.isSearching, !(model.isLoading && model.items.isEmpty) {
-            let missing = location.isFileURL && FileOperationsController.allowsShareRead(location) && !FileManager.default.fileExists(atPath: location.path)
+            let missing =
+                location.isFileURL && FileOperationsController.allowsShareRead(location) && !FileManager.default.fileExists(atPath: location.path)
             listState.show(
                 LoadErrorPresentation.error(
                     e, location: location, missing: missing, blockedByPrivacy: model.blockedByPrivacy, cloud: PlacesModel.isCloud(location)))
@@ -1470,19 +1477,20 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     private func observeSearchMounts(scope: URL) {
         let generation = searchGeneration
         for event in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
-            mountObservers.append(workspaceNotifications.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
-                guard let self, self.searchGeneration == generation,
-                    let paths = note.userInfo?.values.compactMap({ ($0 as? URL)?.path }),
-                    paths.contains(where: { FilePath.contains(path: scope.path, in: $0) || FilePath.contains(path: $0, in: scope.path) })
-                else { return }
-                // fire() submits synchronously. Let submission compare the live query
-                // and save its selection before retiring even an in-progress walk.
-                self.mountRestartGeneration = generation
-                defer { self.mountRestartGeneration = nil }
-                self.searchBar.fire()
-                // Marked text suppresses submission, but the old walk is still invalid.
-                if self.searchGeneration == generation { self.searchBarEditing(self.searchBar) }
-            })
+            mountObservers.append(
+                workspaceNotifications.addObserver(forName: event, object: nil, queue: .main) { [weak self] note in
+                    guard let self, self.searchGeneration == generation,
+                        let paths = note.userInfo?.values.compactMap({ ($0 as? URL)?.path }),
+                        paths.contains(where: { FilePath.contains(path: scope.path, in: $0) || FilePath.contains(path: $0, in: scope.path) })
+                    else { return }
+                    // fire() submits synchronously. Let submission compare the live query
+                    // and save its selection before retiring even an in-progress walk.
+                    self.mountRestartGeneration = generation
+                    defer { self.mountRestartGeneration = nil }
+                    self.searchBar.fire()
+                    // Marked text suppresses submission, but the old walk is still invalid.
+                    if self.searchGeneration == generation { self.searchBarEditing(self.searchBar) }
+                })
         }
     }
 
@@ -1578,8 +1586,12 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         let scope = everywhere ? FileManager.default.homeDirectoryForCurrentUser : url
         // Return still moves focus to the list, even when typing already launched this query.
         if mountRestartGeneration != searchGeneration, bar.cloudService == nil,
-            searchQuery?.handles(text: text, scope: scope, contents: contents, everywhere: everywhere,
-                                 pattern: contents ? bar.pattern : nil) == true { return }
+            searchQuery?.handles(
+                text: text, scope: scope, contents: contents, everywhere: everywhere,
+                pattern: contents ? bar.pattern : nil) == true
+        {
+            return
+        }
         // Retire the folder's deferred requests before starting the runner.
         // The folder may finish even before the first search sort returns.
         pendingVisit = nil
@@ -1591,8 +1603,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
 
         // Keep rows during the typing delay. On submission retire stale
         // snippets and restore selection only as the same query verifies hits.
-        let refreshing = contents && model.isSearching && bar.cloudService == nil &&
-            searchQuery?.sameQuery(text: text, scope: scope, contents: true, everywhere: everywhere, pattern: bar.pattern) == true
+        let refreshing =
+            contents && model.isSearching && bar.cloudService == nil
+            && searchQuery?.sameQuery(text: text, scope: scope, contents: true, everywhere: everywhere, pattern: bar.pattern) == true
         var pending = PendingSearchSelection()
         var pendingAnchor: SearchAnchor?
         if refreshing {

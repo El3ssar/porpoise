@@ -182,15 +182,17 @@ struct FilenameGrant: Codable, Equatable, Sendable {
         let path = FilePath.canonical(url.path)
         let candidates = volumes.filter { FilePath.contains(path: path, in: $0.path) }
         guard let volume = candidates.max(by: { $0.path.count < $1.path.count }),
-              !system || MountTable.mountPoint(of: path) == (volume.path.hasPrefix("/Volumes/") ? volume.path : "/"),
-              let inode = Self.directoryID(path) else { return nil }
+            !system || MountTable.mountPoint(of: path) == (volume.path.hasPrefix("/Volumes/") ? volume.path : "/"),
+            let inode = Self.directoryID(path)
+        else { return nil }
         self.path = path
         self.inode = inode
         location = VolumeLocation(id: volume.id, suffix: String(path.dropFirst(volume.path.count)))
         // A non-sandboxed build may lack the app-scoped bookmark entitlement.
         // In that case the panel selection is evidence only for this session.
         if system {
-            bookmark = try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            bookmark = try? url.bookmarkData(
+                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
                 includingResourceValuesForKeys: nil, relativeTo: nil)
         } else {
             bookmark = nil
@@ -203,11 +205,14 @@ struct FilenameGrant: Codable, Equatable, Sendable {
 
         init?(_ data: Data, expected: String) {
             var stale = false
-            guard let resolved = try? URL(resolvingBookmarkData: data,
-                options: [.withSecurityScope, .withoutUI, .withoutMounting],
-                relativeTo: nil, bookmarkDataIsStale: &stale),
+            guard
+                let resolved = try? URL(
+                    resolvingBookmarkData: data,
+                    options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                    relativeTo: nil, bookmarkDataIsStale: &stale),
                 !stale, resolved.isFileURL, resolved.path == expected,
-                resolved.startAccessingSecurityScopedResource() else { return nil }
+                resolved.startAccessingSecurityScopedResource()
+            else { return nil }
             url = resolved
         }
 
@@ -217,7 +222,8 @@ struct FilenameGrant: Codable, Equatable, Sendable {
     private static func directoryID(_ path: String) -> UInt64? {
         var info = stat()
         guard lstat(path, &info) == 0, info.st_flags & LocalIndexPolicy.dataless == 0,
-              info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            info.st_mode & S_IFMT == S_IFDIR
+        else { return nil }
         let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
@@ -230,7 +236,7 @@ struct FilenameGrant: Codable, Equatable, Sendable {
         let expected = volume.path + location.suffix
         if system {
             guard !MountTable.isNetwork(expected),
-                  MountTable.mountPoint(of: expected) == (volume.path.hasPrefix("/Volumes/") ? volume.path : "/")
+                MountTable.mountPoint(of: expected) == (volume.path.hasPrefix("/Volumes/") ? volume.path : "/")
             else { return nil }
         }
         return Self.directoryID(expected) == inode ? expected : nil
@@ -276,12 +282,15 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
             // or request URL resource values on a removable device to learn its identity.
             guard let session, record.source.hasPrefix("/dev/"),
                 let disk = DADiskCreateFromBSDName(nil, session, record.source),
-                let raw = DADiskCopyDescription(disk) else { return nil }
+                let raw = DADiskCopyDescription(disk)
+            else { return nil }
             let description = raw as NSDictionary
             guard let uuid = description[kDADiskDescriptionVolumeUUIDKey],
-                CFGetTypeID(uuid as CFTypeRef) == CFUUIDGetTypeID() else { return nil }
+                CFGetTypeID(uuid as CFTypeRef) == CFUUIDGetTypeID()
+            else { return nil }
             let id = CFUUIDCreateString(nil, uuid as! CFUUID) as String
-            let removable = description[kDADiskDescriptionDeviceInternalKey] as? Bool != true
+            let removable =
+                description[kDADiskDescriptionDeviceInternalKey] as? Bool != true
                 || description[kDADiskDescriptionMediaRemovableKey] as? Bool == true
                 || description[kDADiskDescriptionMediaEjectableKey] as? Bool == true
                 || description[kDADiskDescriptionDeviceProtocolKey] as? String == "Virtual Interface"
@@ -289,19 +298,24 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         }
         // The sealed startup volume exposes its writable data through firmlinks.
         let paths = [IndexConfiguration.home, "/Users/Shared", "/Applications", "/usr/local", "/opt"]
-        return disks + paths.compactMap { path in
-            guard config.automaticLocalVolumes || (config.roots + config.contentRoots + config.grants.map(\.path)).contains(where: {
-                FilePath.contains(path: $0, in: path) || FilePath.contains(path: path, in: $0)
-            }) else { return nil }
-            var info = stat()
-            guard MountTable.mountPoint(of: path) == "/", !MountTable.isNetwork(path),
-                lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-                info.st_flags & dataless == 0, access(path, R_OK | X_OK) == 0 else { return nil }
-            let url = URL(fileURLWithPath: path, isDirectory: true)
-            guard let uuid = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
-            // Distinguish the startup data folders sharing a single UUID.
-            return LocalVolume(path: path, id: uuid + ":" + path)
-        }
+        return disks
+            + paths.compactMap { path in
+                guard
+                    config.automaticLocalVolumes
+                        || (config.roots + config.contentRoots + config.grants.map(\.path)).contains(where: {
+                            FilePath.contains(path: $0, in: path) || FilePath.contains(path: path, in: $0)
+                        })
+                else { return nil }
+                var info = stat()
+                guard MountTable.mountPoint(of: path) == "/", !MountTable.isNetwork(path),
+                    lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                    info.st_flags & dataless == 0, access(path, R_OK | X_OK) == 0
+                else { return nil }
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                guard let uuid = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString else { return nil }
+                // Distinguish the startup data folders sharing a single UUID.
+                return LocalVolume(path: path, id: uuid + ":" + path)
+            }
     }
 
     struct Mount {
@@ -314,7 +328,8 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         records.compactMap { mount in
             if mount.path != "/" { boundaries.append(mount.path) }
             guard mount.flags & UInt32(MNT_LOCAL) != 0, mount.flags & UInt32(MNT_DONTBROWSE) == 0,
-                mount.path.hasPrefix("/Volumes/") else { return nil }
+                mount.path.hasPrefix("/Volumes/")
+            else { return nil }
             return identify(mount)
         }
     }
@@ -327,8 +342,9 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         var volumes = [LocalVolume]()
         var aliases = [LocalVolume]()
         for volume in discovered {
-            let item = LocalVolume(path: system ? volume.path : FilePath.canonical(volume.path),
-                                   id: volume.id, removable: volume.removable)
+            let item = LocalVolume(
+                path: system ? volume.path : FilePath.canonical(volume.path),
+                id: volume.id, removable: volume.removable)
             aliases.append(item)
             if !volumes.contains(where: { $0.id == item.id || $0.path == item.path }) { volumes.append(item) }
         }
@@ -357,29 +373,36 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
             return path
         }
         var effective = selection
-        let contentFolders = selection.content ? selection.contentRoots.filter { path in
-            guard path.hasPrefix("/"), !path.utf8.contains(0), !isNetwork(path),
-                  !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return false }
-            if locations[path] != nil || (system && path.hasPrefix("/Volumes/")) { return true }
-            var info = stat()
-            return fstatat(AT_FDCWD, ContentScanner.physicalPath(path), &info, AT_SYMLINK_NOFOLLOW_ANY) == 0
-                && info.st_mode & S_IFMT == S_IFDIR
-        } : []
+        let contentFolders =
+            selection.content
+            ? selection.contentRoots.filter { path in
+                guard path.hasPrefix("/"), !path.utf8.contains(0), !isNetwork(path),
+                    !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+                else { return false }
+                if locations[path] != nil || (system && path.hasPrefix("/Volumes/")) { return true }
+                var info = stat()
+                return fstatat(AT_FDCWD, ContentScanner.physicalPath(path), &info, AT_SYMLINK_NOFOLLOW_ANY) == 0
+                    && info.st_mode & S_IFMT == S_IFDIR
+            } : []
         let filenameSelections = selection.roots.map { (original: $0, resolved: resolvePath($0)) }
-        let selections = filenameSelections + contentFolders.filter { !selection.roots.contains($0) }.map {
-            (original: $0, resolved: resolvePath($0))
-        }
+        let selections =
+            filenameSelections
+            + contentFolders.filter { !selection.roots.contains($0) }.map {
+                (original: $0, resolved: resolvePath($0))
+            }
         let selectedRoots = selections.compactMap { $0.resolved }
         var literalPaths = [String]()
         effective.exclusions = selection.exclusions.compactMap { original in
             // A typed path carries no proof of which disk the user meant. Never
             // replace it with a single identity, even after a successful mount.
             if var bindings = selection.pathExclusions[original] {
-                let path = (system && original.hasPrefix("/Volumes/")) || isNetwork(original)
+                let path =
+                    (system && original.hasPrefix("/Volumes/")) || isNetwork(original)
                     ? original : FilePath.canonical(original)
                 if let saved = locations[original], !bindings.contains(saved) { bindings.append(saved) }
                 if let owner = aliases.filter({ FilePath.contains(path: path, in: $0.path) })
-                    .max(by: { $0.path.count < $1.path.count }) {
+                    .max(by: { $0.path.count < $1.path.count })
+                {
                     let binding = VolumeLocation(id: owner.id, suffix: String(path.dropFirst(owner.path.count)))
                     if !bindings.contains(binding) { bindings.append(binding) }
                 }
@@ -418,13 +441,15 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
             guard let volume = volumes.first(where: { $0.id == grant.location.id }) else { continue }
             let path = volume.path + grant.location.suffix
             guard !effective.exclusions.contains(where: { FilePath.contains(path: path, in: $0) }),
-                  !aliases.contains(where: {
-                      $0.path != volume.path && FilePath.contains(path: $0.path, in: volume.path)
-                          && FilePath.contains(path: path, in: $0.path)
-                  }) else { continue }
+                !aliases.contains(where: {
+                    $0.path != volume.path && FilePath.contains(path: $0.path, in: volume.path)
+                        && FilePath.contains(path: path, in: $0.path)
+                })
+            else { continue }
             // Do not open a saved path to find out whether TCC would prompt.
             guard !isNetwork(path), fullDiskAccess || authorized(grant, path),
-                  let verified = grant.resolve(on: volume, system: system) else {
+                let verified = grant.resolve(on: volume, system: system)
+            else {
                 if !grant.manual { availability.inactive.append(path + " — Choose Allow Indexing again") }
                 continue
             }
@@ -439,47 +464,58 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         let automatic = volumes.filter { !$0.removable || fullDiskAccess || allowed[$0.path] != nil }
         availability.drives = volumes.filter { volume in
             volume.removable && !fullDiskAccess && allowed[volume.path] == nil
-                && (selection.automaticLocalVolumes || selectedRoots.contains { root in
-                    FilePath.contains(path: root, in: volume.path)
-                        && bodyAccess[root] == nil
-                        && !allowed.keys.contains { FilePath.contains(path: root, in: $0) && FilePath.contains(path: $0, in: volume.path) }
-                        && !effective.exclusions.contains { FilePath.contains(path: root, in: $0) }
-                })
+                && (selection.automaticLocalVolumes
+                    || selectedRoots.contains { root in
+                        FilePath.contains(path: root, in: volume.path)
+                            && bodyAccess[root] == nil
+                            && !allowed.keys.contains { FilePath.contains(path: root, in: $0) && FilePath.contains(path: $0, in: volume.path) }
+                            && !effective.exclusions.contains { FilePath.contains(path: root, in: $0) }
+                    })
                 && !effective.exclusions.contains { FilePath.contains(path: volume.path, in: $0) }
         }.map(\.path)
         let authorizedSelections = selectedRoots.filter { path in
             if selection.grants.contains(where: { grant in
-                grant.manual && grant.contentOnly != true && volumes.contains { $0.id == grant.location.id && $0.path + grant.location.suffix == path }
-            }) && allowed[path] == nil { return false }
-            guard let disk = volumes.filter({ FilePath.contains(path: path, in: $0.path) })
-                .max(by: { $0.path.count < $1.path.count }), disk.removable, !fullDiskAccess else { return true }
+                grant.manual && grant.contentOnly != true
+                    && volumes.contains { $0.id == grant.location.id && $0.path + grant.location.suffix == path }
+            }) && allowed[path] == nil {
+                return false
+            }
+            guard
+                let disk = volumes.filter({ FilePath.contains(path: path, in: $0.path) })
+                    .max(by: { $0.path.count < $1.path.count }), disk.removable, !fullDiskAccess
+            else { return true }
             return allowed.keys.contains { FilePath.contains(path: path, in: $0) && FilePath.contains(path: $0, in: disk.path) }
         }
         effective.contentRoots = selections.compactMap { original, resolved in
             let requiresGrant = selection.grants.contains { $0.contentOnly == true && $0.path == original }
             guard contentFolders.contains(original), let path = resolved,
-                  bodyAccess[path] != nil || (!requiresGrant && authorizedSelections.contains(path)),
-                  !isNetwork(path), !effective.exclusions.contains(where: { FilePath.contains(path: path, in: $0) }) else { return nil }
+                bodyAccess[path] != nil || (!requiresGrant && authorizedSelections.contains(path)),
+                !isNetwork(path), !effective.exclusions.contains(where: { FilePath.contains(path: path, in: $0) })
+            else { return nil }
             // Only Darwin's temporary directory aliases may change spelling.
             // A bound selection can also move with its identified volume.
-            let expected = locations[original].flatMap { location in
-                volumes.first { $0.id == location.id }.map { $0.path + location.suffix }
-            } ?? ContentScanner.physicalPath(original)
+            let expected =
+                locations[original].flatMap { location in
+                    volumes.first { $0.id == location.id }.map { $0.path + location.suffix }
+                } ?? ContentScanner.physicalPath(original)
             var info = stat()
             guard expected == path,
-                  fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
-                  info.st_mode & S_IFMT == S_IFDIR, info.st_flags & dataless == 0 else { return nil }
+                fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+                info.st_mode & S_IFMT == S_IFDIR, info.st_flags & dataless == 0
+            else { return nil }
             return path
         }
         let manual = filenameSelections.compactMap { $0.resolved }.filter { authorizedSelections.contains($0) }
-        let named = Set(manual
-            + Array(allowed.keys) + (selection.automaticLocalVolumes ? automatic.map(\.path) : []))
+        let named = Set(
+            manual
+                + Array(allowed.keys) + (selection.automaticLocalVolumes ? automatic.map(\.path) : []))
         let candidates = named.union(effective.contentRoots)
         for path in candidates {
             var info = stat()
             guard (manual.contains(path) || !isNetwork(path)), !effective.exclusions.contains(where: { FilePath.contains(path: path, in: $0) }),
                 lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_flags & dataless == 0,
-                access(path, R_OK | X_OK) == 0 else { continue }
+                access(path, R_OK | X_OK) == 0
+            else { continue }
             devices[path] = info.st_dev
         }
         for (original, resolved) in selections {
@@ -530,12 +566,14 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         // Keep a filename selection nested inside a body-only tree independently searchable.
         let physical = nestedMounts + aliases.filter(relevant).map(\.path)
         let nestedNames = named.filter { path in
-            devices[path] != nil && effective.contentRoots.contains { parent in
-                parent != path && !named.contains(parent) && FilePath.contains(path: path, in: parent)
-                    && devices[parent] == devices[path] && !physical.contains {
-                        $0 != parent && FilePath.contains(path: $0, in: parent) && FilePath.contains(path: path, in: $0)
-                    }
-            }
+            devices[path] != nil
+                && effective.contentRoots.contains { parent in
+                    parent != path && !named.contains(parent) && FilePath.contains(path: path, in: parent)
+                        && devices[parent] == devices[path]
+                        && !physical.contains {
+                            $0 != parent && FilePath.contains(path: $0, in: parent) && FilePath.contains(path: path, in: $0)
+                        }
+                }
         }
         // This is a table split inside existing consent, never a new saved choice.
         if !nestedNames.isEmpty {
@@ -553,7 +591,9 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         // Keep inode checks and bookmark leases for both kinds of access.
         // Only filename grants participate in automatic or named roots above.
         allowed.merge(bodyAccess) { filename, _ in filename }
-        effective.policy = LocalIndexPolicy(volumes: volumes.filter(relevant), manual: manual, allowed: allowed, devices: devices, boundaries: boundaries.sorted(), home: home, protected: protected)
+        effective.policy = LocalIndexPolicy(
+            volumes: volumes.filter(relevant), manual: manual, allowed: allowed, devices: devices, boundaries: boundaries.sorted(), home: home,
+            protected: protected)
         let bodyOnly = effective.roots.filter { !named.contains($0) }
         if !bodyOnly.isEmpty { effective.policy?.contentOnly = bodyOnly }
         return effective
@@ -601,7 +641,10 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         let gaps = protected.filter { uncovered($0) && !isManual($0) && !absent($0) }
         for boundary in boundaries where uncovered(boundary) {
             if contentOnly?.contains(boundary) == true,
-               gaps.contains(where: { FilePath.contains(path: boundary, in: $0) }) { continue }
+                gaps.contains(where: { FilePath.contains(path: boundary, in: $0) })
+            {
+                continue
+            }
             return nil
         }
         return gaps
@@ -611,8 +654,9 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         // Explicit choices retain the existing system-folder filters and placeholder checks.
         if isManual(path) { return false }
         if FilePath.contains(path: path, in: home),
-           let sensitive = protected.first(where: { FilePath.contains(path: path, in: $0) }),
-           !allowed.keys.contains(where: { FilePath.contains(path: $0, in: sensitive) && FilePath.contains(path: path, in: $0) }) {
+            let sensitive = protected.first(where: { FilePath.contains(path: path, in: $0) }),
+            !allowed.keys.contains(where: { FilePath.contains(path: $0, in: sensitive) && FilePath.contains(path: path, in: $0) })
+        {
             return true
         }
         // Check complete components for both leaf events and full walks. Avoid
@@ -632,5 +676,7 @@ struct LocalIndexPolicy: Equatable, Codable, Sendable {
         return false
     }
 
-    private static let churn: Set<Substring> = [".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "Backups.backupdb", ".DocumentRevisions-V100", ".MobileBackups", ".vol"]
+    private static let churn: Set<Substring> = [
+        ".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", "Backups.backupdb", ".DocumentRevisions-V100", ".MobileBackups", ".vol",
+    ]
 }

@@ -15,12 +15,15 @@ struct ConnectedOutageTests {
         ADBProvider.devices(execute: execute)
     }
 
-    static func adapter(root: URL, scratch: URL, extract: @escaping (URL, URL) throws -> Void,
-                        effect: @escaping (String, [String]) throws -> Data) throws -> any RemoteProvider {
+    static func adapter(
+        root: URL, scratch: URL, extract: @escaping (URL, URL) throws -> Void,
+        effect: @escaping (String, [String]) throws -> Data
+    ) throws -> any RemoteProvider {
         switch root.scheme {
         case "sftp":
-            return SSHProvider(url: root, isolation: .init(options: [], controlDir: scratch, transfer: effect, extract: extract),
-                               profiles: ConnectionProfiles(storeURL: nil))
+            return SSHProvider(
+                url: root, isolation: .init(options: [], controlDir: scratch, transfer: effect, extract: extract),
+                profiles: ConnectionProfiles(storeURL: nil))
         case "ftp", "ftps":
             let client = FTPProvider(url: root, credentialStore: MemoryCredentials())
             client.transfer = effect
@@ -39,15 +42,21 @@ struct ConnectedOutageTests {
         }
     }
 
-    static func s3Adapter(location: S3Location, directory: URL, multipartCopyThreshold: Int64 = 5 * 1024 * 1024 * 1024,
-                          transport: @escaping (URLRequest) throws -> (Data, HTTPURLResponse)) throws -> S3Provider {
-        let http = CloudHTTPTransport(send: { try transport($0) }, sendFile: { request, file in
-            var request = request
-            request.httpBody = try Data(contentsOf: file)
-            return try transport(request)
-        })
-        return S3Provider(client: S3Client(location: location, directory: directory, transport: http,
-                                           multipartCopyThreshold: multipartCopyThreshold, authorize: { $0 }))
+    static func s3Adapter(
+        location: S3Location, directory: URL, multipartCopyThreshold: Int64 = 5 * 1024 * 1024 * 1024,
+        transport: @escaping (URLRequest) throws -> (Data, HTTPURLResponse)
+    ) throws -> S3Provider {
+        let http = CloudHTTPTransport(
+            send: { try transport($0) },
+            sendFile: { request, file in
+                var request = request
+                request.httpBody = try Data(contentsOf: file)
+                return try transport(request)
+            })
+        return S3Provider(
+            client: S3Client(
+                location: location, directory: directory, transport: http,
+                multipartCopyThreshold: multipartCopyThreshold, authorize: { $0 }))
     }
 
     typealias Reply = (Data, HTTPURLResponse)
@@ -66,17 +75,20 @@ struct ConnectedOutageTests {
             let config = DriveOAuthConfiguration(clientID: "offline", tokenURL: URL(string: "https://fixture.invalid/token")!)
             let http = DriveHTTP { request in
                 if request.url == config.tokenURL {
-                    return try response(request, data: JSONSerialization.data(withJSONObject: [
-                        "access_token": ConnectedCloudRequest.fixtureMarker(.googleDrive, account), "expires_in": 3600, "token_type": "Bearer"
-                    ]))
+                    return try response(
+                        request,
+                        data: JSONSerialization.data(withJSONObject: [
+                            "access_token": ConnectedCloudRequest.fixtureMarker(.googleDrive, account), "expires_in": 3600, "token_type": "Bearer",
+                        ]))
                 }
                 return try send(request)
             }
             try credentials.save("fixture", clientID: config.clientID, accountID: account)
             let tokens = DriveTokenManager(configuration: config, accountID: account, credentials: credentials, http: http)
-            let client = DriveClient(accountID: account, tokens: tokens, http: http,
-                                     mutationJournal: .init(folder: scratch.appendingPathComponent("journal")),
-                                     metadataDirectory: scratch.appendingPathComponent("metadata"))
+            let client = DriveClient(
+                accountID: account, tokens: tokens, http: http,
+                mutationJournal: .init(folder: scratch.appendingPathComponent("journal")),
+                metadataDirectory: scratch.appendingPathComponent("metadata"))
             return DriveProvider(accountID: account, client: client)
         }
         let config = DropboxConfiguration(appKey: "fixture")
@@ -87,8 +99,10 @@ struct ConnectedOutageTests {
         return DropboxProvider(client: client)
     }
 
-    static func cloudAdapter(item: URL, scratch: URL, bytes: Data, revision: String,
-                             dispatch: @escaping (URLRequest, Data, HTTPURLResponse) throws -> Reply) throws -> any CloudFileProvider {
+    static func cloudAdapter(
+        item: URL, scratch: URL, bytes: Data, revision: String,
+        dispatch: @escaping (URLRequest, Data, HTTPURLResponse) throws -> Reply
+    ) throws -> any CloudFileProvider {
         let drive = item.scheme == "gdrive"
         let id = drive ? item.lastPathComponent : try #require(DropboxLocation(url: item)?.itemID)
         var object: [String: Any] = ["id": id, "name": "sample.bin"]
@@ -111,8 +125,12 @@ struct ConnectedOutageTests {
         return try client(item, scratch: scratch) { request in
             let media = drive ? request.url?.query?.contains("alt=media") == true : request.url?.lastPathComponent == "download"
             let ranged = media && !drive
-            let headers = ranged ? ["Dropbox-API-Result": String(decoding: metadata, as: UTF8.self),
-                                    "Content-Range": "bytes 0-\(bytes.count - 1)/\(bytes.count)"] : [:]
+            let headers =
+                ranged
+                ? [
+                    "Dropbox-API-Result": String(decoding: metadata, as: UTF8.self),
+                    "Content-Range": "bytes 0-\(bytes.count - 1)/\(bytes.count)",
+                ] : [:]
             let reply = try response(request, data: media ? bytes : metadata, status: ranged ? 206 : 200, headers: headers)
             return try dispatch(request, reply.0, reply.1)
         }
@@ -130,8 +148,14 @@ struct ConnectedOutageTests {
                 }
             } else {
                 let name = try nextName(request)
-                object = ["entries": [[".tag": "file", "id": "id:" + name, "name": name, "rev": "1", "size": 1,
-                                       "path_display": "/" + name, "path_lower": "/" + name.lowercased()]], "cursor": "fixture", "has_more": false]
+                object = [
+                    "entries": [
+                        [
+                            ".tag": "file", "id": "id:" + name, "name": name, "rev": "1", "size": 1,
+                            "path_display": "/" + name, "path_lower": "/" + name.lowercased(),
+                        ]
+                    ], "cursor": "fixture", "has_more": false,
+                ]
             }
             return try response(request, data: JSONSerialization.data(withJSONObject: object))
         }
@@ -143,7 +167,9 @@ struct ConnectedOutageTests {
 
     private func cloudOutage(_ provider: CloudProvider) async throws {
         let scratch = try Scratch(), account = UUID(), id = UUID().uuidString
-        let root = provider == .googleDrive ? DriveLocation(accountID: account, collection: .folder(id)).url
+        let root =
+            provider == .googleDrive
+            ? DriveLocation(accountID: account, collection: .folder(id)).url
             : DropboxLocation(accountID: account, itemID: "id:" + id).url
         let offline = Locked(false)
         let listing = try Self.listingAdapter(root: root, scratch: scratch.url) { _ in
@@ -181,8 +207,9 @@ struct ConnectedOutageTests {
             }
             RemoteFS.use(provider, for: root)
             defer { RemoteFS.use(nil, for: root) }
-            let job = RemoteTransferJob(kind: .copy, sources: [source], destination: destination,
-                                        control: JobControl(), rule: .ask, options: .init())
+            let job = RemoteTransferJob(
+                kind: .copy, sources: [source], destination: destination,
+                control: JobControl(), rule: .ask, options: .init())
             provider.metadataOffline.change { $0 = true }
             #expect(throws: (any Error).self) { _ = try job.transfer(source, into: destination) }
             #expect(job.cloudOperations.isEmpty && downloads.value == 0)
@@ -201,12 +228,17 @@ struct ConnectedOutageTests {
         let file = root.appendingPathComponent("file")
         let bytes = Data("sample".utf8)
         let offline = Locked(false)
-        let client = try Self.adapter(root: root, scratch: scratch.url, extract: { input, directory in
-            try Data(contentsOf: input).write(to: directory.appendingPathComponent("file"))
-        }) { operation, args in
+        let client = try Self.adapter(
+            root: root, scratch: scratch.url,
+            extract: { input, directory in
+                try Data(contentsOf: input).write(to: directory.appendingPathComponent("file"))
+            }
+        ) { operation, args in
             if offline.value { throw URLError(.networkConnectionLost) }
             if operation == "download" { return bytes }
-            let listing = scheme == "sftp" ? "ff\t6\t1680000000.0\t644\towner\tgroup\t\tfile\0__GNU__\n"
+            let listing =
+                scheme == "sftp"
+                ? "ff\t6\t1680000000.0\t644\towner\tgroup\t\tfile\0__GNU__\n"
                 : "-rw-r--r-- 1 owner group 6 Jan 12 2025 file\n"
             return Data(listing.utf8)
         }
@@ -234,7 +266,9 @@ struct ConnectedOutageTests {
             let last = query["continuation-token"] == "next"
             if last && lost.value { throw URLError(.networkConnectionLost) }
             let token = last ? "" : "<NextContinuationToken>next</NextContinuationToken>"
-            return Data("<ListBucketResult><IsTruncated>\(!last)</IsTruncated>\(token)<Contents><Key>docs/\(last ? "b" : "a")</Key><Size>1</Size><ETag>v1</ETag></Contents></ListBucketResult>".utf8)
+            return Data(
+                "<ListBucketResult><IsTruncated>\(!last)</IsTruncated>\(token)<Contents><Key>docs/\(last ? "b" : "a")</Key><Size>1</Size><ETag>v1</ETag></Contents></ListBucketResult>"
+                    .utf8)
         }
         await #expect(throws: (any Error).self) { try await S3Client.readListing(prefix: "docs/", recursive: false, fetch: page) }
         lost.change { $0 = false }
@@ -290,7 +324,7 @@ private final class SmallFiles: CloudTransferProvider, @unchecked Sendable {
         guard ["one", "two"].contains(source.lastPathComponent) else { return nil }
         return FileItem(url: source, name: source.lastPathComponent, isDirectory: false, size: 3)
     }
-    func list(_ folder: URL) throws -> [FileItem] { ["one","two"].compactMap { smallTransferItem(root.appendingPathComponent($0)) } }
+    func list(_ folder: URL) throws -> [FileItem] { ["one", "two"].compactMap { smallTransferItem(root.appendingPathComponent($0)) } }
     func download(_ remote: URL, into localFolder: URL) throws -> URL {
         let item = try transferItem(remote)
         try before(remote)
@@ -306,8 +340,12 @@ private final class SmallFiles: CloudTransferProvider, @unchecked Sendable {
     func prefetch(_ folders: [URL]) async {}
     func preview(_ remote: URL, thumbnail: Bool) async throws -> URL { throw URLError(.unsupportedURL) }
     func playback(_ url: URL) async throws -> CloudPlayback { throw URLError(.unsupportedURL) }
-    func createTransferFolder(named name: String, in folder: URL, operationID: UUID) throws -> CloudTransferReceipt { throw URLError(.unsupportedURL) }
-    func uploadTransfer(_ local: URL, in folder: URL, named name: String, replacing: URL?, expectedRevision: String?, operationID: UUID) throws -> CloudTransferReceipt { throw URLError(.unsupportedURL) }
+    func createTransferFolder(named name: String, in folder: URL, operationID: UUID) throws -> CloudTransferReceipt {
+        throw URLError(.unsupportedURL)
+    }
+    func uploadTransfer(_ local: URL, in folder: URL, named name: String, replacing: URL?, expectedRevision: String?, operationID: UUID) throws
+        -> CloudTransferReceipt
+    { throw URLError(.unsupportedURL) }
     func nativeTransfer(_ source: URL, into folder: URL, named name: String, move: Bool, operationID: UUID) throws -> CloudTransferReceipt? { nil }
     func recoverTransfer(_ operation: UUID, in folder: URL) throws -> CloudTransferReceipt? { nil }
     func verifyTransfer(_ receipt: CloudTransferReceipt) throws { throw URLError(.unsupportedURL) }

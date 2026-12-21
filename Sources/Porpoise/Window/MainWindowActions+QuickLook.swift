@@ -32,7 +32,9 @@ extension MainWindowController {
                 if item.url.isFileURL {
                     guard FileOperationsController.allowsShareRead(item.url) else { return }
                     launch(item.url)
-                } else { RemoteOpener.open(item, using: launch) }
+                } else {
+                    RemoteOpener.open(item, using: launch)
+                }
             }
             spacePreview = panel
         }

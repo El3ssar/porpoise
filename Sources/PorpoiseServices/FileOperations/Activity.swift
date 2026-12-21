@@ -421,7 +421,8 @@ extension FileOperationsController {
         beforeShareCheck?("retry")
         let locations = activity.sources + [activity.destination].compactMap { $0 }
         guard sharesAvailable(activity.originalShares ?? [], locations),
-              sharesAvailable(shareBindings(locations), locations) else { return }
+            sharesAvailable(shareBindings(locations), locations)
+        else { return }
         if activity.verificationCancelled {
             verify(activity)
             activityDidChange()

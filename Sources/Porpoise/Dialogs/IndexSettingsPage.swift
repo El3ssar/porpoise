@@ -2,8 +2,10 @@ import AppKit
 import PorpoiseServices
 
 enum IndexSettingsPage {
-    static func build(_ f: FormBuilder, index: SearchIndex = .shared,
-                      chooseContent: @escaping (@escaping ([URL]) -> Void) -> Void = chooseContentFolders) {
+    static func build(
+        _ f: FormBuilder, index: SearchIndex = .shared,
+        chooseContent: @escaping (@escaping ([URL]) -> Void) -> Void = chooseContentFolders
+    ) {
         f.observe(SearchIndex.changed)
         func change(_ edit: (inout IndexConfiguration) -> Void) {
             var config = index.configuration; edit(&config); index.configure(config)
@@ -45,7 +47,8 @@ enum IndexSettingsPage {
                             if !success {
                                 let alert = NSAlert()
                                 alert.messageText = "Couldn’t verify access to \(url.lastPathComponent)."
-                                alert.informativeText = "Indexing requires a readable local folder on an identifiable drive. For network shares, use Add Folder or Volume."
+                                alert.informativeText =
+                                    "Indexing requires a readable local folder on an identifiable drive. For network shares, use Add Folder or Volume."
                                 alert.runModal()
                             }
                             f.refresh()
@@ -64,8 +67,10 @@ enum IndexSettingsPage {
         }
         chooseLocation("Allow Indexing…", prompt: "Allow Indexing", manual: false)
         f.value("Allowed for filenames") { index.configuration.allowedFolders.joined(separator: "\n") }
-        f.popup("", items: { ["Remove permission…"] + index.configuration.allowedFolders }, 0,
-                enabled: { !index.configuration.allowedFolders.isEmpty }) { item in
+        f.popup(
+            "", items: { ["Remove permission…"] + index.configuration.allowedFolders }, 0,
+            enabled: { !index.configuration.allowedFolders.isEmpty }
+        ) { item in
             guard item > 0 else { return }
             change { $0.removePermission(at: item - 1) }
             f.refresh()
@@ -74,8 +79,10 @@ enum IndexSettingsPage {
             f.value(prompt == "Index" ? "Selected folders" : "Excluded folders") {
                 index.configuration[keyPath: key].joined(separator: "\n")
             }
-            f.popup("", items: { ["Remove folder…"] + index.configuration[keyPath: key] }, 0,
-                    enabled: { !index.configuration[keyPath: key].isEmpty }) { item in
+            f.popup(
+                "", items: { ["Remove folder…"] + index.configuration[keyPath: key] }, 0,
+                enabled: { !index.configuration[keyPath: key].isEmpty }
+            ) { item in
                 guard item > 0 else { return }
                 change { config in
                     config.removeFolder(at: item - 1, from: key)
@@ -143,10 +150,14 @@ enum IndexSettingsPage {
         ) { value in change { $0.excludeSystemFolders = value } }
         f.note("Apps and builds keep rewriting these folders; following them costs the index time and battery all day.")
         f.section("Content indexing")
-        f.note("Adding a content folder stores text candidates and their paths without enabling filename search indexing. Filename permissions and selections never add folders here. Files are verified at search time. Larger files and supported documents are searched directly. Removing a folder discards its index unless another selected folder covers it.")
+        f.note(
+            "Adding a content folder stores text candidates and their paths without enabling filename search indexing. Filename permissions and selections never add folders here. Files are verified at search time. Larger files and supported documents are searched directly. Removing a folder discards its index unless another selected folder covers it."
+        )
         f.value("Content folders") { index.configuration.contentRoots.joined(separator: "\n") }
-        f.popup("", items: { ["Remove content folder…"] + index.configuration.contentRoots }, 0,
-                enabled: { !index.configuration.contentRoots.isEmpty }) { item in
+        f.popup(
+            "", items: { ["Remove content folder…"] + index.configuration.contentRoots }, 0,
+            enabled: { !index.configuration.contentRoots.isEmpty }
+        ) { item in
             guard item > 0 else { return }
             change { $0.removeFolder(at: item - 1, from: \.contentRoots) }
             f.refresh()

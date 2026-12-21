@@ -138,7 +138,10 @@ import Testing
                 content.layoutSubtreeIfNeeded()
                 let labels = content.subviews.compactMap { $0 as? NSTextField }
                 let heading = try #require(labels.first { $0.stringValue.contains("already exists") })
-                let hint = try #require(labels.first { $0.stringValue.hasPrefix("Merge adds") || $0.stringValue.hasPrefix("They look") || $0.stringValue.hasPrefix("A modification") })
+                let hint = try #require(
+                    labels.first {
+                        $0.stringValue.hasPrefix("Merge adds") || $0.stringValue.hasPrefix("They look") || $0.stringValue.hasPrefix("A modification")
+                    })
                 let titleFont = try #require(heading.font)
                 let hintFont = try #require(hint.font)
                 #expect(titleFont.pointSize >= hintFont.pointSize)
@@ -154,8 +157,9 @@ import Testing
                         return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
                     }
                     guard let bg = Theme.windowBackground.usingColorSpace(.sRGB),
-                          let fg = heading.textColor?.usingColorSpace(.sRGB),
-                          let drawn = bg.blended(withFraction: fg.alphaComponent, of: fg.withAlphaComponent(1))?.usingColorSpace(.sRGB) else { return }
+                        let fg = heading.textColor?.usingColorSpace(.sRGB),
+                        let drawn = bg.blended(withFraction: fg.alphaComponent, of: fg.withAlphaComponent(1))?.usingColorSpace(.sRGB)
+                    else { return }
                     let a = luminance(bg), b = luminance(drawn)
                     contrast = (max(a, b) + 0.05) / (min(a, b) + 0.05)
                 }

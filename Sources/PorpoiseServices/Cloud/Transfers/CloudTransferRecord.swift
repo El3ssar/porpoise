@@ -168,7 +168,7 @@ public final class CloudTransferJournal: @unchecked Sendable {
         try Self.registryLock.withLock {
             var record = reviewed.record
             guard !Self.active.values.contains(where: { $0.operation == record.operationID || $0.operation == record.batchID })
-                else { throw CloudJournalError.busy }
+            else { throw CloudJournalError.busy }
             record.phase = .done
             try storage.replace(reviewed, with: record)
         }

@@ -72,9 +72,10 @@ struct DocumentAcceptanceTests {
             CTLineDraw(line, context)
         }
         if imageOnly {
-            let bitmap = try #require(CGContext(
-                data: nil, width: 250, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let bitmap = try #require(
+                CGContext(
+                    data: nil, width: 250, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             draw(bitmap)
             page.draw(try #require(bitmap.makeImage()), in: box)
         } else {
@@ -119,13 +120,17 @@ struct DocumentAcceptanceTests {
         }
         let mime = "application/vnd.oasis.opendocument." + kind
         try s.file("mimetype", mime)
-        try s.file("META-INF/manifest.xml", """
+        try s.file(
+            "META-INF/manifest.xml",
+            """
             <manifest:manifest xmlns:manifest="\(od)manifest:1.0" manifest:version="1.2">
             <manifest:file-entry manifest:full-path="/" manifest:media-type="\(mime)"/>
             <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
             </manifest:manifest>
             """)
-        try s.file("content.xml", """
+        try s.file(
+            "content.xml",
+            """
             <office:document-content xmlns:office="\(od)office:1.0" xmlns:text="\(od)text:1.0"
              xmlns:table="\(od)table:1.0" xmlns:draw="\(od)drawing:1.0" office:version="1.2">
             <office:body><office:\(kind)>\(body)</office:\(kind)></office:body></office:document-content>
@@ -140,7 +145,9 @@ struct DocumentAcceptanceTests {
         var files = [String]()
         var overrides = ""
         func relation(_ path: String, _ type: String, _ target: String) throws {
-            try s.file(path, """
+            try s.file(
+                path,
+                """
                 <Relationships xmlns="\(package)relationships">
                 <Relationship Id="rId1" Type="\(rel)/\(type)" Target="\(target)"/></Relationships>
                 """)
@@ -156,7 +163,9 @@ struct DocumentAcceptanceTests {
         switch url.pathExtension {
         case "docx":
             try relation("_rels/.rels", "officeDocument", "word/document.xml")
-            try part("word/document.xml", "wordprocessingml.document.main", """
+            try part(
+                "word/document.xml", "wordprocessingml.document.main",
+                """
                 <w:document xmlns:w="\(schema)wordprocessingml/2006/main"><w:body>
                 <w:p><w:r><w:t>\(phrase)</w:t></w:r></w:p></w:body></w:document>
                 """)
@@ -164,11 +173,15 @@ struct DocumentAcceptanceTests {
             let ns = schema + "spreadsheetml/2006/main"
             try relation("_rels/.rels", "officeDocument", "xl/workbook.xml")
             try relation("xl/_rels/workbook.xml.rels", "worksheet", "worksheets/sheet1.xml")
-            try part("xl/workbook.xml", "spreadsheetml.sheet.main", """
+            try part(
+                "xl/workbook.xml", "spreadsheetml.sheet.main",
+                """
                 <workbook xmlns="\(ns)" xmlns:r="\(rel)"><sheets>
                 <sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>
                 """)
-            try part("xl/worksheets/sheet1.xml", "spreadsheetml.worksheet", """
+            try part(
+                "xl/worksheets/sheet1.xml", "spreadsheetml.worksheet",
+                """
                 <worksheet xmlns="\(ns)"><sheetData><row r="1">
                 <c r="A1" t="inlineStr"><is><t>\(phrase)</t></is></c></row></sheetData></worksheet>
                 """)
@@ -176,12 +189,16 @@ struct DocumentAcceptanceTests {
             let ns = schema + "presentationml/2006/main"
             try relation("_rels/.rels", "officeDocument", "ppt/presentation.xml")
             try relation("ppt/_rels/presentation.xml.rels", "slide", "slides/slide1.xml")
-            try part("ppt/presentation.xml", "presentationml.presentation.main", """
+            try part(
+                "ppt/presentation.xml", "presentationml.presentation.main",
+                """
                 <p:presentation xmlns:p="\(ns)" xmlns:r="\(rel)"><p:sldIdLst>
                 <p:sldId id="256" r:id="rId1"/></p:sldIdLst>
                 <p:notesSz cx="6858000" cy="9144000"/></p:presentation>
                 """)
-            try part("ppt/slides/slide1.xml", "presentationml.slide", """
+            try part(
+                "ppt/slides/slide1.xml", "presentationml.slide",
+                """
                 <p:sld xmlns:p="\(ns)" xmlns:a="\(schema)drawingml/2006/main"><p:cSld><p:spTree>
                 <p:nvGrpSpPr><p:cNvPr id="1" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
                 <p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
@@ -189,7 +206,9 @@ struct DocumentAcceptanceTests {
                 </p:sp></p:spTree></p:cSld></p:sld>
                 """)
         }
-        try s.file("[Content_Types].xml", """
+        try s.file(
+            "[Content_Types].xml",
+            """
             <Types xmlns="\(package)content-types">
             <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
             <Default Extension="xml" ContentType="application/xml"/>\(overrides)</Types>

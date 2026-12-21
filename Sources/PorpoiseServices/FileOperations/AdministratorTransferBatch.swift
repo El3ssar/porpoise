@@ -55,8 +55,9 @@ final class AdministratorTransferBatch: @unchecked Sendable {
 
     private func operands(_ command: [String]) throws -> (URL, URL) {
         let prefix = Array(command.dropLast(2))
-        guard (kind == .copy && (prefix == ["/bin/cp", "-pR", "--"] || prefix == ["/bin/cp", "--"]))
-            || (kind == .move && (prefix == ["/bin/mv", "--"] || prefix == ["/bin/mv", "-n", "--"])),
+        guard
+            (kind == .copy && (prefix == ["/bin/cp", "-pR", "--"] || prefix == ["/bin/cp", "--"]))
+                || (kind == .move && (prefix == ["/bin/mv", "--"] || prefix == ["/bin/mv", "-n", "--"])),
             command.suffix(2).allSatisfy({ $0.hasPrefix("/") })
         else { throw TransferFailure("The administrator transfer could not be verified.") }
         return (URL(fileURLWithPath: command[command.count - 2]), URL(fileURLWithPath: command[command.count - 1]))

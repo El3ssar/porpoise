@@ -59,8 +59,8 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
             try control.checkpoint()
             // Never chmod another file through an alias supplied by a download.
             guard local.isFileURL, local.deletingLastPathComponent().standardizedFileURL == content.standardizedFileURL,
-                  RemoteParsing.isSafeName(local.lastPathComponent),
-                  local.resolvingSymlinksInPath().deletingLastPathComponent().path == content.resolvingSymlinksInPath().path
+                RemoteParsing.isSafeName(local.lastPathComponent),
+                local.resolvingSymlinksInPath().deletingLastPathComponent().path == content.resolvingSymlinksInPath().path
             else { throw CloudContentError.changed }
             let fd = Darwin.open(local.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
             guard fd >= 0 else { throw CloudContentError.changed }
@@ -76,10 +76,10 @@ final class RemoteOpenCopyStore: @unchecked Sendable {
             }
             var after = stat()
             guard fstat(fd, &after) == 0,
-                  JobJournal.Fingerprint.metadata(before) == JobJournal.Fingerprint.metadata(after),
-                  fchmod(fd, 0o444) == 0, lstat(local.path, &after) == 0,
-                  after.st_dev == before.st_dev, after.st_ino == before.st_ino, after.st_nlink == 1,
-                  after.st_mode & 0o7777 == 0o444, let fingerprint = JobJournal.Fingerprint(local)
+                JobJournal.Fingerprint.metadata(before) == JobJournal.Fingerprint.metadata(after),
+                fchmod(fd, 0o444) == 0, lstat(local.path, &after) == 0,
+                after.st_dev == before.st_dev, after.st_ino == before.st_ino, after.st_nlink == 1,
+                after.st_mode & 0o7777 == 0o444, let fingerprint = JobJournal.Fingerprint(local)
             else { throw CloudContentError.changed }
             let record = Record(name: local.lastPathComponent, fingerprint: fingerprint, hash: hash, created: Date())
             let metadata = incoming.appendingPathComponent(".porpoise-copy.json")

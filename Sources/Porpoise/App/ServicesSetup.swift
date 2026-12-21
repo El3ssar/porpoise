@@ -4,16 +4,20 @@ import PorpoiseServices
 extension AppDelegate {
     #if DEBUG
     @MainActor private static var effects: (drive: () -> CloudBackend, dropbox: () -> CloudBackend, other: (String) -> Void)?
-    @MainActor static func withIsolatedLaunchEffects(drive: @escaping () -> CloudBackend, dropbox: @escaping () -> CloudBackend,
-                                                    nonCloud: @escaping (String) -> Void, _ body: () -> Void) {
+    @MainActor static func withIsolatedLaunchEffects(
+        drive: @escaping () -> CloudBackend, dropbox: @escaping () -> CloudBackend,
+        nonCloud: @escaping (String) -> Void, _ body: () -> Void
+    ) {
         let old = effects
         defer { effects = old }
         effects = (drive, dropbox, nonCloud)
         body()
     }
     #endif
-    @MainActor static func productionCloudBackend(catalog: @escaping () -> [CloudProviderDescriptor],
-                                                  make: @escaping (CloudProvider) -> CloudBackend) -> CompositeCloudBackend {
+    @MainActor static func productionCloudBackend(
+        catalog: @escaping () -> [CloudProviderDescriptor],
+        make: @escaping (CloudProvider) -> CloudBackend
+    ) -> CompositeCloudBackend {
         var cache = [CloudProvider: CloudBackend]()
         return CompositeCloudBackend(production: {
             var active = [CloudProvider: CloudBackend]()
@@ -153,7 +157,9 @@ extension AppDelegate {
         }
         launchEffect("appearance") {
             // Increase Contrast and the like change how the theme draws: redraw everything at once.
-            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { _ in
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+            ) { _ in
                 MainActor.assumeIsolated {
                     Theme.lookChanged()
                     for w in NSApp.windows { w.contentView?.redrawAll() }

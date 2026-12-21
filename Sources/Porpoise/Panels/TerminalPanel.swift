@@ -48,7 +48,8 @@ struct TerminalFollowState {
 
     func command(for shell: String, enabled: Bool) -> String? {
         guard enabled, !paused, let path = target?.path, path.hasPrefix("/"),
-              !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+            !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        else { return nil }
         // Quoting rules differ across interpreters. Never send shell code to an unknown program.
         switch shell {
         case "zsh", "bash", "sh", "dash", "ksh":
@@ -213,7 +214,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
 
     @objc private func resumeFollow() {
         guard !terminalView.hasMarkedText(), !hasRunningProgram else { return }
-        followState.resume() // Only future navigation may send a command.
+        followState.resume()  // Only future navigation may send a command.
     }
 
     /// Starts the user's login shell in `dir`. The terminal shows at once, without a startup clear.
@@ -284,9 +285,10 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         }
         let foreground = foregroundGroup
         guard foreground > 0, !terminalView.getTerminal().isCurrentBufferAlternate,
-              lastSentTarget != url.path || Date().timeIntervalSince(lastSentCd) > Timing.resendDelay,
-              let command = followState.command(for: Self.processName(foreground).lowercased(),
-                                                enabled: Settings.shared.terminalFollowsDirectory)
+            lastSentTarget != url.path || Date().timeIntervalSince(lastSentCd) > Timing.resendDelay,
+            let command = followState.command(
+                for: Self.processName(foreground).lowercased(),
+                enabled: Settings.shared.terminalFollowsDirectory)
         else { return }
         lastSentTarget = url.path
         lastSentCd = Date()

@@ -72,9 +72,10 @@ import Testing
         bar.contents = false
         #expect(bar.field.stringValue == "harbor")
         #expect(runs.count == starts + 1)
-        try #require(await eventually {
-            pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["harbor-body.txt", "harbor.txt"]
-        })
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["harbor-body.txt", "harbor.txt"]
+            })
         #expect(pane.model.groups.allSatisfy { $0.title != "Content matches" })
     }
 
@@ -103,9 +104,10 @@ import Testing
         #expect(starts == 1 && pane.searchGeneration == generation)
         // The unfiltered folder also has one row. Wait for the sorted
         // content batch before selecting it and submitting Return again.
-        try #require(await eventually {
-            pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.count == 1
-        })
+        try #require(
+            await eventually {
+                pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.count == 1
+            })
         let selected = try #require(pane.model.rows.first?.item.url)
         pane.model.selection = [selected]
         pane.model.currentURL = selected
@@ -143,7 +145,9 @@ import Testing
         let pane = ViewContainer(url: folder)
         try #require(await eventually { !pane.model.isLoading })
         var run: SearchRunner?
-        pane.configureSearchForTesting = { $0.index = index; $0.resultLimit = 1; run = $0 }
+        pane.configureSearchForTesting = {
+            $0.index = index; $0.resultLimit = 1; run = $0
+        }
         pane.showSearch()
         defer { pane.closeSearch() }
         let bar = pane.searchBar
@@ -176,21 +180,24 @@ import Testing
         pane.searchBar.contents = true
         pane.searchBar.field.stringValue = "harbor"
         pane.searchBar.fire()
-        try #require(await eventually {
-            pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == ["original"]
-        })
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == ["original"]
+            })
         let old = try #require(runs.first)
         let stale = pane.model.rows.map(\.item)
         try s.file("disk/docs/original", "absent")
         try s.file("disk/docs/current", "harbor")
-        center.post(name: NSWorkspace.didMountNotification, object: nil,
-                    userInfo: ["NSWorkspaceVolumeURLKey": s.path("disk")])
+        center.post(
+            name: NSWorkspace.didMountNotification, object: nil,
+            userInfo: ["NSWorkspaceVolumeURLKey": s.path("disk")])
         try #require(runs.count == 2)
         old.update(stale, true)
         #expect(pane.model.rows.isEmpty)
-        try #require(await eventually {
-            pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == ["current"]
-        })
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && pane.model.rows.map(\.item.name) == ["current"]
+            })
         #expect(runs[1].skippedReasons.isEmpty)
     }
 
@@ -237,8 +244,9 @@ import Testing
         #expect(index.configuration.roots == [names])
         #expect(index.configuration.allowedFolders.isEmpty)
         try await index.waitUntilReady()
-        let plan = index.contentPlan(scope: FilePath.canonical(folder.path), query: "harbor", pattern: false,
-                                     useIndex: true, cancelled: { false })
+        let plan = index.contentPlan(
+            scope: FilePath.canonical(folder.path), query: "harbor", pattern: false,
+            useIndex: true, cancelled: { false })
         #expect(plan.configuration.contentRoots == [FilePath.canonical(folder.path)])
         #expect(plan.candidates == [FilePath.canonical(hit.path)])
         var results: [URL]?

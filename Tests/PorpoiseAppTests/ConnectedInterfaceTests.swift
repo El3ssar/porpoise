@@ -10,8 +10,10 @@ import Testing
 
 @MainActor @Suite(.serialized, .isolatedSettings)
 struct ConnectedInterfaceTests {
-    static func productionPair(provider: CloudProvider, ids: [UUID], scratch: URL,
-                               list: @escaping (UUID, URLRequest) throws -> String) throws -> CloudBackend {
+    static func productionPair(
+        provider: CloudProvider, ids: [UUID], scratch: URL,
+        list: @escaping (UUID, URLRequest) throws -> String
+    ) throws -> CloudBackend {
         let defaults = try #require(Settings.store as? MemoryDefaults)
         let credentials = MemoryCredentials()
         let tokenURL = URL(string: "https://fixture.invalid/token")!
@@ -28,44 +30,60 @@ struct ConnectedInterfaceTests {
                 let id = try #require(ids.first { bearer == "Bearer " + ConnectedCloudRequest.fixtureMarker(provider, $0) })
                 if provider == .googleDrive {
                     if request.httpMethod == "GET", url.host == "www.googleapis.com",
-                       ["/drive/v3/files/test", "/drive/v3/files/uncached"].contains(url.path) {
+                        ["/drive/v3/files/test", "/drive/v3/files/uncached"].contains(url.path)
+                    {
                         // Drive resolves a folder (including shortcut targets) before listing it.
-                        json = ["id": url.lastPathComponent, "name": url.lastPathComponent,
-                                "mimeType": "application/vnd.google-apps.folder"]
+                        json = [
+                            "id": url.lastPathComponent, "name": url.lastPathComponent,
+                            "mimeType": "application/vnd.google-apps.folder",
+                        ]
                     } else {
                         let name = try list(id, request)
                         json = ["files": [["id": name, "name": name, "mimeType": "text/plain", "size": "1", "version": "1"]]]
                     }
                 } else {
                     let name = try list(id, request)
-                    json = ["cursor": "fixture", "has_more": false, "entries": [
-                        [".tag": "file", "id": "id:" + name, "name": name, "rev": "1", "size": 1,
-                         "path_lower": "/test/" + name.lowercased(), "path_display": "/test/" + name]
-                    ]]
+                    json = [
+                        "cursor": "fixture", "has_more": false,
+                        "entries": [
+                            [
+                                ".tag": "file", "id": "id:" + name, "name": name, "rev": "1", "size": 1,
+                                "path_lower": "/test/" + name.lowercased(), "path_display": "/test/" + name,
+                            ]
+                        ],
+                    ]
                 }
             }
-            return (try JSONSerialization.data(withJSONObject: json), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            return (
+                try JSONSerialization.data(withJSONObject: json), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            )
         }
         if provider == .googleDrive {
             let records = CloudAccountRecords<DriveAccount>(defaults: defaults, key: "googleDriveAccounts", clientField: "clientID")
-            try records.save(ids.map { id in
-                try credentials.save(ConnectedCloudRequest.fixtureMarker(provider, id), clientID: "fixture", accountID: id)
-                return .init(account: DriveAccount(id: id, subject: id.uuidString, email: "", displayName: "Fixture"), clientID: "fixture")
-            })
-            let store = DriveAccountStore(defaults: defaults, credentials: credentials, http: DriveHTTP(send: send),
-                                          configuration: DriveOAuthConfiguration(clientID: "fixture", tokenURL: tokenURL),
-                                          automaticPolling: false)
+            try records.save(
+                ids.map { id in
+                    try credentials.save(ConnectedCloudRequest.fixtureMarker(provider, id), clientID: "fixture", accountID: id)
+                    return .init(account: DriveAccount(id: id, subject: id.uuidString, email: "", displayName: "Fixture"), clientID: "fixture")
+                })
+            let store = DriveAccountStore(
+                defaults: defaults, credentials: credentials, http: DriveHTTP(send: send),
+                configuration: DriveOAuthConfiguration(clientID: "fixture", tokenURL: tokenURL),
+                automaticPolling: false)
             return DriveCloudBackend(store: store, avatarFolder: scratch, automaticQuota: false)
         }
         try #require(provider == .dropbox)
         let records = CloudAccountRecords<DropboxAccount>(defaults: defaults, key: "dropboxAccounts", clientField: "appKey")
-        try records.save(ids.enumerated().map { index, id in
-            let namespace = String(9001 + index)
-            return .init(account: DropboxAccount(id: id, accountID: id.uuidString, email: "", displayName: "Fixture",
-                                          rootNamespaceID: namespace, homeNamespaceID: namespace), clientID: "fixture")
-        })
-        let store = DropboxAccountStore(defaults: defaults, credentials: credentials, directory: scratch.standardizedFileURL,
-                                        http: CloudHTTPTransport(send: send))
+        try records.save(
+            ids.enumerated().map { index, id in
+                let namespace = String(9001 + index)
+                return .init(
+                    account: DropboxAccount(
+                        id: id, accountID: id.uuidString, email: "", displayName: "Fixture",
+                        rootNamespaceID: namespace, homeNamespaceID: namespace), clientID: "fixture")
+            })
+        let store = DropboxAccountStore(
+            defaults: defaults, credentials: credentials, directory: scratch.standardizedFileURL,
+            http: CloudHTTPTransport(send: send))
         for id in ids {
             let client = try #require(store.client(for: id))
             client.isolatedToken = { ConnectedCloudRequest.fixtureMarker(provider, id) }
@@ -128,12 +146,16 @@ struct ConnectedInterfaceTests {
         func info(for url: URL) -> CloudItemInfo? { nil }
         func avatar(_ id: String, done: @escaping (Data?) -> Void) { done(nil) }
         func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) { done(.noAccess) }
-        func connect(_ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
-                     done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void) -> () -> Void {
+        func connect(
+            _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void,
+            done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
+        ) -> () -> Void {
             Issue.record("Unexpected connection"); return {}
         }
-        func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void,
-                         done: @escaping (Result<Void, CloudConnectError>) -> Void) -> () -> Void {
+        func signInAgain(
+            _ id: String, openBrowser: @escaping (URL) -> Void,
+            done: @escaping (Result<Void, CloudConnectError>) -> Void
+        ) -> () -> Void {
             reply = done
             return {}
         }
@@ -198,10 +220,12 @@ struct ConnectedInterfaceTests {
         ops.volumeRoots = { [] }
         ops.mountIdentity = { folder in folder.path == root.path ? "A" : nil }
         pane.shareOperations = ops
-        pane.mountEffects = NetworkMounts.Effects(volumes: { [(root, remote)] }, attach: { _, reply in
-            Issue.record("Unexpected attachment")
-            reply(.failure(URLError(.cannotConnectToHost)))
-        })
+        pane.mountEffects = NetworkMounts.Effects(
+            volumes: { [(root, remote)] },
+            attach: { _, reply in
+                Issue.record("Unexpected attachment")
+                reply(.failure(URLError(.cannotConnectToHost)))
+            })
         pane.setURL(remote)
         try #require(pane.model.location.path == root.path)
         try #require(await poll(timeout: 5) { !pane.model.isLoading })

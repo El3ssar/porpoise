@@ -131,7 +131,9 @@ import Testing
             let budget = 1.0 / Double(rate)
             let dropped = 90 - valid.count
             let late = dropped + intervals.filter { $0 > budget * 1.5 }.count
-            print("M3 presentation target=\(rate) late=\(late) intervals=\(intervals.count) overBudget=\(dropped + intervals.filter { $0 > budget }.count) dropped=\(dropped)")
+            print(
+                "M3 presentation target=\(rate) late=\(late) intervals=\(intervals.count) overBudget=\(dropped + intervals.filter { $0 > budget }.count) dropped=\(dropped)"
+            )
             #expect(intervals.allSatisfy { $0.isFinite && $0 > 0 })
             #expect(abs(intervals.sorted()[intervals.count / 2] - budget) < budget * 0.20)
             let period95 = intervals.sorted()[Int(ceil(Double(intervals.count) * 0.95)) - 1]

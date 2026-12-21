@@ -300,11 +300,14 @@ import PorpoiseServices
     static func desktopRecovery(_ f: FormBuilder, controller: DesktopModeController) {
         // Keep the action bound to the displayed choice until the next refresh.
         var offersRecovery = false
-        f.status("Desktop:", { controller.statusLine }, button: {
-            offersRecovery = controller.pendingRecovery
-            if offersRecovery { return controller.recoveryActionTitle }
-            return Settings.shared.desktopModeEnabled && !controller.isEnabled ? "Enable Again" : "Check Again"
-        }) { refresh in
+        f.status(
+            "Desktop:", { controller.statusLine },
+            button: {
+                offersRecovery = controller.pendingRecovery
+                if offersRecovery { return controller.recoveryActionTitle }
+                return Settings.shared.desktopModeEnabled && !controller.isEnabled ? "Enable Again" : "Check Again"
+            }
+        ) { refresh in
             if offersRecovery { controller.retryRecovery() } else { controller.retry() }
             refresh()
         }
@@ -334,7 +337,9 @@ import PorpoiseServices
         } else {
             f.note("Install Porpoise in Applications to enable login startup.")
         }
-        f.note("Drives and Desktop Mode share one login item. Only enabled features start at login. With both off, Porpoise quits. Opening Porpoise normally opens its browser window.")
+        f.note(
+            "Drives and Desktop Mode share one login item. Only enabled features start at login. With both off, Porpoise quits. Opening Porpoise normally opens its browser window."
+        )
         f.check("Show icon in menu bar", s.desktopShowMenuBarIcon, enabled: { s.desktopModeEnabled }) { s.desktopShowMenuBarIcon = $0 }
         f.check("Show Eject on the Trash while dragging a disk", s.desktopEjectBadge) { s.desktopEjectBadge = $0 }
         f.status(

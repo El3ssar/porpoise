@@ -150,8 +150,10 @@ import Testing
             if notification == .focusedUIElementChanged { notifications.append(element.accessibilityIdentifier()) }
         }
         #endif
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
-            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
+        let event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         pane.list.keyDown(with: event)
         let current = rows[41].item.url
         try #require(pane.model.currentURL == current)

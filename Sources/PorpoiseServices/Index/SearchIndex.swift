@@ -325,7 +325,7 @@ public final class SearchIndex: @unchecked Sendable {
     // differs from an injected empty list (the last fixture disk disconnected).
     private var _systemDiscovery: Bool = false
     private var systemDiscovery: Bool {
-        get { lock.withLock { _systemDiscovery } }
+        lock.withLock { _systemDiscovery }
     }
     private var _fixtureHome: String?
     var fixtureHome: String? {
@@ -388,14 +388,16 @@ public final class SearchIndex: @unchecked Sendable {
             if let data = saved as? Data, let c = try? JSONDecoder().decode(IndexConfiguration.self, from: data),
                 c.policy == nil, (c.roots + c.contentRoots + c.exclusions).allSatisfy(Self.validPath),
                 c.grants.allSatisfy({ grant in
-                    Self.validPath(grant.path) && !grant.location.id.isEmpty &&
-                        (grant.location.suffix.isEmpty || (Self.validPath(grant.location.suffix)
-                            && grant.path.hasSuffix(grant.location.suffix)))
+                    Self.validPath(grant.path) && !grant.location.id.isEmpty
+                        && (grant.location.suffix.isEmpty
+                            || (Self.validPath(grant.location.suffix)
+                                && grant.path.hasSuffix(grant.location.suffix)))
                 }),
                 c.pathExclusions.allSatisfy({ path, bindings in
-                    c.exclusions.contains(path) && bindings.allSatisfy {
-                        !$0.id.isEmpty && ($0.suffix.isEmpty || Self.validPath($0.suffix))
-                    }
+                    c.exclusions.contains(path)
+                        && bindings.allSatisfy {
+                            !$0.id.isEmpty && ($0.suffix.isEmpty || Self.validPath($0.suffix))
+                        }
                 }),
                 c.locations.allSatisfy({ path, location in
                     (c.roots.contains(path) || c.contentRoots.contains(path) || c.exclusions.contains(path)) && !location.id.isEmpty
@@ -426,9 +428,10 @@ public final class SearchIndex: @unchecked Sendable {
 
     private func readyRoots() -> [Root] {
         roots.filter { root in
-            (!state.building || readyDuringBuild.contains(root.path)) && !checkingMounts.contains {
-                FilePath.contains(path: root.path, in: $0) || FilePath.contains(path: $0, in: root.path)
-            }
+            (!state.building || readyDuringBuild.contains(root.path))
+                && !checkingMounts.contains {
+                    FilePath.contains(path: root.path, in: $0) || FilePath.contains(path: $0, in: root.path)
+                }
         }
     }
     public var statusText: String {
@@ -441,17 +444,20 @@ public final class SearchIndex: @unchecked Sendable {
     }
     // A parent walk stops at each boundary. Require the complete set of
     // contributing tables before scanning any of them, including during rebuilds.
-    private func coveringRoots(_ path: String, config: IndexConfiguration, snapshot: [Root],
-                               absent: (String) -> Bool) -> (tables: [Root], gaps: [String])? {
+    private func coveringRoots(
+        _ path: String, config: IndexConfiguration, snapshot: [Root],
+        absent: (String) -> Bool
+    ) -> (tables: [Root], gaps: [String])? {
         guard config.enabled, let policy = config.policy, !excluded(path, config: config),
-              let owner = policy.owner(path, roots: config.roots),
-              policy.contentOnly?.contains(owner) != true,
-              let gaps = policy.uncoveredFolders(below: path, config: config, absent: absent) else { return nil }
+            let owner = policy.owner(path, roots: config.roots),
+            policy.contentOnly?.contains(owner) != true,
+            let gaps = policy.uncoveredFolders(below: path, config: config, absent: absent)
+        else { return nil }
         var result = [Root]()
         for required in config.roots where required == owner || FilePath.contains(path: required, in: path) {
             if policy.contentOnly?.contains(required) == true { continue }
             guard let root = snapshot.first(where: { $0.path == required }),
-                  !root.holes.contains(where: { FilePath.contains(path: $0, in: path) || FilePath.contains(path: path, in: $0) })
+                !root.holes.contains(where: { FilePath.contains(path: $0, in: path) || FilePath.contains(path: path, in: $0) })
             else { return nil }
             result.append(root)
         }
@@ -468,8 +474,9 @@ public final class SearchIndex: @unchecked Sendable {
         case application, fixtures, inert
 
         public static var current: Self {
-            mode(testing: Settings.isTesting || Bundle.main.bundlePath.hasSuffix(".xctest")
-                || ProcessInfo.processInfo.processName.contains("xctest"), bridge: TestEnvironment.bridge.isSet,
+            mode(
+                testing: Settings.isTesting || Bundle.main.bundlePath.hasSuffix(".xctest")
+                    || ProcessInfo.processInfo.processName.contains("xctest"), bridge: TestEnvironment.bridge.isSet,
                 suite: TestEnvironment.defaultsSuite.isSet, directory: TestEnvironment.testIndexDirectory.isSet)
         }
 
@@ -516,13 +523,15 @@ public final class SearchIndex: @unchecked Sendable {
                 return
             }
             var request = configuration
-            if contentOnly { request.contentRoots.append(url.path) }
-            else { request.roots.append(url.path) }
+            if contentOnly { request.contentRoots.append(url.path) } else { request.roots.append(url.path) }
             var mounts = [String]()
-            let volumes = systemDiscovery ? LocalIndexPolicy.discover(request, boundaries: &mounts)
+            let volumes =
+                systemDiscovery
+                ? LocalIndexPolicy.discover(request, boundaries: &mounts)
                 : (discoverVolumes?() ?? []).map { volume -> LocalVolume in
-                    LocalVolume(path: FilePath.canonical(volume.path), id: volume.id,
-                                removable: volume.removable)
+                    LocalVolume(
+                        path: FilePath.canonical(volume.path), id: volume.id,
+                        removable: volume.removable)
                 }
             // Resolve picker choices on the discovery queue. Only startup
             // folders can be stored unbound. Never resolve a symlink into
@@ -533,9 +542,10 @@ public final class SearchIndex: @unchecked Sendable {
                 let physical = ContentScanner.physicalPath(url.path)
                 var info = stat()
                 guard url.isFileURL, !systemDiscovery || !MountTable.isNetwork(physical),
-                      fstatat(AT_FDCWD, physical, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
-                      info.st_mode & S_IFMT == S_IFDIR, info.st_flags & LocalIndexPolicy.dataless == 0,
-                      let path = FilePath.existing(physical) else {
+                    fstatat(AT_FDCWD, physical, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0,
+                    info.st_mode & S_IFMT == S_IFDIR, info.st_flags & LocalIndexPolicy.dataless == 0,
+                    let path = FilePath.existing(physical)
+                else {
                     DispatchQueue.main.async { completion(false) }
                     return
                 }
@@ -545,14 +555,16 @@ public final class SearchIndex: @unchecked Sendable {
                 let resolved = path.hasPrefix(data + "/Volumes/") ? String(path.dropFirst(data.count)) : path
                 var target = stat()
                 guard fstatat(AT_FDCWD, resolved, &target, AT_SYMLINK_NOFOLLOW_ANY) == 0,
-                      target.st_dev == info.st_dev, target.st_ino == info.st_ino else {
+                    target.st_dev == info.st_dev, target.st_ino == info.st_ino
+                else {
                     DispatchQueue.main.async { completion(false) }
                     return
                 }
                 selectedInode = UInt64(info.st_ino)
                 let owner = volumes.filter { FilePath.contains(path: resolved, in: $0.path) }
                     .max { $0.path.count < $1.path.count }
-                if owner?.removable != true && (!systemDiscovery || (!resolved.hasPrefix("/Volumes/") && MountTable.mountPoint(of: resolved) == "/")) {
+                if owner?.removable != true && (!systemDiscovery || (!resolved.hasPrefix("/Volumes/") && MountTable.mountPoint(of: resolved) == "/"))
+                {
                     DispatchQueue.main.async { [self] in
                         var choice = configuration
                         choice.addFolders([url], to: \.contentRoots)
@@ -632,9 +644,12 @@ public final class SearchIndex: @unchecked Sendable {
             // A previously offline exclusion may have acquired an identity even
             // when this mount adds no crawl roots.
             if choice != current { current = choice; saveConfiguration(choice) }
-            guard active.roots != selected.roots || selected.roots.contains(where: {
-                active.snapshotKey(for: $0) != selected.snapshotKey(for: $0)
-            }) else { return nil }
+            guard
+                active.roots != selected.roots
+                    || selected.roots.contains(where: {
+                        active.snapshotKey(for: $0) != selected.snapshotKey(for: $0)
+                    })
+            else { return nil }
             revision += 1
             roots = readyRoots().filter {
                 selected.roots.contains($0.path) && active.snapshotKey(for: $0.path) == selected.snapshotKey(for: $0.path)
@@ -734,21 +749,24 @@ public final class SearchIndex: @unchecked Sendable {
         }
         var mounts = [String]()
         let volumes = systemDiscovery ? LocalIndexPolicy.discover(choice, boundaries: &mounts) : (discoverVolumes?() ?? [])
-        let home = systemDiscovery && MountTable.mountPoint(of: IndexConfiguration.home) == "/" && !MountTable.isNetwork(IndexConfiguration.home)
+        let home =
+            systemDiscovery && MountTable.mountPoint(of: IndexConfiguration.home) == "/" && !MountTable.isNetwork(IndexConfiguration.home)
             ? FilePath.canonical(IndexConfiguration.home) : fixtureHome.map(FilePath.canonical) ?? IndexConfiguration.home
         var leases = [FilenameGrant.Access]()
-        var resolved = LocalIndexPolicy.resolve(&choice, discovered: volumes, mounts: mounts, system: systemDiscovery,
-                                                home: home, fullDiskAccess: systemDiscovery ? PrivacyAccess.hasFullDiskAccess : fixtureFullDiskAccess,
-                                                availability: &availability, isNetwork: { systemDiscovery && MountTable.isNetwork($0) },
-                                                authorized: { grant, path in
-            if !systemDiscovery { return true } // Simulated persistent picker permission.
-            if grant.scoped == true, let data = grant.bookmark,
-               let access = FilenameGrant.Access(data, expected: path) {
-                leases.append(access)
-                return true
-            }
-            return self.panelSelections.contains(grant)
-        })
+        var resolved = LocalIndexPolicy.resolve(
+            &choice, discovered: volumes, mounts: mounts, system: systemDiscovery,
+            home: home, fullDiskAccess: systemDiscovery ? PrivacyAccess.hasFullDiskAccess : fixtureFullDiskAccess,
+            availability: &availability, isNetwork: { systemDiscovery && MountTable.isNetwork($0) },
+            authorized: { grant, path in
+                if !systemDiscovery { return true }  // Simulated persistent picker permission.
+                if grant.scoped == true, let data = grant.bookmark,
+                    let access = FilenameGrant.Access(data, expected: path)
+                {
+                    leases.append(access)
+                    return true
+                }
+                return self.panelSelections.contains(grant)
+            })
         scopedAccess = leases.filter { resolved.policy?.allowed[$0.url.path] != nil }
         panelSelections.removeAll { !choice.grants.contains($0) }
         // Unusable legacy text belongs only in preferences, never in the manifest.
@@ -760,25 +778,28 @@ public final class SearchIndex: @unchecked Sendable {
     }
 
     private func activate(
-        _ choice: IndexConfiguration, selected: IndexConfiguration, generation: Int, rebuild: Bool, pending: IndexAvailability, retained: [Root]? = nil
+        _ choice: IndexConfiguration, selected: IndexConfiguration, generation: Int, rebuild: Bool, pending: IndexAvailability,
+        retained: [Root]? = nil
     ) {
         var absent = Set<String>()
         if let policy = selected.policy, policy.owner(policy.home, roots: selected.roots) != nil {
             absent = Set(policy.protected.filter(LocalIndexPolicy.absent))
         }
-        guard lock.withLock({ () -> Bool in
-            guard revision == generation else { return false }
-            if choice != current { current = choice; saveConfiguration(choice) }
-            absentAtActivation = absent
-            active = selected
-            if selected.roots.isEmpty {
-                state = Status()
-                state.message = "No accessible folders selected"
-                if !selected.automaticLocalVolumes && (!choice.roots.isEmpty || !choice.contentRoots.isEmpty) { state.updated = Date() }
-            }
-            state.availability = pending
-            return true
-        }) else { return }
+        guard
+            lock.withLock({ () -> Bool in
+                guard revision == generation else { return false }
+                if choice != current { current = choice; saveConfiguration(choice) }
+                absentAtActivation = absent
+                active = selected
+                if selected.roots.isEmpty {
+                    state = Status()
+                    state.message = "No accessible folders selected"
+                    if !selected.automaticLocalVolumes && (!choice.roots.isEmpty || !choice.contentRoots.isEmpty) { state.updated = Date() }
+                }
+                state.availability = pending
+                return true
+            })
+        else { return }
         guard !selected.roots.isEmpty else {
             if systemDiscovery || discoverVolumes != nil || !choice.roots.isEmpty || !choice.contentRoots.isEmpty || rebuild { discardSnapshot() }
             notify()
@@ -792,15 +813,18 @@ public final class SearchIndex: @unchecked Sendable {
             let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json"))),
             manifest.version == Manifest.current || ((manifest.version == 6 || manifest.version == 7) && !manifest.configuration.content)
         {
-            for root in manifest.roots where selected.roots.contains(root.path)
+            for root in manifest.roots
+            where selected.roots.contains(root.path)
                 && manifest.configuration.snapshotKey(for: root.path) == selected.snapshotKey(for: root.path)
-                && !loaded.contains(where: { $0.path == root.path }) {
+                && !loaded.contains(where: { $0.path == root.path })
+            {
                 do {
-                    loaded.append(Root(
-                        path: root.path, base: try read(root.base),
-                        patches: try root.patches.map { Chunk(path: $0.path, table: try read($0.file), shadowed: $0.shadowed, file: $0.file) },
-                        holes: root.holes, file: root.base))
-                } catch { continue } // A corrupt table invalidates only its root.
+                    loaded.append(
+                        Root(
+                            path: root.path, base: try read(root.base),
+                            patches: try root.patches.map { Chunk(path: $0.path, table: try read($0.file), shadowed: $0.shadowed, file: $0.file) },
+                            holes: root.holes, file: root.base))
+                } catch { continue }  // A corrupt table invalidates only its root.
             }
             needsCheckpoint = manifest.configuration != selected || loaded.count != manifest.roots.count
             updated = manifest.updated
@@ -900,11 +924,15 @@ public final class SearchIndex: @unchecked Sendable {
             ?? GeneratedPathExclusions(
                 gitObjects: config.excludeGitObjects, nodeModules: config.excludeNodeModules, buildOutput: config.excludeBuildOutput)
         if FilePath.contains(path: path, in: storagePath) || config.exclusions.contains(where: { FilePath.contains(path: path, in: $0) })
-            || generated.matches(path) { return true }
+            || generated.matches(path)
+        {
+            return true
+        }
         // A separate body table may enter its own protected tree. Never
         // promote that choice to a manual permission for the filename walk.
         if let policy = config.policy, let roots = policy.contentOnly,
-           policy.owner(path, roots: roots) != nil {
+            policy.owner(path, roots: roots) != nil
+        {
             return config.inSystemFolder(path, selectedRoots: config.contentRoots)
         }
         return config.policy?.skip(path) == true || config.inSystemFolder(path)
@@ -913,7 +941,8 @@ public final class SearchIndex: @unchecked Sendable {
         let generated = GeneratedPathExclusions(
             gitObjects: config.excludeGitObjects, nodeModules: config.excludeNodeModules, buildOutput: config.excludeBuildOutput)
         guard let policy = config.policy, let root = policy.owner(path, roots: config.roots),
-              !excluded(path, config: config, generated: generated), policy.stillAccessible(root) else { return (NameIndex(), []) }
+            !excluded(path, config: config, generated: generated), policy.stillAccessible(root)
+        else { return (NameIndex(), []) }
         var holes: [String] = []
         // One update can walk many folders: what Foundation autoreleases on the way goes after each.
         let table = autoreleasepool {
@@ -943,8 +972,9 @@ public final class SearchIndex: @unchecked Sendable {
         var quiet = [String]()
         for path in candidates {
             guard config.roots.contains(where: { FilePath.contains(path: path, in: $0) }),
-                  !config.roots.contains(where: { FilePath.contains(path: $0, in: path) }),
-                  !quiet.contains(where: { FilePath.contains(path: path, in: $0) }) else { continue }
+                !config.roots.contains(where: { FilePath.contains(path: $0, in: path) }),
+                !quiet.contains(where: { FilePath.contains(path: path, in: $0) })
+            else { continue }
             quiet.removeAll { FilePath.contains(path: $0, in: path) }
             quiet.append(path)
             if quiet.count == IndexEvents.exclusionLimit { break }
@@ -1087,14 +1117,21 @@ public final class SearchIndex: @unchecked Sendable {
         guard path != root, FilePath.contains(path: path, in: root) else { return path }
         var rootInfo = stat()
         guard !placeholders.contains(root), lstat(root, &rootInfo) == 0,
-            rootInfo.st_flags & LocalIndexPolicy.dataless == 0 else { return root }
+            rootInfo.st_flags & LocalIndexPolicy.dataless == 0
+        else { return root }
         var folder = root
         for name in path.dropFirst(root.count).split(separator: "/") {
             let next = (folder as NSString).appendingPathComponent(String(name))
             var info = stat()
             guard lstat(next, &info) == 0 else { return next }
-            if placeholders.contains(next) || info.st_dev != device || info.st_mode & S_IFMT == S_IFLNK || info.st_flags & LocalIndexPolicy.dataless != 0 { return next }
-            if info.st_mode & S_IFMT == S_IFDIR, (try? URL(fileURLWithPath: next).resourceValues(forKeys: [.isPackageKey]).isPackage) == true { return folder }
+            if placeholders.contains(next) || info.st_dev != device || info.st_mode & S_IFMT == S_IFLNK
+                || info.st_flags & LocalIndexPolicy.dataless != 0
+            {
+                return next
+            }
+            if info.st_mode & S_IFMT == S_IFDIR, (try? URL(fileURLWithPath: next).resourceValues(forKeys: [.isPackageKey]).isPackage) == true {
+                return folder
+            }
             folder = next
         }
         return path
@@ -1177,14 +1214,15 @@ public final class SearchIndex: @unchecked Sendable {
         }
         let scope = FilePath.canonical(requested)
         guard let policy = config.policy,
-              let (tables, gaps) = coveringRoots(scope, config: config, snapshot: snapshot, absent: LocalIndexPolicy.absent),
-              gaps.isEmpty || (allowSupplement && !contents && scope == policy.home && config.automaticLocalVolumes),
-              !contents || config.indexesContent(scope),
-              tables.allSatisfy({ root in
-                  let path = FilePath.contains(path: scope, in: root.path) ? scope : root.path
-                  return (!contents || config.indexesContent(path)) && policy.stillAccessible(root.path)
-                      && Self.sameVolume(path, root.path, device: policy.devices[root.path])
-              }) else { return nil }
+            let (tables, gaps) = coveringRoots(scope, config: config, snapshot: snapshot, absent: LocalIndexPolicy.absent),
+            gaps.isEmpty || (allowSupplement && !contents && scope == policy.home && config.automaticLocalVolumes),
+            !contents || config.indexesContent(scope),
+            tables.allSatisfy({ root in
+                let path = FilePath.contains(path: scope, in: root.path) ? scope : root.path
+                return (!contents || config.indexesContent(path)) && policy.stillAccessible(root.path)
+                    && Self.sameVolume(path, root.path, device: policy.devices[root.path])
+            })
+        else { return nil }
         var found: [String] = [], snippets: [String: String] = [:]
         var seen: Set<String> = []
         for root in tables {
@@ -1198,8 +1236,9 @@ public final class SearchIndex: @unchecked Sendable {
                 let remaining = limit - found.count
                 let includesScope = FilePath.contains(path: scope, in: chunk.path)
                 let budget = includesScope && remaining < Int.max ? remaining + 1 : remaining
-                let ids = matchingIDs(in: chunk.table, query: query, scope: scope, limit: budget,
-                                      excluding: exclusions, cancelled: cancelled)
+                let ids = matchingIDs(
+                    in: chunk.table, query: query, scope: scope, limit: budget,
+                    excluding: exclusions, cancelled: cancelled)
                 // The folder searched is not one of its results, as in a folder walk.
                 for id in ids {
                     let path = chunk.table.path(id)
@@ -1235,10 +1274,12 @@ public final class SearchIndex: @unchecked Sendable {
             let nested = config.roots.filter {
                 $0 != scope && policy.contentOnly?.contains($0) != true && FilePath.contains(path: $0, in: scope)
             }
-            let generated = GeneratedPathExclusions(gitObjects: config.excludeGitObjects,
+            let generated = GeneratedPathExclusions(
+                gitObjects: config.excludeGitObjects,
                 nodeModules: config.excludeNodeModules, buildOutput: config.excludeBuildOutput)
-            supplement = Supplement(folders: Set(gaps), exclusions: config.exclusions + nested + [storagePath],
-                                    configuration: config, generated: generated)
+            supplement = Supplement(
+                folders: Set(gaps), exclusions: config.exclusions + nested + [storagePath],
+                configuration: config, generated: generated)
         }
         return (Array(found.prefix(limit)), snippets, nil, supplement)
     }
@@ -1246,8 +1287,10 @@ public final class SearchIndex: @unchecked Sendable {
     // A trailing slash leaves the path scanner with an empty final component,
     // forcing it to reconstruct ancestry for every entry. Use the preceding
     // literal as a necessary condition, then verify the slash on sparse hits.
-    private func matchingIDs(in table: NameIndex, query: IndexQuery, scope: String, limit: Int,
-                             excluding: [String], cancelled: () -> Bool) -> [Int] {
+    private func matchingIDs(
+        in table: NameIndex, query: IndexQuery, scope: String, limit: Int,
+        excluding: [String], cancelled: () -> Bool
+    ) -> [Int] {
         let prefixes = query.paths.filter { $0.count > 1 && $0.hasSuffix("/") }
         if !prefixes.isEmpty {
             var coarse = query
@@ -1268,7 +1311,8 @@ public final class SearchIndex: @unchecked Sendable {
 
     private func readableFile(_ path: String, device: dev_t?) -> Bool {
         var info = stat()
-        return !fixturePlaceholders.contains(path) && lstat(path, &info) == 0 && info.st_dev == device && info.st_flags & LocalIndexPolicy.dataless == 0
+        return !fixturePlaceholders.contains(path) && lstat(path, &info) == 0 && info.st_dev == device
+            && info.st_flags & LocalIndexPolicy.dataless == 0
     }
 }
 
@@ -1317,8 +1361,10 @@ extension SearchIndex {
 
     // Candidate paths are hints only. In particular a negative posting cannot
     // rule out an edit that hasn't reached the event stream yet.
-    func contentPlan(scope: String, query: String, pattern: Bool, useIndex: Bool,
-                     cancelled: () -> Bool) -> ContentSearch.Plan {
+    func contentPlan(
+        scope: String, query: String, pattern: Bool, useIndex: Bool,
+        cancelled: () -> Bool
+    ) -> ContentSearch.Plan {
         let (config, snapshot, placeholders, settings, checking) = lock.withLock {
             (active.policy == nil ? current : active, useIndex ? readyRoots() : [], _fixturePlaceholders, current, checkingMounts)
         }
@@ -1331,23 +1377,25 @@ extension SearchIndex {
             guard let binding = settings.locations[path] else { continue }
             if config.policy?.volumes.contains(where: {
                 $0.id == binding.id && $0.path + binding.suffix == ContentScanner.physicalPath(path)
-            }) != true { plan.unavailable.append(ContentScanner.physicalPath(path)) }
+            }) != true {
+                plan.unavailable.append(ContentScanner.physicalPath(path))
+            }
         }
         guard config.content, !snapshot.isEmpty, let policy = config.policy else { return plan }
         let needle = pattern ? ContentSearch.requiredLiteral(query) : query
         for root in snapshot where FilePath.contains(path: scope, in: root.path) || FilePath.contains(path: root.path, in: scope) {
             guard !cancelled(),
-                  config.contentRoots.contains(where: {
-                      (FilePath.contains(path: scope, in: $0) || FilePath.contains(path: $0, in: scope))
-                          && policy.owner($0, roots: config.roots) == root.path
-                  }), policy.stillAccessible(root.path) else { continue }
+                config.contentRoots.contains(where: {
+                    (FilePath.contains(path: scope, in: $0) || FilePath.contains(path: $0, in: scope))
+                        && policy.owner($0, roots: config.roots) == root.path
+                }), policy.stillAccessible(root.path)
+            else { continue }
             // Patches do not overlap. Include empty patches too, since
             // they shadow deleted or no-longer-indexable base entries.
             let base = Chunk(path: root.path, table: root.base, file: root.file, lookup: root.lookup)
             for chunk in root.patches + [base] {
                 if cancelled() { return plan }
-                guard FilePath.contains(path: scope, in: chunk.path) ||
-                      FilePath.contains(path: chunk.path, in: scope) else { continue }
+                guard FilePath.contains(path: scope, in: chunk.path) || FilePath.contains(path: chunk.path, in: scope) else { continue }
                 let table = chunk.table
                 let hits = table.bodyCandidates(needle)
                 let buckets = table.bodies.isEmpty ? nil : chunk.lookup.buckets(table, cancelled: cancelled)

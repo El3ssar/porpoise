@@ -114,34 +114,43 @@ extension MainWindowController {
 
 extension MainWindowController {
     var folderHandoff: FolderHandoff {
-        FolderHandoff(current: { [weak self] in
-            guard let self, self.tabs.indices.contains(self.current), self.window?.isVisible == true,
-                  !self.view.showsAirDrop, !self.view.model.isSearching else { return nil }
-            return (self.view, self.view.model.location)
-        }, volume: { url in
-            await Task.detached { () -> String? in
-                guard !MountTable.isNetwork(url.path), FileOperationsController.allowsShareRead(url),
-                      let values = try? URL(fileURLWithPath: url.path, isDirectory: true)
-                        .resourceValues(forKeys: [.volumeIsLocalKey, .volumeUUIDStringKey]),
-                      values.volumeIsLocal == true else { return nil }
-                return values.volumeUUIDString
-            }.value
-        }, confirm: { folder in
-            let alert = NSAlert()
-            alert.messageText = "Copy this folder path?"
-            alert.informativeText = folder.path + "\nPaste in Go to Folder (⇧⌘G) or drag the folder into a compatible Open or Save dialog. Navigate and confirm there."
-            alert.addButton(withTitle: "Copy Path")
-            alert.addButton(withTitle: "Cancel")
-            return alert.runModal() == .alertFirstButtonReturn
-        }, copyPath: { path in
-            NSPasteboard.general.clearContents()
-            return NSPasteboard.general.setString(path, forType: .string)
-        }, cachedEligible: { [weak self] url in
-            guard let model = self?.view.model, model.location == url else { return false }
-            // MountTable uses the kernel's cached MNT_NOWAIT list only.
-            return !model.isLoading && !model.locationVanished && !model.blockedByPrivacy
-                && model.loadError == nil && !MountTable.isNetwork(url.path)
-        })
+        FolderHandoff(
+            current: { [weak self] in
+                guard let self, self.tabs.indices.contains(self.current), self.window?.isVisible == true,
+                    !self.view.showsAirDrop, !self.view.model.isSearching
+                else { return nil }
+                return (self.view, self.view.model.location)
+            },
+            volume: { url in
+                await Task.detached { () -> String? in
+                    guard !MountTable.isNetwork(url.path), FileOperationsController.allowsShareRead(url),
+                        let values = try? URL(fileURLWithPath: url.path, isDirectory: true)
+                            .resourceValues(forKeys: [.volumeIsLocalKey, .volumeUUIDStringKey]),
+                        values.volumeIsLocal == true
+                    else { return nil }
+                    return values.volumeUUIDString
+                }.value
+            },
+            confirm: { folder in
+                let alert = NSAlert()
+                alert.messageText = "Copy this folder path?"
+                alert.informativeText =
+                    folder.path
+                    + "\nPaste in Go to Folder (⇧⌘G) or drag the folder into a compatible Open or Save dialog. Navigate and confirm there."
+                alert.addButton(withTitle: "Copy Path")
+                alert.addButton(withTitle: "Cancel")
+                return alert.runModal() == .alertFirstButtonReturn
+            },
+            copyPath: { path in
+                NSPasteboard.general.clearContents()
+                return NSPasteboard.general.setString(path, forType: .string)
+            },
+            cachedEligible: { [weak self] url in
+                guard let model = self?.view.model, model.location == url else { return false }
+                // MountTable uses the kernel's cached MNT_NOWAIT list only.
+                return !model.isLoading && !model.locationVanished && !model.blockedByPrivacy
+                    && model.loadError == nil && !MountTable.isNetwork(url.path)
+            })
     }
 
     static func copyFolderForOpenSave(using handoff: FolderHandoff) async -> Bool { await handoff.copy() }

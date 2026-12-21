@@ -30,11 +30,13 @@ import Testing
             let file = try scratch.file("items/selection", "data")
             let link = try scratch.symlink("items/link", to: file.path)
             let path = change == "link" ? link : file
-            let context = CustomToolContext(folder: folder, otherFolder: other,
+            let context = CustomToolContext(
+                folder: folder, otherFolder: other,
                 items: [FileItem(url: path, name: path.lastPathComponent, isDirectory: false)])
             // No executable exists. Every refusal must happen before a run is registered.
-            let tool = CustomTool(name: "Review", executable: scratch.path("unused").path,
-                                  arguments: ["{selection}", "{otherFolder}"])
+            let tool = CustomTool(
+                name: "Review", executable: scratch.path("unused").path,
+                arguments: ["{selection}", "{otherFolder}"])
             try Settings.shared.saveCustomTools([tool])
             let targets = try CustomToolTargets.capture(tool: tool, context: context)
             #expect(try CustomToolTargets.capture(tool: tool, context: context) == targets)
@@ -51,7 +53,8 @@ import Testing
             }
             let runner = CustomToolRunner()
             do {
-                try await runner.start(id: tool.id, context: context, approvedTool: tool,
+                try await runner.start(
+                    id: tool.id, context: context, approvedTool: tool,
                     approvedTargets: targets, stillCurrent: { change != "pane" })
                 Issue.record("Accepted a stale custom tool target")
             } catch let error as CustomToolError {

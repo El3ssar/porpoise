@@ -182,7 +182,8 @@ extension CloudAccounts {
         -> () -> Void
     {
         guard let account = accounts.first(where: { $0.id == id }), account.provider.descriptor.canConnectInProduction,
-            let backend else { done(.failure(.failed("Not connected."))); return {} }
+            let backend
+        else { done(.failure(.failed("Not connected."))); return {} }
         return backend.requestWriteAccess(id, openBrowser: openBrowser, done: done)
     }
 

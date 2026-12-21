@@ -24,8 +24,9 @@ import Testing
         let scratch = try Scratch()
         try scratch.file("alpha.txt")
         try scratch.file("beta.txt")
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 480), styleMask: [.titled],
-                              backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 800, height: 480), styleMask: [.titled],
+            backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let pane = ViewContainer(url: scratch.url)
         window.contentView = pane
@@ -66,9 +67,11 @@ import Testing
         #expect(runs.count == 1)
         #expect(pane.model.rows.isEmpty)
         editor.insertText("beta", replacementRange: editor.markedRange())
-        let submit = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-            isARepeat: false, keyCode: 36))
+        let submit = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36))
         editor.interpretKeyEvents([submit])
         try #require(runs.count == 2)
         runs[0].update([old], true)
@@ -81,10 +84,11 @@ import Testing
         let activeEditor = try #require(field.currentEditor() as? NSTextView)
         activeEditor.interpretKeyEvents([submit])
         try #require(runs.count == 3)
-        try #require(await eventually {
-            pane.statusBar.progress == nil && Set(pane.model.rows.map(\.item.name)) == refreshed
-        })
-        runs[2].update([old], false) // queue a sort just before clearing
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && Set(pane.model.rows.map(\.item.name)) == refreshed
+            })
+        runs[2].update([old], false)  // queue a sort just before clearing
         pane.searchBar.clear()
         runs[2].update([old], true)
         await nextTurn()
@@ -100,8 +104,9 @@ import Testing
         var style = ViewProperties()
         style.mode = .compact
         ViewStyleStore().common = style
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.titled],
-                              backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.titled],
+            backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = try #require(window.contentView)
         let pane = ViewContainer(url: scratch.url)
@@ -121,9 +126,10 @@ import Testing
         pane.showSearch()
         pane.searchBar.field.stringValue = "hit"
         pane.searchBar.fire()
-        try #require(await eventually {
-            pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.count == 100
-        })
+        try #require(
+            await eventually {
+                pane.model.isSearching && pane.statusBar.progress == nil && pane.model.rows.count == 100
+            })
         pane.layoutSubtreeIfNeeded()
         let rows = pane.model.rows.map(\.item.url)
         let chosen = rows[40]
@@ -245,9 +251,10 @@ import Testing
         }
         pane.showSearch()
         pane.searchBar(pane.searchBar, search: "hit", everywhere: false, contents: false)
-        try #require(await eventually {
-            pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["hit-indexed", "hit-old"]
-        })
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["hit-indexed", "hit-old"]
+            })
         let runner = try #require(run)
         try #require(runner.usedIndex)
         let rows = pane.model.rows.map(\.item.url)
@@ -272,9 +279,10 @@ import Testing
         #expect(pane.statusBar.progress == nil)
         runner.beforeFolderLoad = nil
         release.signal()
-        try #require(await eventually {
-            pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["hit-indexed", "hit-new"]
-        })
+        try #require(
+            await eventually {
+                pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["hit-indexed", "hit-new"]
+            })
         #expect(pane.model.selection == [chosen] && pane.model.currentURL == chosen)
     }
 
@@ -348,7 +356,9 @@ import Testing
         let root = try s.folder("root")
         try s.file("root/hit-first")
         try s.file("root/hit-é")
-        let tool = try s.file("split", """
+        let tool = try s.file(
+            "split",
+            """
             #!/bin/sh
             for root do :; done
             printf '%s\\0%s\\303' "$root/hit-first" "$root/hit-"
@@ -381,7 +391,9 @@ import Testing
         let scratch = try Scratch()
         let root = try scratch.folder("root")
         for i in 0...3 { try scratch.file("root/hit-\(i)") }
-        let tool = try scratch.file("failure", """
+        let tool = try scratch.file(
+            "failure",
+            """
             #!/bin/sh
             for root do :; done
             printf '%s\\0' "$root/hit-0"
@@ -603,8 +615,8 @@ import Testing
         #expect(limitedPath.paths.count == 1)
         #expect(limitedPath.paths.first?.hasPrefix(root.path + "/Résumé/") == true)
         for backend in ["indexed", "native", "fd", "walk", "failed"] {
-            let tools: FolderSearch.Tools? = backend == "walk" ? nil :
-                .init(fd: backend == "failed" ? s.path("missing").path : fd, nativeNames: backend == "native")
+            let tools: FolderSearch.Tools? =
+                backend == "walk" ? nil : .init(fd: backend == "failed" ? s.path("missing").path : fd, nativeNames: backend == "native")
             for (query, expected) in [
                 ("cafe ext:txt file: size:>2", ["Résumé/Café.TXT", ".hidden/Café.txt"]),
                 ("path:resume/ file:", ["Résumé/Café.TXT", "Résumé/cafe.txt.bak"]),
@@ -696,7 +708,9 @@ import Testing
         let root = try s.folder("root")
         try s.file("root/hit-old")
         try s.file("root/hit-late")
-        let tool = try s.file("delayed", """
+        let tool = try s.file(
+            "delayed",
+            """
             #!/bin/sh
             for root do :; done
             cd "${0%/*}" || exit 1
@@ -752,8 +766,9 @@ import Testing
         ViewStyleStore().common = style
         let saved = Settings.store.data(forKey: "viewProps")
         let pane = ViewContainer(url: s.url)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.titled],
-                              backing: .buffered, defer: false)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 640, height: 360), styleMask: [.titled],
+            backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = pane
         defer {
@@ -789,8 +804,7 @@ import Testing
         let transitions = pane.list.transitions.log.count
         pane.closeSearch()
         #expect(pane.list.transitions.log.count == transitions + (reduced ? 0 : 1))
-        if reduced { #expect(pane.list.transition == nil) }
-        else { #expect(pane.list.transitions.log.last == .search) }
+        if reduced { #expect(pane.list.transition == nil) } else { #expect(pane.list.transitions.log.last == .search) }
         #expect(pane.model.props == style)
         #expect(Settings.store.data(forKey: "viewProps") == saved)
     }

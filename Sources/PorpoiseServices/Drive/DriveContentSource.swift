@@ -133,7 +133,8 @@ public final class DriveContentSource: CloudContentSource, @unchecked Sendable {
             try? sidecar.remove()
         } catch {
             if (error as? DriveMutationError) == .sourceChanged || (error as? CloudContentError) == .changed
-                || (error as? CloudContentError) == .checksum {
+                || (error as? CloudContentError) == .checksum
+            {
                 try? sidecar.remove(); try? await client.cancelTransfer(operation)
                 throw CloudContentError.changed
             }

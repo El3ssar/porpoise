@@ -71,8 +71,8 @@ public enum ArchiveBrowser {
             _ = try index.extract(nil, into: partial, name: "contents", checkpoint: token.check)
             try token.check()
             guard ArchiveVersion.at(item.url) == version else { throw CocoaError(.fileReadUnknown) }
-            do { try fm.moveItem(at: partial.appendingPathComponent("contents"), to: dir) }
-            catch where fm.fileExists(atPath: dir.path) { /* Another process published the same version. */ }
+            do { try fm.moveItem(at: partial.appendingPathComponent("contents"), to: dir) } catch  where fm.fileExists(atPath: dir.path)
+            { /* Another process published the same version. */  }
         }
         try token.check()
         let info = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])

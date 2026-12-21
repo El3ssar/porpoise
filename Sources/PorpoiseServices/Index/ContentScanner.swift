@@ -32,8 +32,10 @@ enum ContentScanner {
             openat(directory, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         }
 
-        func scan(directory: Int32, name: String, path: String, info: stat,
-                  buffer: UnsafeMutableRawBufferPointer, cancelled: () -> Bool) -> ContentScanResult {
+        func scan(
+            directory: Int32, name: String, path: String, info: stat,
+            buffer: UnsafeMutableRawBufferPointer, cancelled: () -> Bool
+        ) -> ContentScanResult {
             let fd = Self.openFile(directory: directory, name: name)
             guard fd >= 0 else { return .skipped("Cannot open file") }
             defer { close(fd) }
@@ -45,9 +47,11 @@ enum ContentScanner {
         }
 
         // info is from this open descriptor. The caller owns its lifetime.
-        func scan(fd: Int32, path: @autoclosure () -> String, info: stat,
-                  buffer: UnsafeMutableRawBufferPointer, direct: Bool = false,
-                  cancelled: () -> Bool) -> ContentScanResult {
+        func scan(
+            fd: Int32, path: @autoclosure () -> String, info: stat,
+            buffer: UnsafeMutableRawBufferPointer, direct: Bool = false,
+            cancelled: () -> Bool
+        ) -> ContentScanResult {
             var current = stat()
             let size = Int(info.st_size)
             let version = ContentVersion(info)
@@ -73,8 +77,7 @@ enum ContentScanner {
                         return count
                     }
                     var count: Int
-                    repeat { count = pread(fd, dest.baseAddress!, dest.count, offset) }
-                    while count < 0 && errno == EINTR && !cancelled()
+                    repeat { count = pread(fd, dest.baseAddress!, dest.count, offset) } while count < 0 && errno == EINTR && !cancelled()
                     return count
                 }
             }
@@ -86,8 +89,9 @@ enum ContentScanner {
 
         private func excludes(_ buffer: UnsafeMutableRawBufferPointer, size: Int) -> Bool {
             guard let lower, let base = buffer.baseAddress,
-                  memchr(base, Int32(lower), size) == nil,
-                  memchr(base, Int32(lower - 32), size) == nil else { return false }
+                memchr(base, Int32(lower), size) == nil,
+                memchr(base, Int32(lower - 32), size) == nil
+            else { return false }
             // Skip words of printable ASCII together. Check control bytes
             // against StreamingText's binary rule, including CR/LF records.
             var offset = 0
@@ -101,7 +105,9 @@ enum ContentScanner {
         }
     }
 
-    static func scan(_ url: URL, query: String, regex: Bool, reader: DocumentReader.Selection = .installed, cancelled: () -> Bool) -> ContentScanResult {
+    static func scan(_ url: URL, query: String, regex: Bool, reader: DocumentReader.Selection = .installed, cancelled: () -> Bool)
+        -> ContentScanResult
+    {
         guard !cancelled() else { return .empty }
         guard !Thread.isMainThread, url.isFileURL, (url.host ?? "").isEmpty || url.host == "localhost",
             !url.path.utf8.contains(0), !url.lastPathComponent.hasSuffix(".icloud")
@@ -124,7 +130,8 @@ enum ContentScanner {
         return result.skipReason != nil && cancelled() ? .empty : result
     }
 
-    private static func read(_ path: String, query: String, regex: Bool, reader: DocumentReader.Selection, cancelled: () -> Bool) -> ContentScanResult {
+    private static func read(_ path: String, query: String, regex: Bool, reader: DocumentReader.Selection, cancelled: () -> Bool) -> ContentScanResult
+    {
         var original = stat()
         guard fstatat(AT_FDCWD, path, &original, AT_SYMLINK_NOFOLLOW_ANY) == 0,
             original.st_mode & S_IFMT == S_IFREG, original.st_flags & LocalIndexPolicy.dataless == 0,
@@ -147,11 +154,13 @@ enum ContentScanner {
         let result: ContentScanResult
         let ext = (path as NSString).pathExtension.lowercased()
         if DocumentText.extensions.contains(ext) {
-            result = DocumentText.scan(fd: fd, size: original.st_size, ext: ext, reader: reader,
-                                       query: query, regex: regex, cancelled: cancelled, read: readBytes)
+            result = DocumentText.scan(
+                fd: fd, size: original.st_size, ext: ext, reader: reader,
+                query: query, regex: regex, cancelled: cancelled, read: readBytes)
         } else {
-            result = StreamingText.scan(size: original.st_size, query: query, regex: regex,
-                                        cancelled: cancelled, read: readBytes)
+            result = StreamingText.scan(
+                size: original.st_size, query: query, regex: regex,
+                cancelled: cancelled, read: readBytes)
         }
         guard !cancelled() else { return .empty }
         guard fstat(fd, &current) == 0, version.matches(current),

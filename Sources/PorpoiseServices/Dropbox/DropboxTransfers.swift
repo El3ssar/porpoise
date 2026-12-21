@@ -31,14 +31,15 @@ public struct DropboxOperation: CloudRangeDownloadRecord {
 extension DropboxOperation {
     func validateUpload(local: URL, target: String, expected: String?) throws {
         guard kind == "upload", path == target, revision == expected, localURL == local,
-              let actual = JobJournal.Fingerprint(local), fingerprint == actual, total == actual.size,
-              hash == (try DropboxContentHash.hash(local)), offset >= 0, offset <= total,
-              hasSession || (offset == 0 && proposedOffset == nil),
-              phase == "done" || result == nil, phase == "conflict" || rejectionEvidence == nil
+            let actual = JobJournal.Fingerprint(local), fingerprint == actual, total == actual.size,
+            hash == (try DropboxContentHash.hash(local)), offset >= 0, offset <= total,
+            hasSession || (offset == 0 && proposedOffset == nil),
+            phase == "done" || result == nil, phase == "conflict" || rejectionEvidence == nil
         else { throw CloudJournalError.invalidRecord }
         if let intent = editIntent {
             guard intent.snapshot == local, intent.destination == path, intent.expectedRevision == revision,
-                  intent.hash == hash else { throw CloudJournalError.invalidRecord }
+                intent.hash == hash
+            else { throw CloudJournalError.invalidRecord }
         }
         switch phase {
         case "prepared":
@@ -49,7 +50,7 @@ extension DropboxOperation {
             guard hasSession, offset == total, proposedOffset == nil else { throw CloudJournalError.invalidRecord }
             if phase == "conflict" {
                 guard let proof = rejectionEvidence,
-                      ["file", "folder", "file_ancestor"].contains(where: { proof == "409:path:conflict:" + $0 })
+                    ["file", "folder", "file_ancestor"].contains(where: { proof == "409:path:conflict:" + $0 })
                 else { throw DropboxError.uncertain }
             } else {
                 guard let result else { throw CloudJournalError.invalidRecord }
@@ -61,8 +62,9 @@ extension DropboxOperation {
 
     func validateResult(_ file: DropboxItem) throws {
         guard file.tag == "file", file.pathLower == path.lowercased(), file.pathDisplay == path,
-              file.name == (path as NSString).lastPathComponent, file.size == total, file.contentHash == hash,
-              file.rev?.isEmpty == false, !file.id.isEmpty else { throw DropboxError.invalidResponse }
+            file.name == (path as NSString).lastPathComponent, file.size == total, file.contentHash == hash,
+            file.rev?.isEmpty == false, !file.id.isEmpty
+        else { throw DropboxError.invalidResponse }
         if let intent = editIntent {
             guard (file.id == intent.originalID) == (revision != nil) else { throw DropboxError.invalidResponse }
         }
@@ -79,8 +81,9 @@ extension DropboxClient {
     /// Exact revision reads for both the shared range engine and the selection-owned streaming proxy.
     func stream(_ item: DropboxItem, range: Range<Int64>, receive: @escaping CloudRangeDownload.Receive) async throws -> HTTPURLResponse {
         guard item.tag == "file", item.isDownloadable != false, !item.id.isEmpty,
-              let rev = item.rev, !rev.isEmpty, let total = item.size,
-              !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total else {
+            let rev = item.rev, !rev.isEmpty, let total = item.size,
+            !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total
+        else {
             throw DropboxError.invalidResponse
         }
         let request = try request("files/download", arguments: ["path": "rev:" + rev], content: true, range: range)
@@ -109,7 +112,8 @@ extension DropboxClient {
     }
     public func streamingPreview(_ item: DropboxItem, contentType: String) throws -> CloudStreamingPreview {
         guard item.tag == "file", item.isDownloadable != false, !item.id.isEmpty,
-              let size = item.size, size >= 0, item.rev?.isEmpty == false else { throw DropboxError.invalidLocation }
+            let size = item.size, size >= 0, item.rev?.isEmpty == false
+        else { throw DropboxError.invalidLocation }
         return try CloudStreamingPreview(size: size, contentType: contentType) { [weak self] range in
             guard let self else { throw CancellationError() }; return try await self.readRange(item, range: range)
         }
@@ -140,7 +144,7 @@ extension DropboxClient {
                 verify: {
                     let fresh = try await self.metadata(item.id)
                     guard fresh.tag == "file", fresh.id.utf8.elementsEqual(item.id.utf8),
-                          fresh.rev == rev, fresh.contentHash == hash, fresh.size == total
+                        fresh.rev == rev, fresh.contentHash == hash, fresh.size == total
                     else { throw DropboxError.sourceChanged }
                     return fresh
                 }, finish: { $0.result = $1 })
@@ -157,8 +161,10 @@ extension DropboxClient {
         try await uploadSnapshot(local, to: path, expectedRevision: expectedRevision, operationID: operationID, context: context, intent: nil)
     }
 
-    func uploadSnapshot(_ local: URL, to path: String, expectedRevision: String?, operationID: UUID,
-                        context: CloudTransferContext, intent: CloudUploadIntent?) async throws -> DropboxItem {
+    func uploadSnapshot(
+        _ local: URL, to path: String, expectedRevision: String?, operationID: UUID,
+        context: CloudTransferContext, intent: CloudUploadIntent?
+    ) async throws -> DropboxItem {
         guard eligible() else { throw DropboxError.reconnect }
         try validateTarget(path)
         guard path.hasPrefix("/"), !path.contains("\0"), let fingerprint = JobJournal.Fingerprint(local),
@@ -170,8 +176,9 @@ extension DropboxClient {
         let hash = try DropboxContentHash.hash(local)
         let previous = try journal.load(operationID)
         var record = previous ?? DropboxOperation(operationID: operationID, kind: "upload", path: path)
-        if previous == nil { record.revision = expectedRevision }
-        else {
+        if previous == nil {
+            record.revision = expectedRevision
+        } else {
             try record.validateUpload(local: local, target: path, expected: expectedRevision)
             if let existing = record.editIntent {
                 let engine = DropboxEditEngine(client: self)

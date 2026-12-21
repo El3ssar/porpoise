@@ -15,7 +15,8 @@ public struct SearchMatches {
     public var snippetsMarkContentMatches: Bool
 
     public init(text: String, contents: Bool, snippets: [URL: String] = [:], snippetsMarkContentMatches: Bool = false) {
-        self.init(text: text, contents: contents, spec: try? SearchSpec(text, contents: contents), snippets: snippets, verified: snippetsMarkContentMatches)
+        self.init(
+            text: text, contents: contents, spec: try? SearchSpec(text, contents: contents), snippets: snippets, verified: snippetsMarkContentMatches)
     }
 
     init(text: String, contents: Bool, spec: SearchSpec?, snippets: [URL: String], verified: Bool, bodyPattern: Bool? = nil) {
@@ -42,7 +43,8 @@ public struct SearchMatches {
 extension SearchSpec {
     func metadataMatches(_ item: FileItem) -> Bool {
         if query.directory == nil && query.minimumSize == nil && query.maximumSize == nil
-            && query.after == nil && query.before == nil && query.paths.isEmpty && query.extensions.isEmpty {
+            && query.after == nil && query.before == nil && query.paths.isEmpty && query.extensions.isEmpty
+        {
             return true
         }
         let directory = item.isDirectory && !item.isSymlink

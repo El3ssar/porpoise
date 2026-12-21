@@ -102,8 +102,9 @@ extension InteractionFrameAcceptanceTests {
                         return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
                     }
                     guard let bg = Theme.viewBackground.usingColorSpace(.sRGB),
-                          let fg = Theme.viewText.usingColorSpace(.sRGB),
-                          let drawn = bg.blended(withFraction: fg.alphaComponent, of: fg.withAlphaComponent(1))?.usingColorSpace(.sRGB) else { return }
+                        let fg = Theme.viewText.usingColorSpace(.sRGB),
+                        let drawn = bg.blended(withFraction: fg.alphaComponent, of: fg.withAlphaComponent(1))?.usingColorSpace(.sRGB)
+                    else { return }
                     let a = luminance(bg), b = luminance(drawn)
                     contrast = (max(a, b) + 0.05) / (min(a, b) + 0.05)
                 }
@@ -165,7 +166,9 @@ extension InteractionFrameAcceptanceTests {
             replace()
         }
         #endif
-    } else { replace() }
+    } else {
+        replace()
+    }
     try #require(await eventually { runners.count == 2 && pane.model.isSearching && pane.statusBar.progress == nil })
     #if M3_ACCEPTANCE
     // Empty scratch search must complete too. Its empty batch is our positive control.
@@ -175,9 +178,11 @@ extension InteractionFrameAcceptanceTests {
     #endif
     // The sort admission observer fires synchronously before any work is queued.
     // Once update returns, no late sort is possible unless admission was observed.
-    let winners = [fresh] + (1...120).map { i in
-        FileItem(url: scratch.path("new-\(i)"), name: "new-\(i)", isDirectory: false)
-    }
+    let winners =
+        [fresh]
+        + (1...120).map { i in
+            FileItem(url: scratch.path("new-\(i)"), name: "new-\(i)", isDirectory: false)
+        }
     let urls = winners.map(\.url)
     runners[1].update(winners, true)
     try #require(await eventually { pane.model.rows.count == winners.count })
@@ -185,8 +190,11 @@ extension InteractionFrameAcceptanceTests {
     let anchor = pane.model.rows[40].item.url
     let current = pane.model.rows[41].item.url
     pane.list.select(anchor)
-    pane.list.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift],
-        timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)))
+    pane.list.keyDown(
+        with: try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.shift],
+                timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)))
     pane.list.scroll(CGPoint(x: 0, y: pane.list.frames[41].minY - 50))
     try #require(pane.list.frames[41].intersects(pane.list.visibleRect))
     try #require(pane.list.visibleRect.origin.y > 0 && pane.model.anchorURL == anchor && pane.model.currentURL == current)
@@ -431,8 +439,12 @@ extension InteractionFrameAcceptanceTests {
             let current = pane.model.rows[41].item.url
             if intervene {
                 pane.list.select(anchor)
-                pane.list.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift],
-                    timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125)))
+                pane.list.keyDown(
+                    with: try #require(
+                        NSEvent.keyEvent(
+                            with: .keyDown, location: .zero, modifierFlags: [.shift],
+                            timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                            keyCode: 125)))
                 pane.list.scroll(CGPoint(x: 0, y: pane.list.frames[41].minY - 50))
                 try #require(pane.model.currentURL == current && pane.model.anchorURL == anchor)
                 try #require(pane.model.selection == [anchor, current] && pane.list.visibleRect.minY > 0)
