@@ -74,6 +74,9 @@ static pid_t start(int fd, enum format fs, const char *point, uid_t uid, gid_t g
     // No shell, disk names, user paths or inherited daemon connections.
     if (dup2(fd, STDIN_FILENO) < 0) _exit(125);
     for (int i = getdtablesize() - 1; i >= 3; --i) close(i);
+#if defined(DRIVE_EVENTS_TEST) && defined(DRIVE_GUEST_TEST) && defined(DRIVE_GUEST_ARRIVAL)
+    if (!lockGuestImage(fs == NTFS)) _exit(124);
+#endif
     if (!geteuid() && (setgroups(1, &gid) || setgid(gid) || setuid(uid))) _exit(125);
     if (geteuid() != uid || getuid() != uid || getgid() != gid) _exit(125);
     char *env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_CTYPE=en_US.UTF-8", NULL};

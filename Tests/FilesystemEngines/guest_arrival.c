@@ -2,6 +2,8 @@
 // regular file to the guest worker. Never open a device or run as root.
 #define DRIVE_EVENTS_TEST
 #define DRIVE_GUEST_TEST
+#define DRIVE_GUEST_ARRIVAL
+static int lockGuestImage(int ntfs);
 #include "../../scripts/filesystems/drive-service.c"
 #include <sys/sysctl.h>
 #include <sys/file.h>
@@ -18,6 +20,22 @@ static bool fingerprint(int fd, unsigned char *digest) {
             !CC_SHA256_Update(&hash, block, sizeof block)) return false;
     }
     return CC_SHA256_Final(digest, &hash);
+}
+
+static unsigned char expected[CC_SHA256_DIGEST_LENGTH];
+
+// ntfs-3g takes a process-owned F_SETLK write lock on /dev/fd/0.
+// Start that same lock in its process, after closing redundant descriptors.
+// The descriptor and its lock survive exec. Never unlock for a handoff.
+static int lockGuestImage(int ntfs) {
+    struct flock whole = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    unsigned char actual[CC_SHA256_DIGEST_LENGTH];
+    if (ntfs ? fcntl(STDIN_FILENO, F_SETLK, &whole) : flock(STDIN_FILENO, LOCK_EX | LOCK_NB)) return 0;
+    struct stat locked;
+    if (fstat(STDIN_FILENO, &locked) || !S_ISREG(locked.st_mode) || locked.st_uid != getuid() ||
+        locked.st_nlink != 1 || locked.st_size != 67108864) return 0;
+    return identify(STDIN_FILENO) == (ntfs ? NTFS : EXT4) &&
+           fingerprint(STDIN_FILENO, actual) && !memcmp(expected, actual, sizeof expected);
 }
 
 static DADiskRef observed;
@@ -93,7 +111,6 @@ int main(int argc, char **argv) {
     snprintf(marker, sizeof marker, "%s/paused", root);
     if (lstat(image, &before) || !S_ISREG(before.st_mode) || before.st_uid != getuid() ||
         before.st_nlink != 1 || before.st_size != 67108864) return 3;
-    unsigned char expected[CC_SHA256_DIGEST_LENGTH], actual[CC_SHA256_DIGEST_LENGTH];
     int original = open(image, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (original < 0 || fstat(original, &after) || after.st_dev != before.st_dev ||
         after.st_ino != before.st_ino || !fingerprint(original, expected)) return 3;
@@ -126,8 +143,9 @@ int main(int argc, char **argv) {
     CFRelease(observed);
     int fd = open(image, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0 || fstat(fd, &after) || after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
-        after.st_size != before.st_size || after.st_nlink != 1 || flock(fd, LOCK_EX | LOCK_NB) ||
-        !fingerprint(fd, actual) || memcmp(expected, actual, sizeof expected)) return 6;
+        after.st_size != before.st_size || after.st_nlink != 1) return 6;
+    enum format kind = identify(fd);
+    if (kind != (!strcmp(fs, "ntfs") ? NTFS : EXT4)) return 6;
     if (!attachVolume(mediaID, "guest", fd, getuid(), getgid(), root, marker)) return 7;
     struct drive *d = lookup(mediaID);
     fprintf(reply, "%s\n", d->point);

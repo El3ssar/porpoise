@@ -131,6 +131,8 @@ jobs:
           scripts/filesystems/build-service.sh
           clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
           clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_arrival.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-arrival
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_lock_probe.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-lock-probe
+          build/filesystems/guest-lock-probe
       - name: NTFS simulated arrival and real macOS mount
         id: ntfs
         run: python3 -B Tests/FilesystemEngines/guest_mount.py ntfs
@@ -226,6 +228,8 @@ jobs:
           scripts/filesystems/build-service.sh
           clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
           clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_arrival.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-arrival
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_lock_probe.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-lock-probe
+          build/filesystems/guest-lock-probe
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.windows-seed.outputs.image }}
