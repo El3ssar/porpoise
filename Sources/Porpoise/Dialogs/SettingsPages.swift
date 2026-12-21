@@ -320,10 +320,10 @@ import PorpoiseServices
         desktopRecovery(f, controller: controller)
         f.button("Open macOS Desktop Settings…") { controller.openDesktopSettings() }
         f.note(
-            "Off uses the macOS desktop. On uses Porpoise's icons, background menu and selection, with Stage Manager on or off. Your disks show as Finder would show them (Finder › Settings › General), and dragging one to the Trash ejects it."
+            "Porpoise replaces Finder’s desktop icons, selection and shortcut menu, with or without Stage Manager. Choose which disks appear in Finder › Settings › General. Drag a disk to the Trash to eject it."
         )
         f.note(
-            "While it is on, Porpoise turns off Show items and Show widgets in Desktop & Dock, so Finder's icons don't show twice. Turning it off, or quitting Porpoise, puts back what you had. Clicking empty desktop space reveals the desktop as your Click wallpaper setting says."
+            "Porpoise turns off Show items and Show widgets in Desktop & Dock and restores them when you disable Desktop Mode or quit. Click wallpaper still follows your macOS setting."
         )
         let s = Settings.shared
         let loginItem = loginItem ?? DesktopLoginItem.shared
@@ -338,21 +338,11 @@ import PorpoiseServices
             f.note("Install Porpoise in Applications to enable login startup.")
         }
         f.note(
-            "Drives and Desktop Mode share one login item. Only enabled features start at login. With both off, Porpoise quits. Opening Porpoise normally opens its browser window."
+            "Drives and Desktop Mode share one login item. Only enabled features start at login, without a browser window. If both are off, Porpoise quits at login."
         )
         f.check("Show icon in menu bar", s.desktopShowMenuBarIcon, enabled: { s.desktopModeEnabled }) { s.desktopShowMenuBarIcon = $0 }
         f.check("Show Eject on the Trash while dragging a disk", s.desktopEjectBadge) { s.desktopEjectBadge = $0 }
-        f.status(
-            "Eject on the Trash:",
-            {
-                TrashEjectBadge.canFollowTrash
-                    ? (true, "On. Porpoise follows the Dock's Trash while you drag a disk.")
-                    : (nil, "Needs Accessibility to find the Dock's Trash. Until then, the dragged disk shows the Eject symbol.")
-            }, button: { TrashEjectBadge.canFollowTrash ? "Allowed" : "Allow…" }
-        ) { refresh in
-            TrashEjectBadge.requestPermission()
-            refresh()
-        }
+        ejectBadgeStatus(f, canFollow: { TrashEjectBadge.canFollowTrash }, request: { TrashEjectBadge.requestPermission() })
         f.popup(
             "Menu bar icon:", ["Color", "Monochrome"], s.desktopMonochromeMenuBarIcon ? 1 : 0,
             enabled: { s.desktopModeEnabled && s.desktopShowMenuBarIcon }
@@ -369,6 +359,23 @@ import PorpoiseServices
         f.note(
             "Experimental. If macOS doesn't accept the desktop settings, Desktop Mode pauses and lists them. Every display shows the same Desktop folder. Mission Control and Spaces remain managed by macOS."
         )
+    }
+
+    static func ejectBadgeStatus(_ f: FormBuilder, canFollow: @escaping () -> Bool, request: @escaping () -> Void) {
+        f.status(
+            "Eject on the Trash:",
+            {
+                guard Settings.shared.desktopEjectBadge else { return (nil, "Off. Dragging a disk to the Trash still ejects it.") }
+                return canFollow()
+                    ? (true, "The Eject symbol appears over the Trash when you drag a disk.")
+                    : (nil, "Allow Accessibility to show Eject over the Trash. Until then, the symbol appears on the disk.")
+            }, button: { canFollow() ? "Allowed" : "Allow…" },
+            enabled: { Settings.shared.desktopEjectBadge && !canFollow() }
+        ) { refresh in
+            guard Settings.shared.desktopEjectBadge, !canFollow() else { refresh(); return }
+            request()
+            refresh()
+        }
     }
 
     private static func androidPhones(_ f: FormBuilder) {

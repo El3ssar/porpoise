@@ -317,6 +317,7 @@ final class FormBuilder: NSObject {
     /// A status line (✓ / ✕ / ·) with a button; re-checked on every refresh (a window becoming key, a permission check ending).
     func status(
         _ label: String, _ state: @escaping () -> (Bool?, String), button: @escaping () -> String,
+        enabled: @escaping () -> Bool = { true },
         _ action: @escaping (_ refresh: @escaping () -> Void) -> Void
     ) {
         let icon = NSImageView()
@@ -332,6 +333,7 @@ final class FormBuilder: NSObject {
             icon?.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
             icon?.contentTintColor = ok == true ? .systemGreen : (ok == false ? .systemOrange : .secondaryLabelColor)
             b?.title = button()
+            b?.isEnabled = enabled()
         }
         b.handler = { _ in action(refresh) }
         refresh()
