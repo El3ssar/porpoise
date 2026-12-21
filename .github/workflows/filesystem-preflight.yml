@@ -179,9 +179,71 @@ jobs:
         env:
           IMAGE_DIGEST: ${{ needs.mac-guest-mount.outputs.ntfs_digest }}
         run: python -B Tests/FilesystemEngines/verify_ntfs_handoff.py mounted
+  windows-seed:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/porpoise-workflows' && github.actor == github.repository_owner
+    outputs:
+      digest: ${{ steps.seed.outputs.digest }}
+      image: ${{ steps.seed.outputs.name }}
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Create blank virtual NTFS and verify read-only baseline
+        id: seed
+        env:
+          FIXTURE_MODE: generate
+        run: |
+          python -B Tests/FilesystemEngines/native_ntfs.py seed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "name=seed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.seed.outputs.name }}
+          path: ${{ runner.temp }}/seed/seed.ntfs
+          if-no-files-found: error
+          retention-days: 1
+  mac-windows-ntfs:
+    needs: windows-seed
+    outputs:
+      ntfs_digest: ${{ steps.ntfs.outputs.digest }}
+      image: ${{ steps.ntfs.outputs.name }}
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Confirm disposable Apple virtual machine
+        run: |
+          cd Tests/FilesystemEngines
+          python3 -B -c 'from guest_mount import guest; guest()'
+      - name: Build uninstalled engines and test event service
+        run: |
+          scripts/filesystems/build.sh
+          scripts/filesystems/build-service.sh
+          clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows-seed.outputs.image }}
+          path: ${{ runner.temp }}/seed
+      - name: Mount the checked Windows image twice with the GUI closed
+        id: ntfs
+        env:
+          SEED_DIGEST: ${{ needs.windows-seed.outputs.digest }}
+        run: |
+          python3 -B Tests/FilesystemEngines/guest_mount.py windows
+          echo "name=returned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.ntfs.outputs.name }}
+          path: ${{ runner.temp }}/mounted/guest.ntfs
+          if-no-files-found: error
+          retention-days: 1
   windows-native-ntfs:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/porpoise-workflows' && github.actor == github.repository_owner
-    needs: [mac-guest-mount, windows-mounted-image]
+    needs: mac-windows-ntfs
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -190,9 +252,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.mac-guest-mount.outputs.image }}
+          name: ${{ needs.mac-windows-ntfs.outputs.image }}
           path: ${{ runner.temp }}/mounted
       - name: Native Windows read and integrity check on read-only virtual media
         env:
-          IMAGE_DIGEST: ${{ needs.mac-guest-mount.outputs.ntfs_digest }}
+          IMAGE_DIGEST: ${{ needs.mac-windows-ntfs.outputs.ntfs_digest }}
         run: python -B Tests/FilesystemEngines/native_ntfs.py

@@ -15,9 +15,10 @@ CAPACITY = 2048 * 4 * 17 * 512
 
 
 def frame(partition, target):
-    require(len(partition) == SIZE and partition[3:11] == b"NTFS    "
-            and struct.unpack_from("<HHI", partition, 24) == (17, 4, 2048)
-            and partition[510:512] == b"\x55\xaa" and partition[:512] == partition[-512:])
+    require(len(partition) == SIZE)
+    if any(partition):
+        require(partition[3:11] == b"NTFS    " and struct.unpack_from("<I", partition, 28)[0] == 2048
+                and partition[510:512] == bytes([85, 170]) and partition[:512] == partition[-512:])
     mbr = bytearray(512)
     mbr[440:444] = os.urandom(4)
     struct.pack_into("<B3sB3sII", mbr, 446, 0, b"\xfe\xff\xff", 7, b"\xfe\xff\xff", 2048, SIZE // 512)
@@ -34,27 +35,56 @@ def frame(partition, target):
         stream.seek(CAPACITY)
         stream.write(footer)
     require(target.read_bytes()[OFFSET:OFFSET + SIZE] == partition)
+    return int.from_bytes(mbr[440:444], "little")
 
 
-if __name__ == "__main__":
-    require(sys.platform == "win32" and len(sys.argv) == 1 and os.getenv("GITHUB_ACTIONS") == "true"
-            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("RUNNER_OS") == "Windows")
-    root = Path(os.environ["RUNNER_TEMP"]).resolve()
-    image = root / "mounted" / "guest.ntfs"
-    expected = os.environ["IMAGE_DIGEST"]
-    require(digest(image) == expected)
-    # On a failed detach, leave the fixture for VM teardown. Never delete
-    # a container without verifying it is detached, including on timeout.
-    work = Path(tempfile.mkdtemp(dir=root))
-    vhd = work / "fixture.vhd"
-    frame(image.read_bytes(), vhd)
-    before = hashlib.sha256(vhd.read_bytes()).digest()
+def run_guest(work, mode, signature):
     script = Path(__file__).resolve().with_name("native_ntfs.ps1")
     command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", script]
     try:
-        subprocess.run(command, env=dict(os.environ, PAYLOAD_DIGEST=hashlib.sha256(PAYLOAD).hexdigest()),
-                       cwd=work, check=True, timeout=160)
+        subprocess.run(command + mode, env=dict(os.environ, SIGNATURE=str(signature),
+                       PAYLOAD_DIGEST=hashlib.sha256(PAYLOAD).hexdigest()), cwd=work, check=True, timeout=160)
     finally:
         subprocess.run(command + ["-Cleanup"], cwd=work, check=True, timeout=35)
+
+
+
+if __name__ == "__main__":
+    require(sys.platform == "win32" and sys.argv[1:] in ([], ["seed"]) and os.getenv("GITHUB_ACTIONS") == "true"
+            and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("RUNNER_OS") == "Windows")
+    root = Path(os.environ["RUNNER_TEMP"]).resolve()
+    # Never attach a received image writable. Only create a new, empty VHD
+    # locally in the producer VM. Read-only verification uses another wrapper.
+    seed = sys.argv[1:] == ["seed"]
+    if seed:
+        directory = root / "seed"
+        directory.mkdir()
+        image = directory / "seed.ntfs"
+        work = Path(tempfile.mkdtemp(dir=root))
+        vhd = work / "fixture.vhd"
+        signature = frame(bytes(SIZE), vhd)
+        require(signature > 0)
+        run_guest(work, ["-CreateBlank"], signature)
+        raw = vhd.read_bytes()[OFFSET:OFFSET + SIZE]
+        for path in (root, Path.home(), Path.cwd(), work):
+            for encoding in ("utf-8", "utf-16-le"):
+                require(str(path).encode(encoding) not in raw)
+        with image.open("xb") as output:
+            output.write(raw)
+        expected = digest(image)
+    else:
+        image = root / "mounted" / "guest.ntfs"
+        expected = os.environ["IMAGE_DIGEST"]
+    require(digest(image) == expected)
+    work = Path(tempfile.mkdtemp(dir=root))
+    vhd = work / "fixture.vhd"
+    signature = frame(image.read_bytes(), vhd)
+    before = hashlib.sha256(vhd.read_bytes()).digest()
+    run_guest(work, ["-Baseline"] if seed else [], signature)
     require(hashlib.sha256(vhd.read_bytes()).digest() == before and digest(image) == expected)
+    if seed:
+        from verify_ntfs_handoff import inspect
+        inspect(image, expected, Path(os.environ["ProgramFiles"]) / "7-Zip" / "7z.exe", seed=True)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("digest=" + expected, file=output)
     print("Windows NTFS read and CHKDSK passed. Detached image unchanged. No release qualification.")

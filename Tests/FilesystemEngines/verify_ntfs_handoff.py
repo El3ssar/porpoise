@@ -8,7 +8,7 @@ import sys
 from check_handoff import PAYLOAD, digest, fixture, matching_name, require
 
 
-def inspect(image, expected, reader):
+def inspect(image, expected, reader, seed=False):
     require(re.fullmatch("[0-9a-f]{64}", expected) and digest(image) == expected)
 
     def read(*args):
@@ -29,6 +29,24 @@ def inspect(image, expected, reader):
             continue
         require(name not in members and fields["Deleted"] == "-" and fields["Alternate Stream"] == "-")
         members[name] = fields
+    if seed:
+        # Windows can create volume identifiers even without a drive letter.
+        # Inspect offline so protected directory ACLs cannot hide extra files.
+        info = "System Volume Information"
+        if members:
+            require(members[info]["Folder"] == "+")
+        for entry, fields in members.items():
+            if entry == info:
+                continue
+            require(entry in {info + "/IndexerVolumeGuid", info + "/WPSettings.dat"})
+            require(fields["Folder"] == "-" and 0 < int(fields["Size"]) <= 128)
+            value = read("x", "-so", "-tNTFS", "-spd", image, entry.replace("/", os.sep))
+            if entry.endswith("IndexerVolumeGuid"):
+                require(re.fullmatch(r"\{?[0-9A-Fa-f-]{36}\}?\x00?", value.decode("utf-16-le")))
+            else:
+                require(len(value) == 12)
+        require(digest(image) == expected)
+        return
     name = matching_name(n[7:] for n in members if n.startswith("folder/"))
     target = "folder/" + name
     require(set(members) == {"folder", target} and members["folder"]["Folder"] == "+")

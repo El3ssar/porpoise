@@ -74,13 +74,24 @@ os._exit(73)
 
 def exercise(fs):
     guest()
+    seeded = fs == "windows"
+    if seeded:
+        fs = "ntfs"
     require(fs in ("ntfs", "ext4"), "Unknown format")
     root = Path(tempfile.mkdtemp(prefix="porpoise-guest-", dir="/private/tmp"))
     require(root.resolve() == root and root.stat().st_mode & 0o077 == 0, "Unsafe scratch directory")
     image = root / fs
     with image.open("xb") as file:
-        file.truncate(64 * 1024 * 1024)
-    if fs == "ntfs":
+        if seeded:
+            seed = Path(os.environ["RUNNER_TEMP"]).resolve() / "seed" / "seed.ntfs"
+            require(digest(seed) == os.environ["SEED_DIGEST"], "Wrong Windows image")
+            with seed.open("rb") as supplied:
+                shutil.copyfileobj(supplied, file)
+        else:
+            file.truncate(64 * 1024 * 1024)
+    if seeded:
+        require(digest(image) == os.environ["SEED_DIGEST"], "Seed copy changed")
+    elif fs == "ntfs":
         run(BASE / "test-tools/mkntfs", "-FQ", "-p", "2048", "-H", "4", "-S", "17", image)
     else:
         features = "none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_super,large_file,huge_file,dir_nlink,extra_isize"
@@ -118,6 +129,9 @@ def exercise(fs):
             folder, saved = point / "folder", point / "Foundation document.bin"
             item = folder / NAME
             if identity == 1:
+                if seeded:
+                    original = set(os.listdir(point))
+                    require(original <= {"System Volume Information"}, "Unexpected Windows seed files")
                 run(BASE / "visible-volume", point, source)
                 run("/bin/mkdir", folder)
                 run("/bin/mv", saved, item)
@@ -134,6 +148,8 @@ def exercise(fs):
                 require(unfinished.read_bytes() == b"partial", "Interrupted write was lost")
                 run("/bin/rm", unfinished)
                 roots = {"folder", "lost+found"} if fs == "ext4" else {"folder"}
+                if seeded:
+                    roots.update(original)
                 require(set(os.listdir(point)) == roots, "Unexpected volume contents")
                 names = os.listdir(folder)
                 require(len(names) == 1, "Unexpected folder contents")
