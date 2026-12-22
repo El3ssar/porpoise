@@ -15,8 +15,11 @@ public enum MountTable {
 
     private static func mount(of path: String) -> (on: String, local: Bool)? {
         var mounts: UnsafeMutablePointer<statfs>?
-        let n = getmntinfo(&mounts, MNT_NOWAIT)
+        // Search and navigation run concurrently. getmntinfo's shared buffer
+        // can be freed by another lookup while this one is still scanning it.
+        let n = getmntinfo_r_np(&mounts, MNT_NOWAIT)
         guard n > 0, let mounts else { return nil }
+        defer { free(mounts) }
         var best: (on: String, local: Bool)?
         for i in 0..<Int(n) {
             var m = mounts[i]

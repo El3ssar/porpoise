@@ -9,7 +9,7 @@ cd "$(dirname "$0")"
 disc=$(pwd -P)
 [[ "$disc" == /Volumes/PORPOISEPROBE ]] || exit 2
 mount | grep -F " on $disc (" | grep -F 'read-only' >/dev/null || exit 2
-for f in visible-volume checksums fixture.gz; do
+for f in visible-volume checksums fixture.gz Journal.pl Saves.pl committed.gz interrupted.gz; do
     [[ -f $f && ! -L $f ]] || exit 2
 done
 shasum -a256 -c checksums
@@ -37,7 +37,7 @@ bound() {
     done
     exit 3
 }
-for round in 1 2; do
+attach_fixture() {
     hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$work/disk.dmg" >result
     dev=$(awk '$2=="Linux" {print $1}' result)
     whole=${dev%s1}
@@ -50,6 +50,28 @@ for round in 1 2; do
     bound
     mount | grep -F "$dev on $p (ext4,"
     "$disc/visible-volume" "$p"
+}
+
+eject_fixture() {
+    sync
+    bound
+    mount | grep -F "$dev on $p (ext4,"
+    umount "$p"
+    bound
+    diskutil eject "$whole"
+    # Read the regular file only after the disk image has left the guest device list.
+    hdiutil info -plist >detached.plist
+    count=$(plutil -extract images raw -expect array -o - detached.plist)
+    [[ "$count" =~ ^[0-9]+$ ]] || exit 5
+    for ((i=0;i<count;i++)); do
+        path=$(plutil -extract "images.$i.image-path" raw -expect string -o - detached.plist)
+        [[ -n "$path" && "$path" != "$work/disk.dmg" ]] || exit 5
+    done
+    [[ -f disk.dmg && ! -L disk.dmg && $(stat -f '%z' disk.dmg) == 71303168 ]] || exit 5
+}
+
+for round in 1 2; do
+    attach_fixture
     if [[ $round == 1 ]]; then
         [[ ! -e "$p/Foundation document.bin" && ! -L "$p/Foundation document.bin" ]] || exit 4
         "$disc/visible-volume" "$p" "$work/pattern"
@@ -64,11 +86,82 @@ for round in 1 2; do
     [[ -f "$p/Foundation document.bin" && ! -L "$p/Foundation document.bin" ]] || exit 4
     cmp pattern "$p/Foundation document.bin"
     [[ ! -e "$p/trial" && ! -L "$p/trial" ]] || exit 4
-    sync
-    bound
-    mount | grep -F "$dev on $p (ext4,"
-    umount "$p"
-    bound
-    diskutil eject "$whole"
+    eject_fixture
     echo "ext4 round $round passed"
 done
+gzip -dc "$disc/fixture.gz" >original.dmg
+dd if=original.dmg of=before.ext4 bs=1048576 skip=1 count=64 2>/dev/null
+dd if=disk.dmg of=after.ext4 bs=1048576 skip=1 count=64 2>/dev/null
+perl "$disc/Journal.pl"
+
+# Simulated power loss. Check the visible name and contents after recovery.
+for mode in committed interrupted; do
+    work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
+    cd "$work"
+    gzip -dc "$disc/$mode.gz" >disk.dmg
+    if [[ $mode == committed ]]; then
+        hash=c68dee5f61bf2e9f89e4bea75bcec28a940c58afdac3c5f89ddbbd98503b0495
+        expected=committed
+        absent=previous
+    else
+        hash=f5a75e07b394ced8e5e6cefbd0e1c6674c3da0acf67d0c3d240cebba54e60917
+        expected=previous
+        absent=committed
+    fi
+    echo "$hash  disk.dmg" | shasum -a256 -c -
+    p="$work/Fixture"
+    mkdir "$p"
+    printf 'porpoise journal fixture\n' >pattern
+    attach_fixture
+    outcome=1
+    if [[ -f "$p/$expected" && ! -L "$p/$expected" && ! -e "$p/$absent" && ! -L "$p/$absent" ]] &&
+        cmp pattern "$p/$expected"; then
+        outcome=0
+    fi
+    eject_fixture
+    [[ $outcome == 0 ]] || exit 6
+    dd if=disk.dmg of=after.ext4 bs=1048576 skip=1 count=64 2>/dev/null
+    perl "$disc/Journal.pl" "$mode"
+    echo "ext4 $mode replay passed"
+done
+
+# A fresh image isolates application failures from journal replay. Keep the
+# failure status across eject so a clean filesystem cannot mask a failed save.
+work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
+cd "$work"
+gzip -dc "$disc/fixture.gz" >disk.dmg
+echo '25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7  disk.dmg' | shasum -a256 -c -
+p="$work/Fixture"
+mkdir "$p"
+printf 'Porpoise synthetic payload\n' >pattern
+attach_fixture
+doc="$p/document"
+cp -X pattern "$doc"
+exec 9<"$doc"
+bound
+if umount "$p"; then echo "Busy volume unexpectedly unmounted"; exit 7; fi
+cmp pattern - <&9
+exec 9<&-
+bound
+mount | grep -F "$dev on $p (ext4,"
+echo 'Busy unmount refused and open file preserved'
+status=0
+xattr -ws org.porpoise.fixture guest-metadata "$doc" || status=7
+mkdir "$p/replacements"
+(cd "$p/replacements" && perl "$disc/Saves.pl" save) || status=7
+(cd "$p/replacements" && perl "$disc/Saves.pl" fill) || status=7
+cmp pattern "$doc" || status=7
+[[ -f "$p/replacements/full" && ! -L "$p/replacements/full" ]] || exit 7
+rm "$p/replacements/full"
+cp -X pattern "$p/retry" || status=7
+eject_fixture
+attach_fixture
+(cd "$p/replacements" && perl "$disc/Saves.pl" verify) || status=7
+for file in "$doc" "$p/retry"; do
+    [[ -f "$file" && ! -L "$file" ]] && cmp pattern "$file" || status=7
+done
+[[ $(xattr -ps org.porpoise.fixture "$doc") == guest-metadata ]] || status=7
+[[ ! -e "$p/replacements/full" && ! -L "$p/replacements/full" ]] || status=7
+eject_fixture
+if [[ $status != 0 ]]; then echo "ext4 stress failed"; exit "$status"; fi
+echo 'ext4 stress passed'
