@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline disposable guest with an already approved ext4 FSKit provider.
+# Offline disposable guest with an already approved FSKit provider.
 # No supplied paths or devices. On failure retain the guest for inspection.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -13,10 +13,44 @@ for f in visible-volume checksums fixture.gz Journal.pl Saves.pl committed.gz in
     [[ -f $f && ! -L $f ]] || exit 2
 done
 shasum -a256 -c checksums
-work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
-cd "$work"
-gzip -dc "$disc/fixture.gz" >disk.dmg
-echo '25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7  disk.dmg' | shasum -a256 -c -
+provider=ext4
+payload=fixture.gz
+hash=25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7
+options=nodev,nosuid,noexec
+case "${0##*/}" in
+    Ext4.command) ;;
+    ExtBridge.command)
+        provider=extbridge
+        app=/Applications/ExtBridge.app
+        appHash=9c4e465ace25a41abdd4b058b5894317abcf2faf
+        extHash=ff7d15c9a6bd74c52ac8315ea7b3c985d9c63ff5
+        ;;
+    Volisle.command)
+        provider=volisle
+        app=/Applications/Volisle.app
+        appHash=fd180e43f450806157ca667c5b0c3ae00f836dc7
+        extHash=8067d4f344a07d5df33587f89912e7c86e2a8c10
+        options=volisle-rw,nodev,nosuid,noexec
+        payload=ntfs.gz
+        hash=2b3321ff64786a4e84dca36d8b52ceee464b4c014ac9e98ec9b86bdb20dad107
+        ;;
+    *) exit 2 ;;
+esac
+if [[ $provider != ext4 ]]; then
+    [[ $(uname -m) == arm64 ]] || exit 2
+    codesign --verify --strict --deep "$app"
+    # Check installed arm64 bundles. Mount type alone cannot attest which
+    # extension macOS chose, so this is never release qualification.
+    codesign --verify --strict --deep --arch arm64 -R="anchor apple generic and cdhash H\"$appHash\"" "$app"
+    codesign --verify --strict --deep --arch arm64 -R="anchor apple generic and cdhash H\"$extHash\"" "$app"/Contents/Extensions/*.appex
+fi
+new_fixture() {
+    work=$(mktemp -d "/private/tmp/porpoise-$provider-XXXXXXXX")
+    cd "$work"
+    gzip -dc "$disc/$payload" >disk.dmg
+    echo "$hash  disk.dmg" | shasum -a256 -c -
+}
+new_fixture
 p="$work/Fixture"
 mkdir "$p"
 printf 'Porpoise synthetic payload\n' >pattern
@@ -39,23 +73,26 @@ bound() {
 }
 attach_fixture() {
     hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$work/disk.dmg" >result
-    dev=$(awk '$2=="Linux" {print $1}' result)
+    dev=$(awk '$1 ~ /^[/]dev[/]disk[0-9]+s1$/ {print $1}' result)
+    if [[ $provider != volisle ]]; then
+        [[ $(awk '$2=="Linux" {print $1}' result) == "$dev" ]] || exit 3
+    fi
     whole=${dev%s1}
     [[ "$dev" =~ ^/dev/disk[0-9]+s1$ && $(awk '$2=="FDisk_partition_scheme" {print $1}' result) == "$whole" ]] || exit 3
     bound
     diskutil info -plist "$dev" >info.plist
     [[ $(plutil -extract BusProtocol raw -o - info.plist) == 'Disk Image' &&
        $(plutil -extract Size raw -o - info.plist) == 67108864 ]] || exit 3
-    mount -F -t ext4 -o nodev,nosuid,noexec "$dev" "$p"
+    mount -F -t "$provider" -o "$options" "$dev" "$p"
     bound
-    mount | grep -F "$dev on $p (ext4,"
+    mount | grep -F "$dev on $p ($provider,"
     "$disc/visible-volume" "$p"
 }
 
 eject_fixture() {
     sync
     bound
-    mount | grep -F "$dev on $p (ext4,"
+    mount | grep -F "$dev on $p ($provider,"
     umount "$p"
     bound
     diskutil eject "$whole"
@@ -87,50 +124,49 @@ for round in 1 2; do
     cmp pattern "$p/Foundation document.bin"
     [[ ! -e "$p/trial" && ! -L "$p/trial" ]] || exit 4
     eject_fixture
-    echo "ext4 round $round passed"
+    echo "$provider round $round passed"
 done
-gzip -dc "$disc/fixture.gz" >original.dmg
-dd if=original.dmg of=before.ext4 bs=1048576 skip=1 count=64 2>/dev/null
-dd if=disk.dmg of=after.ext4 bs=1048576 skip=1 count=64 2>/dev/null
-perl "$disc/Journal.pl"
-
-# Simulated power loss. Check the visible name and contents after recovery.
-for mode in committed interrupted; do
-    work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
-    cd "$work"
-    gzip -dc "$disc/$mode.gz" >disk.dmg
-    if [[ $mode == committed ]]; then
-        hash=c68dee5f61bf2e9f89e4bea75bcec28a940c58afdac3c5f89ddbbd98503b0495
-        expected=committed
-        absent=previous
-    else
-        hash=f5a75e07b394ced8e5e6cefbd0e1c6674c3da0acf67d0c3d240cebba54e60917
-        expected=previous
-        absent=committed
-    fi
-    echo "$hash  disk.dmg" | shasum -a256 -c -
-    p="$work/Fixture"
-    mkdir "$p"
-    printf 'porpoise journal fixture\n' >pattern
-    attach_fixture
-    outcome=1
-    if [[ -f "$p/$expected" && ! -L "$p/$expected" && ! -e "$p/$absent" && ! -L "$p/$absent" ]] &&
-        cmp pattern "$p/$expected"; then
-        outcome=0
-    fi
-    eject_fixture
-    [[ $outcome == 0 ]] || exit 6
+if [[ $provider != volisle ]]; then
+    gzip -dc "$disc/fixture.gz" >original.dmg
+    dd if=original.dmg of=before.ext4 bs=1048576 skip=1 count=64 2>/dev/null
     dd if=disk.dmg of=after.ext4 bs=1048576 skip=1 count=64 2>/dev/null
-    perl "$disc/Journal.pl" "$mode"
-    echo "ext4 $mode replay passed"
-done
+    perl "$disc/Journal.pl"
+
+    # Simulated power loss. Check the visible name and contents after recovery.
+    for mode in committed interrupted; do
+        work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
+        cd "$work"
+        gzip -dc "$disc/$mode.gz" >disk.dmg
+        if [[ $mode == committed ]]; then
+            replay_hash=c68dee5f61bf2e9f89e4bea75bcec28a940c58afdac3c5f89ddbbd98503b0495
+            expected=committed
+            absent=previous
+        else
+            replay_hash=f5a75e07b394ced8e5e6cefbd0e1c6674c3da0acf67d0c3d240cebba54e60917
+            expected=previous
+            absent=committed
+        fi
+        echo "$replay_hash  disk.dmg" | shasum -a256 -c -
+        p="$work/Fixture"
+        mkdir "$p"
+        printf 'porpoise journal fixture\n' >pattern
+        attach_fixture
+        outcome=1
+        if [[ -f "$p/$expected" && ! -L "$p/$expected" && ! -e "$p/$absent" && ! -L "$p/$absent" ]] &&
+            cmp pattern "$p/$expected"; then
+            outcome=0
+        fi
+        eject_fixture
+        [[ $outcome == 0 ]] || exit 6
+        dd if=disk.dmg of=after.ext4 bs=1048576 skip=1 count=64 2>/dev/null
+        perl "$disc/Journal.pl" "$mode"
+        echo "$provider $mode replay passed"
+    done
+fi
 
 # A fresh image isolates application failures from journal replay. Keep the
 # failure status across eject so a clean filesystem cannot mask a failed save.
-work=$(mktemp -d /private/tmp/porpoise-ext4-XXXXXXXX)
-cd "$work"
-gzip -dc "$disc/fixture.gz" >disk.dmg
-echo '25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7  disk.dmg' | shasum -a256 -c -
+new_fixture
 p="$work/Fixture"
 mkdir "$p"
 printf 'Porpoise synthetic payload\n' >pattern
@@ -143,7 +179,7 @@ if umount "$p"; then echo "Busy volume unexpectedly unmounted"; exit 7; fi
 cmp pattern - <&9
 exec 9<&-
 bound
-mount | grep -F "$dev on $p (ext4,"
+mount | grep -F "$dev on $p ($provider,"
 echo 'Busy unmount refused and open file preserved'
 status=0
 xattr -ws org.porpoise.fixture guest-metadata "$doc" || status=7
@@ -163,5 +199,5 @@ done
 [[ $(xattr -ps org.porpoise.fixture "$doc") == guest-metadata ]] || status=7
 [[ ! -e "$p/replacements/full" && ! -L "$p/replacements/full" ]] || status=7
 eject_fixture
-if [[ $status != 0 ]]; then echo "ext4 stress failed"; exit "$status"; fi
-echo 'ext4 stress passed'
+if [[ $status != 0 ]]; then echo "$provider stress failed"; exit "$status"; fi
+echo "$provider stress passed"

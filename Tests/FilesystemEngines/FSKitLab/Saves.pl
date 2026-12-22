@@ -8,7 +8,7 @@ use Fcntl qw(:DEFAULT);
 use Errno qw(ENOSPC ENOENT);
 
 @ARGV == 1 && $ARGV[0] =~ /\A(?:save|verify|fill)\z/ or die "Invalid workload\n";
-$< != 0 && $< == $> && getcwd() =~ m{\A/private/tmp/porpoise-ext4-[A-Za-z0-9]{8}/Fixture/replacements\z}
+$< != 0 && $< == $> && getcwd() =~ m{\A/private/tmp/porpoise-(?:ext4|extbridge|volisle)-[A-Za-z0-9]{8}/Fixture/replacements\z}
     && qx(/usr/sbin/sysctl -n hw.model) =~ /^VirtualMac/ or die "Guest only\n";
 
 sub absent {
