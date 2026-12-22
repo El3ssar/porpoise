@@ -110,6 +110,7 @@ jobs:
           SWIFT_BACKTRACE: enable=yes,interactive=no,output-to=stderr,warnings=suppressed
           PROFILE: ${{ needs.proof.outputs.profile }}
           TEST_FILTER: ${{ needs.proof.outputs.test_filter }}
+          PORPOISE_TEST_PARALLELISM: "3"
         run: |
           if [ "$PROFILE" = filtered ]; then
             test -n "$TEST_FILTER"

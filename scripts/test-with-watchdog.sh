@@ -152,14 +152,14 @@ if ((alone)); then
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         # Run main-actor callback, deferred menu and Desktop lock tests
         # without competing bulk scans or parallel changes to process settings.
-        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests|DropboxParityTests"
+        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests|DropboxParityTests|DriveSmallCopyTests"
     fi
     PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests|$timing" --no-parallel || status=$?
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         grep -Fq 'Test measuredBudgets() passed' "$run_artifacts/output" || {
             echo "::error::Missing isolated index timing result"; exit 1
         }
-        for suite in StartupDeferralTests DesktopEnvironmentTests DropboxParityTests; do
+        for suite in StartupDeferralTests DesktopEnvironmentTests DropboxParityTests DriveSmallCopyTests; do
             grep -Fq "Suite $suite passed" "$run_artifacts/output" || {
                 echo "::error::Missing isolated result for $suite"; exit 1
             }
