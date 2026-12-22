@@ -1,4 +1,5 @@
 """Reproducible candidate assessment on disposable files. Never qualifies a driver."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -137,6 +138,10 @@ def check_sequence(seed, profile, replacing):
 
 
 def main():
+    profiles = ("restricted", "default", "seeded")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", choices=profiles)
+    selected = parser.parse_args().profile
     require(os.getuid() == os.geteuid() != 0)
     with tempfile.TemporaryDirectory() as work:
         previous = Path.cwd()
@@ -155,7 +160,7 @@ def main():
                 require(sp.run(["./trial", "0"], stdin=other, timeout=5).returncode == 77)
                 require(sp.run(["./trial", "invalid"], stdin=target, timeout=5).returncode == 77)
             Path("prior").write_bytes(b"previous")
-            for profile in ("restricted", "default", "seeded"):
+            for profile in ((selected,) if selected else profiles):
                 for block_size in (1024, 2048, 4096):
                     trial(profile, block_size)
         finally:

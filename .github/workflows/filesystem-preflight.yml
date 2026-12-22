@@ -26,19 +26,25 @@ jobs:
         run: python3 -B Tests/FilesystemEngines/reference_guest.py
   ext4-journal-candidate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [restricted, default, seeded]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Evaluate journal replay on newly generated ordinary files
+        env:
+          PROFILE: ${{ matrix.profile }}
         run: |
           set -euo pipefail
           mkdir -p build/filesystems/cache
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --retry 2 --max-time 60 https://codeload.github.com/gkostka/lwext4/tar.gz/b2d8fe025940cf4091fc40334aedd64d56034cdc \
             -o build/filesystems/cache/lwext4.tgz
-          python3 -B Tests/FilesystemEngines/lwext4_trial.py
+          python3 -B Tests/FilesystemEngines/lwext4_trial.py --profile "$PROFILE"
   windows:
     runs-on: windows-2025
     timeout-minutes: 8
