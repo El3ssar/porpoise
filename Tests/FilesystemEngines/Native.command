@@ -58,7 +58,15 @@ for phase in readonly writable; do
         cmp pattern 'Fixture/Foundation document.bin'
         mv 'Fixture/Foundation document.bin' Fixture/saved.bin
         cmp pattern Fixture/saved.bin
-        cp -X pattern Fixture/temporary
+        cp -X pattern Fixture/temporary 2>copy-errors || { cat copy-errors >&2; exit 7; }
+        cmp pattern Fixture/temporary
+        source_mode=$(stat -f '%Lp' pattern) || exit 7
+        copied_mode=$(stat -f '%Lp' Fixture/temporary) || exit 7
+        if [[ -s copy-errors || ! $source_mode =~ ^[0-7]{3,4}$ || $copied_mode != "$source_mode" ]]; then
+            cat copy-errors >&2
+            echo "Guest copy failed to preserve permissions cleanly." >&2
+            exit 7
+        fi
         rm Fixture/temporary
         echo "Check saved.bin in Finder and eject PorpoiseNTFS from Finder."
         open "$work/Fixture"

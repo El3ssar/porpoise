@@ -21,18 +21,22 @@ func reportVolume(_ url: URL) throws {
         fputs("Read-only verification failed.\n", stderr)
         exit(4)
     }
+    let restricted = UInt32(MNT_NODEV | MNT_NOSUID | MNT_NOEXEC)
+    let protectedMount = info.f_flags & restricted == restricted
     let fields = [
         "kernelLocal=\(flag(kernelLocal))", "foundationLocal=\(flag(details.volumeIsLocal))",
         "ejectable=\(flag(details.volumeIsEjectable))", "removable=\(flag(details.volumeIsRemovable))",
         "locking=\(flag(details.volumeSupportsAdvisoryFileLocking))",
         "acl=\(flag(details.volumeSupportsExtendedSecurity))", "rename=\(flag(details.volumeSupportsRenaming))",
+        "nodevNosuidNoexec=\(flag(protectedMount))",
         "persistentIDs=\(flag(details.volumeSupportsPersistentIDs))",
     ]
     fputs("Guest volume capabilities " + fields.joined(separator: " ") + "\n", stderr)
     if ProcessInfo.processInfo.environment["PORPOISE_REQUIRE_LOCAL"] == "1",
-        !kernelLocal || details.volumeIsLocal != true
+        !kernelLocal || details.volumeIsLocal != true || details.volumeIsEjectable != true
+            || details.volumeIsRemovable != true || !protectedMount
     {
-        fputs("Native presentation failed. Refusing client writes.\n", stderr)
+        fputs("Local removable volume or mount restrictions missing. Refusing client writes.\n", stderr)
         exit(3)
     }
 }

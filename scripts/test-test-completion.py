@@ -142,7 +142,10 @@ if scenario.get('split'):
             if group in sys.argv[sys.argv.index('--filter') + 1] and group != scenario.get('missing'):
                 print('Suite ' + group + ' passed')
     if alone and scenario.get('missing') != 'execution':
-        print(scenario['output'].replace('Buttons', 'DropboxParityTests').replace('with 1 tests', 'with 2 tests'))
+        print(scenario['output'].replace('Buttons', 'DropboxParityTests'))
+        if scenario.get('missing') != 'drive-case':
+            print('Test copiesUseBoundedConcurrencyAndVerifyEveryFile() passed')
+        print(scenario['output'].replace('Buttons', 'DriveSmallCopyTests'))
     print(scenario['output'].replace('Buttons', suite))
     sys.exit(0)
 if 'list' in sys.argv:
@@ -292,13 +295,15 @@ sys.exit(scenario.get('status', 0))
         merge = self.bin / 'xcrun'
         merge.write_text('#!/bin/sh\n[ "$1 $2 $3 $7" = "llvm-profdata merge -sparse -o" ] || exit 1\ncat "$4" "$5" "$6" > "$8"\n')
         merge.chmod(0o755)
-        for missing in [None, 'execution', 'Buttons', 'Math', 'StartupDeferralTests', 'DesktopEnvironmentTests', 'DropboxParityTests', 'DriveSmallCopyTests']:
+        for missing in [None, 'execution', 'drive-case', 'Buttons', 'Math', 'StartupDeferralTests', 'DesktopEnvironmentTests', 'DropboxParityTests', 'DriveSmallCopyTests']:
             result = self.watchdog({'output': run_output('Buttons', 1), 'split': True, 'missing': missing},
                                    arguments=('--enable-code-coverage',), environment={'PORPOISE_ISOLATE_STREAM': '1'})
             if missing:
                 self.assertNotEqual(result.returncode, 0)
                 if missing == 'execution':
                     self.assertIn('no completed test host for: ServiceTests', result.stdout + result.stderr)
+                elif missing == 'drive-case':
+                    self.assertIn('Missing isolated Drive copy result', result.stdout)
                 else:
                     self.assertIn('Missing isolated result' if missing.endswith('Tests') else 'Missing coverage', result.stdout)
                 continue

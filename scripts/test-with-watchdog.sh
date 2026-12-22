@@ -164,6 +164,9 @@ if ((alone)); then
                 echo "::error::Missing isolated result for $suite"; exit 1
             }
         done
+        grep -Fq 'Test copiesUseBoundedConcurrencyAndVerifyEveryFile() passed' "$run_artifacts/output" || {
+            echo "::error::Missing isolated Drive copy result"; exit 1
+        }
         save_profile isolated
     fi
     set -- "$@" --skip "$timing"

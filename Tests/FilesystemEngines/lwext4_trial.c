@@ -6,18 +6,32 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "ext4.h"
-#include "file_dev.h"
+#include <errno.h>
+#include <fcntl.h>
+#include "ext4_blockdev.h"
 
-static int (*write_blocks)(struct ext4_blockdev *, const void *, uint64_t, uint32_t);
+// The parent supplies the generated regular file as stdin. No path is reopened.
+enum { sector = 512, sectors = 131072 };
 static int boundaries[3];
 static int writes, descriptors, commits, interrupt_after;
+static int opened(struct ext4_blockdev *dev) { return 0; }
+
+static int in_range(uint64_t lba, uint32_t count) {
+    return lba < sectors && count && count <= sectors - lba;
+}
+
+static int read_blocks(struct ext4_blockdev *dev, void *buf, uint64_t lba, uint32_t count) {
+    if (!in_range(lba, count)) return EINVAL;
+    size_t bytes = count * sector;
+    return pread(STDIN_FILENO, buf, bytes, lba * sector) == (ssize_t)bytes ? 0 : EIO;
+}
 
 static int observe(struct ext4_blockdev *dev, const void *buf, uint64_t lba, uint32_t count) {
-    int result = write_blocks(dev, buf, lba, count);
-    if (result) return result;
-    /* Include this complete callback in the process-exit cut. This flushes
-       stdio only, and does not model loss of power to the storage device. */
-    if (fflush(NULL)) _exit(74);
+    if (!in_range(lba, count)) return EINVAL;
+    size_t bytes = count * sector;
+    // Process-exit cuts only. A successful fsync does not model a controller losing power.
+    if (pwrite(STDIN_FILENO, buf, bytes, lba * sector) != (ssize_t)bytes ||
+        fsync(STDIN_FILENO) != 0) _exit(74);
     const unsigned char *block = buf;
     for (uint32_t i = 0; i < count; ++i, block += dev->bdif->ph_bsize) {
         if (memcmp(block, "\xc0\x3b\x39\x98\0\0\0", 7)) continue;
@@ -35,23 +49,27 @@ static int observe(struct ext4_blockdev *dev, const void *buf, uint64_t lba, uin
     return 0;
 }
 
+EXT4_BLOCKDEV_STATIC_INSTANCE(fixture, sector, sectors, opened, read_blocks, observe, opened, NULL, NULL);
+
 #define CHECK(call) do { int rc = (call); if (rc) { \
     fprintf(stderr, "%s returned %d\n", #call, rc); return 1; \
 } } while (0)
 
 int main(int argc, char **argv) {
-    struct stat status;
-    if (argc != 2 || !getuid() || getuid() != geteuid() || lstat("fixture", &status) ||
+    struct stat status, named, parent;
+    if (argc != 2 || !getuid() || getuid() != geteuid() || fstat(STDIN_FILENO, &status) ||
+        lstat(".", &parent) || parent.st_uid != getuid() || (parent.st_mode & 077) ||
+        lstat("fixture", &named) || named.st_dev != status.st_dev || named.st_ino != status.st_ino ||
+        (fcntl(STDIN_FILENO, F_GETFL) & (O_ACCMODE | O_APPEND)) != O_RDWR ||
         !S_ISREG(status.st_mode) || status.st_nlink != 1 || status.st_uid != getuid() ||
         status.st_size != 67108864) return 77;
-    interrupt_after = atoi(argv[1]);
+    char *end;
+    long requested = strtol(argv[1], &end, 10);
+    if (end == argv[1] || *end || requested < -1025 || requested > 1024) return 77;
+    interrupt_after = (int)requested;
     int recovery = interrupt_after < 0;
     if (recovery) interrupt_after = -interrupt_after - 1;
-    file_dev_name_set("fixture");
-    struct ext4_blockdev *dev = file_dev_get();
-    write_blocks = dev->bdif->bwrite;
-    dev->bdif->bwrite = observe;
-    CHECK(ext4_device_register(dev, "trial"));
+    CHECK(ext4_device_register(&fixture, "trial"));
     int result = ext4_mount("trial", "/", false);
     if (result) return 41;
     if (recovery) {

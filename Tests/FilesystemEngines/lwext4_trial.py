@@ -18,7 +18,12 @@ FEATURES = "none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_
 
 
 def run(*args, expected=0):
-    result = sp.run(args, stdin=sp.DEVNULL, capture_output=True, timeout=60, env=dict(os.environ, LC_ALL="C"))
+    fd = os.open("fixture", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK) if args[0] == "./trial" else sp.DEVNULL
+    try:
+        result = sp.run(args, stdin=fd, capture_output=True, timeout=60, env=dict(os.environ, LC_ALL="C"))
+    finally:
+        if fd != sp.DEVNULL:
+            os.close(fd)
     if result.returncode != expected or (
         args[0] == "debugfs" and any(not line.startswith(b"debugfs ") for line in result.stderr.splitlines())
     ):
@@ -129,8 +134,14 @@ def main():
             require(hashlib.sha256(Path("source.tgz").read_bytes()).hexdigest() == PIN)
             run("tar", "-xf", "source.tgz", "--strip-components=1")
             run("patch", "-p1", "-i", HERE / "lwext4-seed.patch")
-            run("cc", "-O2", "-DCONFIG_USE_DEFAULT_CFG=1", "-Iinclude", "-Iblockdev/linux",
-                HERE / "lwext4_trial.c", *sorted(Path("src").glob("*.c")), "blockdev/linux/file_dev.c", "-o", "trial")
+            run("cc", "-O2", "-DCONFIG_USE_DEFAULT_CFG=1", "-Iinclude",
+                HERE / "lwext4_trial.c", *sorted(Path("src").glob("*.c")), "-o", "trial")
+            require(sp.run(["./trial", "0"], stdin=sp.DEVNULL, timeout=5).returncode == 77)
+            with Path("other").open("x+b") as other, Path("fixture").open("x+b") as target:
+                other.truncate(SIZE)
+                target.truncate(SIZE)
+                require(sp.run(["./trial", "0"], stdin=other, timeout=5).returncode == 77)
+                require(sp.run(["./trial", "invalid"], stdin=target, timeout=5).returncode == 77)
             Path("prior").write_bytes(b"previous")
             for profile in ("restricted", "default", "seeded"):
                 trial(profile)
