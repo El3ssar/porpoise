@@ -51,9 +51,10 @@ struct CloudOperationSidecar {
             return id
         }
     }
-    func remove() throws {
+    func remove(expected: UUID? = nil) throws {
         try Self.lock.withLock {
-            _ = try read()
+            let current = try read()
+            if let expected, current != expected { throw CloudContentError.changed }
             for path in [url, legacy] where FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
         }
     }

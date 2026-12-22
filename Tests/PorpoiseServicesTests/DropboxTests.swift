@@ -235,7 +235,13 @@ import Testing
         let source = client.contentSource
         #expect(source.ref(for: source.url(for: source.remoteItem(item)))?.item == item.id)
         #expect(source.ref(for: DropboxLocation(accountID: UUID(), itemID: item.id).url) == nil)
-        let store = try await client.offlineCopies()
+        let shared = try await client.offlineCopies()
+        #expect(try await client.offlineCopies() === shared)
+        // Time the preview with a fixed storage budget. The host can already
+        // be below its reserve, which is covered by CloudOfflineStoreTests.
+        let store = try CloudOfflineStore(
+            source: source, directory: server.fixture.scratch.url.appendingPathComponent("Preview"),
+            freeSpace: { (4_000_000_000, 10_000_000_000) })
         let remote = source.remoteItem(item)
         _ = try await store.fetch(remote, keep: true)
         let count = try await server.requests().count
@@ -351,6 +357,39 @@ import Testing
         try await server.configure(["denyToken": true])
         let fresh = try server.client()
         await #expect(throws: DropboxError.reconnect) { try await fresh.metadata("id:hello") }
+    }
+
+    @Test func interruptionAfterVerificationDiscardsOnlyNonresumableDownloads() async throws {
+        let server = try FakeDropboxServer()
+        let client = try server.client()
+        try await server.configure(["files": [["id": "id:empty", "path": "/empty", "size": 0]]])
+        let source = client.contentSource
+        let item = source.remoteItem(try await client.metadata("id:empty"))
+        let partial = server.fixture.scratch.url.appendingPathComponent("partial")
+        let sidecar = partial.appendingPathExtension("cloud-operation")
+        // Empty downloads have no network chunks. The second checkpoint always
+        // falls between verification and publication, regardless of packet sizes.
+        let stop = CountStop(limit: 2)
+        await #expect(throws: FileOperationError.self) {
+            try await source.download(item, to: partial, checkpoint: { try stop.check() }, progress: { _, _ in })
+        }
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+        let record = try #require(client.journal.all().first)
+        #expect(record.phase == "cancelled")
+        #expect(!FileManager.default.fileExists(atPath: client.journal.partial(record.operationID).path))
+        let cancel = CountStop(limit: 2)
+        await #expect(throws: CancellationError.self) {
+            try await source.download(
+                item, to: partial,
+                checkpoint: {
+                    do { try cancel.check() } catch { throw CancellationError() }
+                }, progress: { _, _ in })
+        }
+        #expect(FileManager.default.fileExists(atPath: sidecar.path))
+        try await source.download(item, to: partial, progress: { _, _ in })
+        #expect(try Data(contentsOf: partial).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     }
 
     @Test func zeroByteUploadLocalChangesAndSourceDiscardRecovery() async throws {

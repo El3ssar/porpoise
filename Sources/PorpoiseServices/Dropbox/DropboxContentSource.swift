@@ -80,16 +80,18 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
         let staging: URL
         do {
             staging = try await client.download(fresh, operationID: operation, context: .init(checkpoint: checkpoint, progress: { progress($0, $1) }))
+            // The final checkpoint still belongs to this download. A small
+            // response may arrive in one chunk and stop here instead of mid-range.
+            try await checkpoint()
         } catch {
             // A completed range may have failed verification. Never resume unverified bytes as a new preview.
             if !(error is CancellationError),
                 !CloudStagedDownload.canResume(operation, journal: client.journal, total: item.size, after: error)
             {
-                try? await discardPartial(at: partial)
+                try? discard(sidecar, client: client, expected: operation)
             }
             throw error
         }
-        try await checkpoint()
         let fm = FileManager.default
         if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
         // Moved, not copied: a verified .part left in the journal's Downloads kept every offline copy's bytes twice.
@@ -98,7 +100,12 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
     }
     public func discardPartial(at partial: URL) async throws {
         let sidecar = CloudOperationSidecar(partial: partial, account: accountID, legacy: partial.appendingPathExtension("dropbox-operation"))
-        guard let id = try sidecar.existing(), let client else { return }
+        guard let client else { return }
+        try discard(sidecar, client: client, expected: nil)
+    }
+
+    private func discard(_ sidecar: CloudOperationSidecar, client: DropboxClient, expected: UUID?) throws {
+        guard let id = try sidecar.existing(), expected == nil || expected == id else { return }
         try client.journal.claim(id); defer { client.journal.release(id) }
         if var record = try client.journal.load(id) {
             let owned = client.journal.partial(id)
@@ -108,7 +115,7 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
             }
             record.phase = "cancelled"; try client.journal.save(record)
         }
-        try sidecar.remove()
+        try sidecar.remove(expected: id)
     }
 }
 
