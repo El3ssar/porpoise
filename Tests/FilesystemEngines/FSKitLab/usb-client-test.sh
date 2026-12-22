@@ -45,7 +45,7 @@ for caseName in changed missingFlags saveFailure success existing; do
     mkfifo reply
     exec 8<>reply
     set +e
-    (set -e; echo disk17s1 | client)
+    (set -e; echo disk17s1 | client >mock-output)
     result=$?
     set -e
     read -r -t 3 -n 1 response <&8
@@ -57,5 +57,6 @@ for caseName in changed missingFlags saveFailure success existing; do
         [[ $response == N && $result != 0 && ! -e completed ]]
         if [[ $caseName != existing ]]; then [[ ! -e "$p/Foundation document.bin" ]]; fi
     fi
+    echo "Simulated USB client case passed ($caseName)"
     cd ..
 done

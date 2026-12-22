@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Compile with the pinned provider's actual sync methods and undo journal.
 // The engine sync is a stub. This test exercises no kernel or USB device.
-import Foundation
 import FSKit
+import Foundation
 import os
 
 final class Medium: JournalBlockDevice {
@@ -58,7 +58,8 @@ struct JournalTrial {
     static func exercise(_ flag: FSSyncFlags) async throws {
         let device = Medium()
         let store = try WriteJournalStore(directory: URL(fileURLWithPath: "records-\(flag.rawValue)", isDirectory: true))
-        let record = WriteJournalSessionRecord(session: UUID(), serial: "1111111100000000",
+        let record = WriteJournalSessionRecord(
+            session: UUID(), serial: "1111111100000000",
             deviceSize: device.journalDeviceSize, blockSize: device.journalBlockSize, bootSector: Data(count: 512),
             initialFlags: 0, logfileOffset: 8192, logfileLength: 4096, logfileSHA256: String(repeating: "0", count: 64), state: .active)
         let session = WriteJournalSession(store: store, record: record, device: device, epoch: 1)
