@@ -264,11 +264,20 @@ import Testing
 
         // Pause the replacement after the indexed half is ready.
         let entered = DispatchSemaphore(value: 0)
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        // Keep every captured callback parked until the assertions finish.
+        // A slow main queue must never release the replacement by itself.
+        let release = DispatchGroup()
+        release.enter()
+        var released = false
+        defer {
+            runner.beforeFolderLoad = nil
+            if !released { release.leave() }
+        }
         runner.beforeFolderLoad = {
             entered.signal()
-            _ = release.wait(timeout: .now() + 10)
+            if release.wait(timeout: .now() + eventualTimeout) == .timedOut {
+                Issue.record("Replacement walk timed out waiting for the row and selection checks")
+            }
         }
         try FileManager.default.moveItem(at: old, to: scratch.path("home/Downloads/hit-new"))
         NotificationCenter.default.post(name: SearchIndex.changed, object: index)
@@ -278,7 +287,8 @@ import Testing
         #expect(pane.model.selection == [chosen] && pane.model.currentURL == chosen)
         #expect(pane.statusBar.progress == nil)
         runner.beforeFolderLoad = nil
-        release.signal()
+        released = true
+        release.leave()
         try #require(
             await eventually {
                 pane.statusBar.progress == nil && pane.model.rows.map(\.item.name).sorted() == ["hit-indexed", "hit-new"]
