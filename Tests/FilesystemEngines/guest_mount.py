@@ -3,6 +3,7 @@
 Never accepts a backing file, device, destination, worker or command as input.
 Disposable VM teardown owns leftovers on failure. Never force or recursively clean up.
 """
+import fcntl
 import os
 from pathlib import Path
 import plistlib
@@ -60,6 +61,44 @@ def handoff(image, fs):
     require(digest(target) == expected, "Detached image changed")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"digest={expected}", file=output)
+
+
+def locking_probe(path):
+    child = """import errno, fcntl, sys
+with open(sys.argv[1], "r+b") as stream:
+    try:
+        fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        sys.exit(42 if exc.errno in (errno.EACCES, errno.EAGAIN) else 43)
+"""
+    def attempt():
+        return sp.run([sys.executable, "-I", "-c", child, path], stdin=sp.DEVNULL, timeout=10).returncode
+
+    with path.open("r+b") as stream:
+        try:
+            fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            print("Guest record locking unsupported", error.errno, flush=True)
+            return
+        blocked = attempt()
+    available = attempt()
+    require(blocked in (0, 42, 43) and available in (0, 42, 43), "Locking client failed")
+    print("Guest record locking exclusive", blocked == 42, "released", available == 0, flush=True)
+
+
+def metadata_probe(path, write):
+    key, value = "org.porpoise.fixture", b"guest-metadata"
+    if write:
+        result = sp.run(["/usr/bin/xattr", "-ws", key, value.decode(), path], capture_output=True, timeout=10)
+        if result.returncode:
+            print("Guest xattr save unavailable", flush=True)
+            return
+    result = sp.run(["/usr/bin/xattr", "-ps", key, path], capture_output=True, timeout=10)
+    if result.returncode:
+        print("Guest xattr", "save" if write else "reopen", "unavailable", flush=True)
+        return
+    require(result.stdout.rstrip(b"\n") == value, "Unexpected metadata value")
+    print("Guest xattr", "save" if write else "reopen", "verified", flush=True)
 
 
 def interrupt_save(folder):
@@ -204,6 +243,8 @@ def exercise(fs):
                     run("/bin/chmod", "0700", folder)
                     run("/bin/chmod", "0600", item)
                 interrupt_save(folder)
+                locking_probe(folder / "unfinished")
+                metadata_probe(folder / "unfinished", True)
                 run("/bin/cp", "-X", source, point / "temporary")
                 run("/bin/rm", point / "temporary")
                 require(not (point / "temporary").exists(), "Delete failed")
@@ -211,6 +252,7 @@ def exercise(fs):
                 run(BASE / "visible-volume", point)
                 unfinished = folder / "unfinished"
                 require(unfinished.read_bytes() == b"partial", "Interrupted write was lost")
+                metadata_probe(unfinished, False)
                 run("/bin/rm", unfinished)
                 roots = {"folder", "lost+found"} if fs == "ext4" else {"folder"}
                 if seeded:

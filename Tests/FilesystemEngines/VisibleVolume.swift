@@ -1,5 +1,30 @@
 import Foundation
 
+// Keep discovery and native presentation separate. A visible mount can
+// still be a remote volume to both Foundation and the kernel.
+func reportVolume(_ url: URL) throws {
+    let details = try url.resourceValues(forKeys: [
+        .volumeIsLocalKey, .volumeIsEjectableKey, .volumeIsRemovableKey,
+        .volumeSupportsAdvisoryFileLockingKey, .volumeSupportsExtendedSecurityKey,
+        .volumeSupportsRenamingKey, .volumeSupportsPersistentIDsKey,
+    ])
+    func flag(_ value: Bool?) -> String { value.map { $0 ? "yes" : "no" } ?? "unknown" }
+    let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    guard fd >= 0 else { throw POSIXError(.EIO) }
+    defer { close(fd) }
+    var info = statfs()
+    guard fstatfs(fd, &info) == 0 else { throw POSIXError(.EIO) }
+    let kernelLocal = info.f_flags & UInt32(MNT_LOCAL) != 0
+    let fields = [
+        "kernelLocal=\(flag(kernelLocal))", "foundationLocal=\(flag(details.volumeIsLocal))",
+        "ejectable=\(flag(details.volumeIsEjectable))", "removable=\(flag(details.volumeIsRemovable))",
+        "locking=\(flag(details.volumeSupportsAdvisoryFileLocking))",
+        "acl=\(flag(details.volumeSupportsExtendedSecurity))", "rename=\(flag(details.volumeSupportsRenaming))",
+        "persistentIDs=\(flag(details.volumeSupportsPersistentIDs))",
+    ]
+    fputs("Guest volume capabilities " + fields.joined(separator: " ") + "\n", stderr)
+}
+
 // A separate client using the same volume discovery API as a Mac GUI app.
 let expected = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
 let manager = FileManager.default
@@ -9,6 +34,7 @@ repeat {
     if volumes?.contains(where: { $0.standardizedFileURL.path == expected.path }) == true,
         manager.isWritableFile(atPath: expected.path)
     {
+        try reportVolume(expected)
         if CommandLine.arguments.count == 3 {
             let source = URL(fileURLWithPath: CommandLine.arguments[2])
             let target = expected.appendingPathComponent("Foundation document.bin")
