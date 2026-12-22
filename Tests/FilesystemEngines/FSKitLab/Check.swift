@@ -3,13 +3,24 @@ import Foundation
 
 @main struct Check {
     @MainActor static func main() throws {
-        let seed = try Data(contentsOf: URL(fileURLWithPath: "seed.ntfs"))
-        guard seed.count == Fixture.size else { throw POSIXError(.EINVAL) }
+        guard let seed = try GuestUSB.readSeed(.ntfs) else { throw POSIXError(.EINVAL) }
         let usb = try GuestUSB.frame(seed)
         guard usb.count == 68 << 20, usb[510..<512] == Data([0x55, 0xaa]),
             usb[450] == 7, usb[454..<462] == Data([0, 8, 0, 0, 0, 0, 2, 0]),
             usb[462..<510].allSatisfy({ $0 == 0 }), usb[(1 << 20)..<(65 << 20)] == seed
         else { throw POSIXError(.EINVAL) }
+        if let linux = try GuestUSB.readSeed(.ext4) {
+            let framed = try GuestUSB.frame(linux, as: .ext4)
+            var damaged = linux
+            damaged[8192] ^= 1
+            guard framed.count == usb.count, framed[450] == 0x83, framed[451..<512] == usb[451..<512],
+                framed[(1 << 20)..<(65 << 20)] == linux,
+                (try? GuestUSB.frame(seed, as: .ext4)) == nil,
+                (try? GuestUSB.frame(linux)) == nil,
+                (try? GuestUSB.frame(damaged, as: .ext4)) == nil
+            else { throw POSIXError(.EINVAL) }
+            print("Verified ext4 USB partition and rejected mixed or modified fixtures.")
+        }
         var reads = 0
         func verify(
             _ data: Data, virtual: Bool = true, lab: Bool = true, size: UInt64 = 512,

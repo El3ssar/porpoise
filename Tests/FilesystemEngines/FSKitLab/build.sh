@@ -4,9 +4,9 @@
 set -euo pipefail
 umask 077
 src=$(cd "$(dirname "$0")" && pwd -P)
-[[ $# == 0 && $EUID -ne 0 && -f ntfs.tgz && ! -L ntfs.tgz && -f seed.ntfs && ! -L seed.ntfs ]]
+[[ $# == 0 && $EUID -ne 0 && -f ntfs.tgz && ! -L ntfs.tgz && -f seed.ntfs && ! -L seed.ntfs ]] || exit 1
 echo 'f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c  ntfs.tgz' | shasum -a 256 -c -
-echo '8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5  seed.ntfs' | shasum -a 256 -c -
+# GuestUSB validates the seed digests on the same bytes used for framing.
 export MACOSX_DEPLOYMENT_TARGET=15.4
 mkdir standalone
 cd standalone
