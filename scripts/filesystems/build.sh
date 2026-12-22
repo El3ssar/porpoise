@@ -40,6 +40,10 @@ clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
         --disable-mount-helper --disable-plugins FUSE_MODULE_CFLAGS="-I$tmp/darwin/include" \
         FUSE_MODULE_LIBS="$tmp/libdarwinfuse.a"
     make -j6 -C libntfs-3g
+    lab="$root/Tests/FilesystemEngines/FSKitLab"
+    clang -O2 -Wall -Werror -DHAVE_CONFIG_H -I. -Iinclude -Iinclude/ntfs-3g \
+        "$lab/MemoryTrial.c" "$lab/MemoryCheck.c" libntfs-3g/.libs/libntfs-3g.a \
+        -framework CoreFoundation -o ../memory-check
     make -j6 -C src ntfs-3g
     make -j6 -C ntfsprogs mkntfs ntfsfix
     clang ../probe.o ../fuse_opt.o src/ntfs_3g-*.o libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ../check-ntfs
@@ -169,4 +173,5 @@ cp ntfs/COPYING "$out/licenses/ntfs-3g-COPYING.txt"
 cp ntfs/COPYING.LIB "$out/licenses/ntfs-3g-COPYING.LIB.txt"
 cp ext/NOTICE "$out/licenses/e2fsprogs-NOTICE.txt"
 mkdir -p "$out/test-tools"
+install -m 755 memory-check "$out/test-tools/"
 install -m 755 ntfs/ntfsprogs/{mkntfs,ntfsfix} ext/misc/mke2fs ext/e2fsck/e2fsck "$out/test-tools/"

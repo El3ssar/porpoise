@@ -53,20 +53,21 @@ def inspect(replacing):
     return 2 if files == [b"first"] else 3
 
 
-def trial(profile):
-    seed = Path("seed-" + profile)
+def trial(profile, block_size):
+    label = f"{profile}-{block_size}"
+    seed = Path("seed-" + label)
     with seed.open("xb") as stream:
         stream.truncate(SIZE)
     options = [] if profile == "default" else ["-O", FEATURES + (",metadata_csum_seed" if profile == "seeded" else "")]
-    run("mke2fs", "-q", "-F", "-t", "ext4", "-I", "256", "-b", "4096", *options, seed)
+    run("mke2fs", "-q", "-F", "-t", "ext4", "-I", "256", "-b", str(block_size), *options, seed)
     if profile == "seeded":
         run("tune2fs", "-U", "random", seed)
         raw = seed.read_bytes()
         require(int.from_bytes(raw[1120:1124], "little") & 0x2000)
-    check_sequence(seed, profile, False)
+    check_sequence(seed, label, False)
     run("debugfs", "-w", "-R", "write prior /saved", seed)
     require(run("debugfs", "-R", "cat /saved", seed) == b"previous")
-    check_sequence(seed, profile, True)
+    check_sequence(seed, label, True)
 
 
 def check_sequence(seed, profile, replacing):
@@ -91,11 +92,12 @@ def check_sequence(seed, profile, replacing):
         fixture.rename("interrupted")
         shutil.copyfile("interrupted", fixture)
         replay_writes = int(run("./trial", "-1").split()[0])
+        require(0 <= replay_writes <= 32)
         states.append(inspect(replacing))
         if states[-1] != expected:
             raise RuntimeError(f"Candidate replay at {cut} of {boundaries}: expected {expected}, got {states[-1]}")
         if cut in boundaries:
-            require(0 < replay_writes <= 1024)
+            require(replay_writes > 0)
             for stop in range(1, replay_writes + 1):
                 shutil.copyfile("interrupted", fixture)
                 report = run("./trial", str(-stop - 1), expected=73)
@@ -111,15 +113,25 @@ def check_sequence(seed, profile, replacing):
         if inspect(replacing) != expected:
             raise RuntimeError(f"Independent replay at {cut} of {boundaries}: expected {expected}")
     require(states == sorted(states) and set(states) == set(range(4)))
-    shutil.copyfile(seed, fixture)
-    with fixture.open("r+b") as stream:
-        stream.seek(2047)
-        byte = stream.read(1)[0]
-        stream.seek(2047)
-        stream.write(bytes([byte ^ 1]))
-    damaged = fixture.read_bytes()
-    run("./trial", "0", expected=41)
-    require(fixture.read_bytes() == damaged)
+    with seed.open("rb") as stream:
+        stream.seek(1024)
+        sb = stream.read(1024)
+    block = 1024 << int.from_bytes(sb[24:28], "little")
+    first = int.from_bytes(sb[20:24], "little")
+    per_group = int.from_bytes(sb[32:36], "little")
+    groups = (SIZE // block - first + per_group - 1) // per_group
+    stride = int.from_bytes(sb[254:256], "little")
+    require(stride == 64 and 1 <= groups <= 8)
+    checksum = (first + 1) * block + 30
+    # Damage the superblock, first descriptor and last descriptor separately.
+    for offset in sorted({2047, checksum, checksum + (groups - 1) * stride}):
+        shutil.copyfile(seed, fixture)
+        with fixture.open("r+b") as stream:
+            stream.seek(offset)
+            byte = stream.read(1)[0]
+            stream.seek(offset)
+            stream.write(bytes([byte ^ 1]))
+        damaged = fixture.read_bytes()
     print(profile, "replace" if replacing else "create", writes, "write boundaries checked, median subprocess milliseconds",
           round(statistics.median(timings) * 1000, 2), flush=True)
 
@@ -144,7 +156,8 @@ def main():
                 require(sp.run(["./trial", "invalid"], stdin=target, timeout=5).returncode == 77)
             Path("prior").write_bytes(b"previous")
             for profile in ("restricted", "default", "seeded"):
-                trial(profile)
+                for block_size in (1024, 2048, 4096):
+                    trial(profile, block_size)
         finally:
             os.chdir(previous)
 

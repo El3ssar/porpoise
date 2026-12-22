@@ -23,7 +23,11 @@ clang -O2 -Wall -Werror -DHAVE_CONFIG_H -Intfs -Intfs/include -Intfs/include/ntf
 clang -O2 -Wall -Werror -c "$src/VirtualMac.c" -o VirtualMac.o
 common=(-parse-as-library -target arm64-apple-macos15.4 -import-objc-header "$src/Snapshot.h"
     "$src/Fixture.swift" Snapshot.o VirtualMac.o ntfs/libntfs-3g/.libs/libntfs-3g.a)
-swiftc "${common[@]}" "$src/Check.swift" "$src/../GuestUSB.swift" -o check
+clang -O2 -Wall -Werror -DHAVE_CONFIG_H -Intfs -Intfs/include -Intfs/include/ntfs-3g \
+    -c "$src/MemoryTrial.c" -o MemoryTrial.o
+swiftc -parse-as-library -target arm64-apple-macos15.4 -import-objc-header "$src/MemoryTrial.h" \
+    "$src/Fixture.swift" "$src/Check.swift" "$src/../GuestUSB.swift" MemoryTrial.o \
+    ntfs/libntfs-3g/.libs/libntfs-3g.a -o check
 (cd .. && ./standalone/check)
 base=Stage/Contents
 ext="$base/Extensions/PorpoiseLabModule.appex"
@@ -65,11 +69,9 @@ codesign --verify --strict --deep Stage
 otool -L "$ext/Contents/MacOS/Probe" > dependencies
 grep -F '/FSKit.framework/' dependencies
 if grep -Ei 'libfuse|libntfs|/usr/local|/opt/' dependencies; then exit 1; fi
-python3 - <<'PY'
-from pathlib import Path
-from zipfile import ZipFile
-with ZipFile('PorpoiseLab.zip', 'x') as archive:
-    for path in sorted(Path('Stage').rglob('*')):
-        if path.is_file():
-            archive.write(path, 'PorpoiseLab.app/' + str(path.relative_to('Stage')))
-PY
+# Static signature checks pass even when macOS refuses to launch the extension.
+# Keep the ad hoc build for inspection only. Never distribute it as a guest app.
+nm "$ext/Contents/MacOS/Probe" > symbols
+grep -q ' _inspect_snapshot$' symbols
+if grep -q ' _memory_trial$' symbols; then exit 1; fi
+echo 'Compile-only FSKit build. Live use requires a provisioned module.'

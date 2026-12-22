@@ -49,6 +49,13 @@ import Foundation
         guard inspect_snapshot(nil, Fixture.size) == 0,
             seed.withUnsafeBytes({ inspect_snapshot($0.baseAddress, $0.count - 1) }) == 0
         else { throw POSIXError(.EINVAL) }
+        for inject: Int32 in [0, 1] {
+            var copy = seed
+            guard copy.withUnsafeMutableBytes({ memory_trial($0.baseAddress, $0.count, inject) }) == 1,
+                copy != seed, try verify(seed)
+            else { throw POSIXError(.EIO) }
+        }
+        print("NTFS memory copy verified after reopening. Failed flush blocked subsequent writes.")
         print("Verified Windows fixture root, rejected changed, short and absent input.")
     }
 }

@@ -50,7 +50,7 @@ def run_guest(work, mode, signature):
 
 
 if __name__ == "__main__":
-    require(sys.platform == "win32" and sys.argv[1:] in ([], ["seed"]) and os.getenv("GITHUB_ACTIONS") == "true"
+    require(sys.platform == "win32" and sys.argv[1:] in ([], ["seed"], ["memory"]) and os.getenv("GITHUB_ACTIONS") == "true"
             and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.getenv("RUNNER_OS") == "Windows")
     root = Path(os.environ["RUNNER_TEMP"]).resolve()
     # Never attach a received image writable. Only create a new, empty VHD
@@ -73,7 +73,7 @@ if __name__ == "__main__":
             output.write(raw)
         expected = digest(image)
     else:
-        image = root / "mounted" / "guest.ntfs"
+        image = root / "mounted" / ("memory.ntfs" if sys.argv[1:] == ["memory"] else "guest.ntfs")
         expected = os.environ["IMAGE_DIGEST"]
     require(digest(image) == expected)
     work = Path(tempfile.mkdtemp(dir=root))

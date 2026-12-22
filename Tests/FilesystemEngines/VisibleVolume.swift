@@ -29,6 +29,9 @@ func reportVolume(_ url: URL) throws {
         "locking=\(flag(details.volumeSupportsAdvisoryFileLocking))",
         "acl=\(flag(details.volumeSupportsExtendedSecurity))", "rename=\(flag(details.volumeSupportsRenaming))",
         "nodevNosuidNoexec=\(flag(protectedMount))",
+        "nodev=\(flag(info.f_flags & UInt32(MNT_NODEV) != 0))",
+        "nosuid=\(flag(info.f_flags & UInt32(MNT_NOSUID) != 0))",
+        "noexec=\(flag(info.f_flags & UInt32(MNT_NOEXEC) != 0))",
         "persistentIDs=\(flag(details.volumeSupportsPersistentIDs))",
     ]
     fputs("Guest volume capabilities " + fields.joined(separator: " ") + "\n", stderr)

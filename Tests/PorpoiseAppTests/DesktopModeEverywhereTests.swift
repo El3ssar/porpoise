@@ -535,7 +535,7 @@ import Testing
         #expect(TrashEjectBadge.badgeFrame(trash: .zero, mainHeight: 982, screens: [screen]) == nil)
     }
 
-    @Test func withoutTheDockTheDraggedDiskCarriesTheSymbol() {
+    @Test(.isolatedSettings) func withoutTheDockTheDraggedDiskCarriesTheSymbol() {
         let icon = NSImage(size: NSSize(width: 64, height: 64))
         let badged = TrashEjectBadge.badged(icon, size: 64)
         #expect(badged.size == NSSize(width: 64, height: 64))

@@ -6,12 +6,15 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "ext4.h"
+#include "ext4_fs.h"
+#include "ext4_super.h"
 #include <errno.h>
 #include <fcntl.h>
 #include "ext4_blockdev.h"
 
 // The parent supplies the generated regular file as stdin. No path is reopened.
 enum { sector = 512, sectors = 131072 };
+static int checking;
 static int boundaries[3];
 static int writes, descriptors, commits, interrupt_after;
 static int opened(struct ext4_blockdev *dev) { return 0; }
@@ -29,6 +32,7 @@ static int read_blocks(struct ext4_blockdev *dev, void *buf, uint64_t lba, uint3
 static int observe(struct ext4_blockdev *dev, const void *buf, uint64_t lba, uint32_t count) {
     if (!in_range(lba, count)) return EINVAL;
     size_t bytes = count * sector;
+    if (checking) _exit(78);
     // Process-exit cuts only. A successful fsync does not model a controller losing power.
     if (pwrite(STDIN_FILENO, buf, bytes, lba * sector) != (ssize_t)bytes ||
         fsync(STDIN_FILENO) != 0) _exit(74);
@@ -51,6 +55,22 @@ static int observe(struct ext4_blockdev *dev, const void *buf, uint64_t lba, uin
 
 EXT4_BLOCKDEV_STATIC_INSTANCE(fixture, sector, sectors, opened, read_blocks, observe, opened, NULL, NULL);
 
+// Only the generated 64 MiB layouts are in scope. Never initialize lazy groups here.
+static int valid_groups(void) {
+    checking = 1;
+    if (ext4_mount("trial", "/", true)) return 0;
+    struct ext4_fs *fs = fixture.fs;
+    uint32_t groups = ext4_block_group_cnt(&fs->sb);
+    int ok = groups && groups <= 8 && ext4_sb_feature_ro_com(&fs->sb, EXT4_FRO_COM_METADATA_CSUM);
+    for (uint32_t i = 0; ok && i < groups; ++i) {
+        struct ext4_block_group_ref ref;
+        ok = !ext4_fs_read_group_descriptor(fs, i, &ref) && !ext4_fs_put_block_group_ref(&ref);
+    }
+    if (ext4_umount("/")) return 0;
+    checking = 0;
+    return ok;
+}
+
 #define CHECK(call) do { int rc = (call); if (rc) { \
     fprintf(stderr, "%s returned %d\n", #call, rc); return 1; \
 } } while (0)
@@ -70,6 +90,7 @@ int main(int argc, char **argv) {
     int recovery = interrupt_after < 0;
     if (recovery) interrupt_after = -interrupt_after - 1;
     CHECK(ext4_device_register(&fixture, "trial"));
+    if (!valid_groups()) return 41;
     int result = ext4_mount("trial", "/", false);
     if (result) return 41;
     if (recovery) {
