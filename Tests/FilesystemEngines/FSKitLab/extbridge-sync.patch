@@ -1,0 +1,41 @@
+--- core/src/cache.c
++++ fixed/src/cache.c
+@@ -94,0 +95,2 @@
++	if (fs->write_error)
++		return fs->write_error;
+@@ -97 +99,7 @@
+-	return fs->dev.flush ? fs->dev.flush(fs->dev.ctx) : 0;
++	int r = fs->dev.flush ? fs->dev.flush(fs->dev.ctx) : 0;
++	if (r) {
++		fs->write_error = r;
++		fs->rdonly = 1;
++		fs->ro_reason = L2M_RO_ERRORS;
++	}
++	return r;
+--- core/src/internal.h
++++ fixed/src/internal.h
+@@ -308,0 +309 @@
++	int write_error; /* first failed commit or durability barrier */
+--- core/src/journal.c
++++ fixed/src/journal.c
+@@ -795,0 +796,2 @@
++	if (fs->write_error)
++		return fs->write_error;
+@@ -830,0 +833 @@
++		fs->write_error = r;
+@@ -893 +896,3 @@
+-	if (fs->txn.start_ms && l2m_now_ms() - fs->txn.start_ms >= max_age_ms)
++	if (fs->write_error)
++		r = fs->write_error;
++	else if (fs->txn.start_ms && l2m_now_ms() - fs->txn.start_ms >= max_age_ms)
+--- core/src/super.c
++++ fixed/src/super.c
+@@ -926 +926,3 @@
+-	int r = fs->rdonly ? 0 : koio_release_all_locked(fs);
++	int r = fs->write_error;
++	if (!r && !fs->rdonly)
++		r = koio_release_all_locked(fs);
+@@ -929 +931,2 @@
+-	r = fs_unmount_locked(fs);
++	if (!r)
++		r = fs_unmount_locked(fs);

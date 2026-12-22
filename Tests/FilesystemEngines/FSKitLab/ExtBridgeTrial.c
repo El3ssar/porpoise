@@ -15,6 +15,15 @@ static l2m_fs *fs;
 static int readOnly, capturing;
 static unsigned captured;
 
+// Single-threaded after the initial sync. Try both permanent and transient errors.
+static unsigned failAt, calls;
+static int transient;
+static int offline(void) {
+    if (!failAt) return 0;
+    ++calls;
+    return transient ? calls == failAt : calls >= failAt;
+}
+
 static int load(void *p, uint64_t offset, void *data, size_t count) {
     if (offset > sizeof partition || count > sizeof partition - offset) return -EIO;
     memcpy(data, (unsigned char *)p + offset, count);
@@ -23,6 +32,7 @@ static int load(void *p, uint64_t offset, void *data, size_t count) {
 
 static int store(void *p, uint64_t offset, const void *data, size_t count) {
     CHECK(!readOnly);
+    if (offline()) return -EIO;
     if (offset > sizeof partition || count > sizeof partition - offset) return -EIO;
     memcpy((unsigned char *)p + offset, data, count);
     if (capturing) {
@@ -32,7 +42,7 @@ static int store(void *p, uint64_t offset, const void *data, size_t count) {
     return 0;
 }
 
-static int flush(void *p) { return p == partition ? 0 : -EIO; }
+static int flush(void *p) { return p == partition && !offline() ? 0 : -EIO; }
 
 static void start(unsigned flags) {
     readOnly = !!(flags & L2M_MOUNT_RDONLY);
@@ -122,16 +132,37 @@ static void prepare(const char *name, const char *content) {
     CHECK(l2m_write(fs, ino, 0, content, strlen(content)) == (int64_t)strlen(content));
 }
 
-static void replacement(void) {
+static void replacement(unsigned fault) {
     prepare("doc", "previous");
     prepare("pending", "complete");
     CHECK(l2m_sync(fs) == 0);
     uint32_t old = 0;
     int orphan = 0;
-    capturing = 1;
+    capturing = !fault;
+    failAt = fault;
     CHECK(l2m_rename(fs, L2M_ROOT_INO, "pending", 7, L2M_ROOT_INO, "doc", 3, 0, &old, &orphan) == 0);
     if (orphan) CHECK(l2m_release(fs, old) == 0);
-    CHECK(l2m_sync(fs) == 0);
+    int first = l2m_sync(fs);
+    if (fault) {
+        CHECK(first == (calls >= fault ? -EIO : 0));
+        int retry = l2m_sync(fs);
+        if (first == -EIO && !retry) {
+            fputs("Sync retry lost device error\n", stderr);
+            exit(9);
+        }
+        CHECK(retry == (calls >= fault ? -EIO : 0));
+        int timer = l2m_sync_if_older(fs, 0);
+        CHECK(timer == (calls >= fault ? -EIO : 0));
+        int closed = l2m_umount(fs);
+        if (calls < fault) {
+            CHECK(!first && !retry && !timer && !closed);
+            return;
+        }
+        CHECK(closed == -EIO);
+        CHECK(calls == fault);
+        return;
+    }
+    CHECK(!first);
     capturing = 0;
     CHECK(captured > 0 && captured <= 128);
     CHECK(l2m_umount(fs) == 0);
@@ -142,11 +173,29 @@ int main(int argc, char **argv) {
     CHECK(argc == 2 && geteuid() != 0 && getuid() == geteuid());
     CHECK(fread(partition, 1, sizeof partition, stdin) == sizeof partition);
     CHECK(getchar() == EOF && !ferror(stdin));
-    start(0);
     if (!strcmp(argv[1], "capture")) {
-        replacement();
+        start(0);
+        replacement(0);
         return 0;
     }
+    transient = !strcmp(argv[1], "transient");
+    if (transient || !strcmp(argv[1], "fault")) {
+        static unsigned char seed[sizeof partition];
+        memcpy(seed, partition, sizeof seed);
+        for (unsigned i = 1; i <= 128; ++i) {
+            memcpy(partition, seed, sizeof seed);
+            failAt = calls = 0;
+            start(0);
+            replacement(i);
+            if (calls < i) {
+                CHECK(i > 1 && calls == i - 1);
+                fprintf(stderr, "Reported %u injected failures through close\n", calls);
+                return 0;
+            }
+        }
+        CHECK(0);
+    }
+    start(0);
     if (!strcmp(argv[1], "stress")) {
         pthread_t threads[4];
         unsigned ids[] = {1, 2, 3, 4};

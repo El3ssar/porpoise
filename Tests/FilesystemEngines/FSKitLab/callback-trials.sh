@@ -88,3 +88,30 @@ printf complete >complete
     done
     [[ $i -ge 2 && $committed == 1 ]]
 )
+
+# Separate build of the proposed core correction. Never patch the signed app.
+# Keep the original binary above for comparisons against the published source.
+for mode in fault transient; do
+    status=0
+    ./ext4-trial "$mode" <seed.ext4 2>baseline.log || status=$?
+    [[ $status == 9 ]] && grep -Fxq 'Sync retry lost device error' baseline.log || exit 9
+    echo "Reproduced original sync error loss ($mode)"
+done
+patch -p0 -F0 <"$src/extbridge-sync.patch"
+clang -O2 -Icore/include core/src/{alloc,cache,crc,dir,extent,hash,inode,journal,ops,super,verify,xattr}.c \
+    ExtBridgeTrial.o -lpthread -o corrected-trial
+./corrected-trial fault <seed.ext4
+./corrected-trial transient <seed.ext4
+./corrected-trial stress <seed.ext4 >after.ext4
+perl "$src/Journal.pl"
+e2fsck -fn after.ext4
+
+# Compile-check the Swift error propagation against the same source revision.
+# No app is built, signed or registered here. This requires the macOS 26 SDK.
+tar -xf ext.tar.gz --strip-components=1 \
+    ExtBridge-37d2012fb64c66d97a8f20c986a21c6bfaf05afe/macos/Shared \
+    ExtBridge-37d2012fb64c66d97a8f20c986a21c6bfaf05afe/macos/Extension
+patch -p0 -F0 <"$src/extbridge-fskit.patch"
+echo 'module L2MCore { header "l2m/l2m.h" export * }' >core/include/module.modulemap
+swiftc -parse-as-library -typecheck -Icore/include -target arm64-apple-macos26.0 \
+    -module-cache-path "$PWD/ModuleCache" macos/Shared/Shared.swift macos/Extension/*.swift

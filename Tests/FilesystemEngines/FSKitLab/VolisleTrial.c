@@ -15,6 +15,20 @@ static struct change { size_t offset, count; } events[4096];
 static size_t used, writes, barriers;
 static int writable;
 static size_t flushed;
+static unsigned failure, calls;
+static int permanent;
+static int failedBeforeClose, closing;
+
+static int failed(void) {
+    if (!failure) return 0;
+    ++calls;
+    if (calls == failure || (permanent && calls > failure)) {
+        if (!closing) failedBeforeClose = 1;
+        errno = EIO;
+        return 1;
+    }
+    return 0;
+}
 
 static long long load(void *p, void *data, long long count, long long offset) {
     if (offset < 0 || count < 0 || offset > (long long)sizeof partition - count) return -1;
@@ -24,6 +38,8 @@ static long long load(void *p, void *data, long long count, long long offset) {
 
 static long long store(void *p, const void *data, long long count, long long offset) {
     CHECK(writable);
+    CHECK(!failedBeforeClose);
+    if (failed()) return -1;
     if (offset < 0 || count < 0 || offset > (long long)sizeof partition - count) return -1;
     memcpy((unsigned char *)p + offset, data, count);
     CHECK(writes < sizeof events / sizeof *events && (size_t)count <= sizeof changes - used);
@@ -35,9 +51,65 @@ static long long store(void *p, const void *data, long long count, long long off
 
 static int flush(void *p) {
     CHECK(p == partition);
+    if (failed()) return -1;
     ++barriers;
     flushed = writes;
     return 0;
+}
+
+static void hibernation(nk_io io) {
+    char err[256] = {0};
+    unsigned char header[4096] = {'h', 'i', 'b', 'r'};
+    memcpy(partition, baseline, sizeof partition);
+    io.readonly = 0;
+    writable = 1;
+    nk_volume *v = nk_mount_io(&io, err, sizeof err);
+    CHECK(v && !nk_create(v, "/", "hiberfil.sys"));
+    CHECK(nk_write(v, "/hiberfil.sys", 0, sizeof header, header) == sizeof header);
+    CHECK(!nk_sync(v) && !nk_umount(v));
+    writable = 0;
+    CHECK(nk_inspect(&io) == NK_CHECK_HIBERNATED);
+    errno = 0;
+    CHECK(!nk_mount_io(&io, err, sizeof err) && errno == EPERM);
+}
+
+// A clean dirty-bit inspection cannot override a failed final flush.
+static void faultMatrix(nk_io io) {
+    unsigned char data[65537];
+    memset(data, 'a', sizeof data);
+    for (failure = 1; failure <= 128; ++failure) {
+        failedBeforeClose = 0;
+        memcpy(partition, baseline, sizeof partition);
+        used = writes = barriers = flushed = calls = 0;
+        writable = 1;
+        io.readonly = 0;
+        char err[256] = {0};
+        nk_volume *v = nk_mount_io(&io, err, sizeof err);
+        CHECK(!!v == (calls < failure));
+        if (!v) continue;
+        int created = nk_create(v, "/", "doc");
+        CHECK((created == 0) == (calls < failure));
+        if (!created) {
+            long long n = nk_write(v, "/doc", 0, sizeof data, data);
+            CHECK((n == sizeof data) == (calls < failure));
+        }
+        for (int retry = 0; retry < 2; ++retry) {
+            int rc = nk_sync(v);
+            CHECK((rc == 0) == (calls < failure));
+        }
+        // A failure while clearing the owned dirty marker may require
+        // restoring that marker. Prior I/O failures must stop all writes.
+        closing = 1;
+        int closed = nk_umount(v);
+        closing = 0;
+        CHECK((closed == 0) == (calls < failure));
+        if (calls < failure) {
+            CHECK(calls == failure - 1 && calls > 0);
+            fprintf(stderr, "NTFS refused %u %s failures\n", calls, permanent ? "persistent" : "transient");
+            return;
+        }
+    }
+    CHECK(0);
 }
 
 int main(void) {
@@ -108,4 +180,8 @@ int main(void) {
     fprintf(stderr, "Writes %zu, flushes %zu, refused %zu, open %zu, synced %zu\n",
             writes, barriers, refused, opened, synced);
     CHECK(fwrite(partition, 1, sizeof partition, stdout) == sizeof partition && !fflush(stdout));
+    hibernation(io);
+    faultMatrix(io);
+    permanent = 1;
+    faultMatrix(io);
 }
