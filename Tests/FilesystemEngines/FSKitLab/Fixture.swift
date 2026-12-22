@@ -1,5 +1,5 @@
-import FSKit
 import CryptoKit
+import FSKit
 import Foundation
 
 enum Fixture {
@@ -9,8 +9,10 @@ enum Fixture {
 
     private static let boot = "244be95ca5fd251a3459f97314c7ed9782de626154ac9420bf0c1a3201ded659"
 
-    static func verify(virtual: Bool, lab: Bool, blockSize: UInt64, blocks: UInt64,
-        _ read: (UnsafeMutableRawBufferPointer, Int) throws -> Int) throws -> Bool {
+    static func verify(
+        virtual: Bool, lab: Bool, blockSize: UInt64, blocks: UInt64,
+        _ read: (UnsafeMutableRawBufferPointer, Int) throws -> Int
+    ) throws -> Bool {
         guard virtual, lab, blockSize == 512, blocks == UInt64(size / 512) else { return false }
         var sector = Data(count: 512)
         guard try sector.withUnsafeMutableBytes({ try read($0, 0) }) == 512 else { throw POSIXError(.EIO) }
@@ -30,7 +32,8 @@ enum Fixture {
         return bytes.withUnsafeBytes { inspect_snapshot($0.baseAddress, $0.count) == 1 }
     }
 
-    static func probe(virtual: Bool, lab: Bool, blockSize: UInt64, blocks: UInt64,
+    static func probe(
+        virtual: Bool, lab: Bool, blockSize: UInt64, blocks: UInt64,
         _ read: (UnsafeMutableRawBufferPointer, Int) throws -> Int, report: (Bool) -> Void
     ) throws -> FSProbeResult {
         report(try verify(virtual: virtual, lab: lab, blockSize: blockSize, blocks: blocks, read))

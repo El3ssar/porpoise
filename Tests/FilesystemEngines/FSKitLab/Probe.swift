@@ -1,5 +1,5 @@
-import Foundation
 import FSKit
+import Foundation
 import OSLog
 
 @main
@@ -30,10 +30,13 @@ final class GuestFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         }
         log.notice("Guest block probe entered")
         do {
-            return try Fixture.probe(virtual: virtual, lab: lab, blockSize: device.blockSize,
-                blocks: device.blockCount, { buffer, offset in
-                try device.read(into: buffer, startingAt: off_t(offset), length: buffer.count)
-            }) { verified in
+            return try Fixture.probe(
+                virtual: virtual, lab: lab, blockSize: device.blockSize,
+                blocks: device.blockCount,
+                { buffer, offset in
+                    try device.read(into: buffer, startingAt: off_t(offset), length: buffer.count)
+                }
+            ) { verified in
                 if verified {
                     log.notice("Pinned Windows fixture and NTFS root verified")
                 } else {

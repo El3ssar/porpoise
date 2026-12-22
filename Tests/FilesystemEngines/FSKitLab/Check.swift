@@ -11,8 +11,10 @@ import Foundation
             usb[462..<510].allSatisfy({ $0 == 0 }), usb[(1 << 20)..<(65 << 20)] == seed
         else { throw POSIXError(.EINVAL) }
         var reads = 0
-        func verify(_ data: Data, virtual: Bool = true, lab: Bool = true, size: UInt64 = 512,
-            blocks: UInt64 = 131072) throws -> Bool {
+        func verify(
+            _ data: Data, virtual: Bool = true, lab: Bool = true, size: UInt64 = 512,
+            blocks: UInt64 = 131072
+        ) throws -> Bool {
             try Fixture.verify(virtual: virtual, lab: lab, blockSize: size, blocks: blocks) { buffer, offset in
                 reads += 1
                 return data.copyBytes(to: buffer, from: offset..<(offset + buffer.count))
@@ -25,10 +27,13 @@ import Foundation
         wrong[0] ^= 1
         guard try !verify(wrong), reads == 1 else { throw POSIXError(.EINVAL) }
         var verified = false
-        let result = try Fixture.probe(virtual: true, lab: true, blockSize: 512, blocks: 131072, { buffer, offset in
-            let start = (1 << 20) + offset
-            return usb.copyBytes(to: buffer, from: start..<(start + buffer.count))
-        }) { verified = $0 }
+        let result = try Fixture.probe(
+            virtual: true, lab: true, blockSize: 512, blocks: 131072,
+            { buffer, offset in
+                let start = (1 << 20) + offset
+                return usb.copyBytes(to: buffer, from: start..<(start + buffer.count))
+            }
+        ) { verified = $0 }
         guard verified, result.result == .notRecognized else { throw POSIXError(.EIO) }
         do {
             _ = try Fixture.load()
