@@ -102,6 +102,15 @@ import Virtualization
         case "reconnect" where originalVM === vm && device?.usbController == nil:
             guard let device else { throw POSIXError(.EINVAL) }
             try await controller.attach(device: device)
+        case "retire" where originalVM === vm:
+            // After a separate unplug, retain the detached file for native
+            // verification. A new insert must start from a pinned seed.
+            guard let device, device.usbController == nil, fixture != nil else {
+                throw POSIXError(.EBUSY)
+            }
+            self.device = nil
+            originalVM = nil
+            fixture = nil
         default:
             throw POSIXError(.EINVAL)
         }

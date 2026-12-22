@@ -4,6 +4,33 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
+# Parse only the two device rows from our single-partition MBR fixture.
+# BSD awk requires escaped slashes even inside a bracket expression.
+partition() {
+    awk -v linuxRequired="$1" '
+        NF == 0 { next }
+        $1 ~ /^\/dev\/disk[0-9]+$/ && $2 == "FDisk_partition_scheme" && !whole {
+            whole = $1
+            next
+        }
+        whole && $1 == whole "s1" && !part && (!linuxRequired || $2 == "Linux") {
+            part = $1
+            next
+        }
+        { invalid = 1 }
+        END { if (invalid || !part) exit 1; print part }
+    '
+}
+if [[ $# == 1 && $1 == --check-parser ]]; then
+    header='/dev/disk12 FDisk_partition_scheme'
+    row='/dev/disk12s1 Linux'
+    [[ $(printf '%s\n' "$header" "$row" | partition 1) == /dev/disk12s1 ]]
+    [[ $(printf '%s\n' "$header" /dev/disk12s1 | partition 0) == /dev/disk12s1 ]]
+    for bad in '/dev/disk1s1 Linux' '/dev/disk12s1 Windows_NTFS' "$row"$'\n'"$row" "$row"$'\n/dev/disk12s2 Linux' ''; do
+        if printf '%s\n' "$header" "$bad" | partition 1; then exit 1; fi
+    done
+    exit 0
+fi
 [[ $# == 0 && $EUID -ne 0 && $(sysctl -n hw.model) == VirtualMac* ]] || exit 1
 cd "$(dirname "$0")"
 disc=$(pwd -P)
@@ -73,12 +100,11 @@ bound() {
 }
 attach_fixture() {
     hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$work/disk.dmg" >result
-    dev=$(awk '$1 ~ /^[/]dev[/]disk[0-9]+s1$/ {print $1}' result)
-    if [[ $provider != volisle ]]; then
-        [[ $(awk '$2=="Linux" {print $1}' result) == "$dev" ]] || exit 3
-    fi
+    linuxRequired=1
+    if [[ $provider == volisle ]]; then linuxRequired=0; fi
+    dev=$(partition "$linuxRequired" <result)
     whole=${dev%s1}
-    [[ "$dev" =~ ^/dev/disk[0-9]+s1$ && $(awk '$2=="FDisk_partition_scheme" {print $1}' result) == "$whole" ]] || exit 3
+    [[ "$dev" =~ ^/dev/disk[0-9]+s1$ ]] || exit 3
     bound
     diskutil info -plist "$dev" >info.plist
     [[ $(plutil -extract BusProtocol raw -o - info.plist) == 'Disk Image' &&

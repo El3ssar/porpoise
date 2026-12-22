@@ -329,6 +329,7 @@ jobs:
           SEED_DIGEST: ${{ needs.windows-seed.outputs.digest }}
         run: |
           set -euo pipefail
+          bash Tests/FilesystemEngines/FSKitLab/Ext4.command --check-parser
           python3 -B Tests/FilesystemEngines/provider_handoff.py
           echo "ext4_name=ext4-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "ntfs_name=ntfs-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
