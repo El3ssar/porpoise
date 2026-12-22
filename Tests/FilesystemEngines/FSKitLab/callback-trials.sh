@@ -9,42 +9,25 @@ umask 077
 [[ $# == 0 && $EUID -ne 0 && $(stat -f '%u:%Lp' .) == "$EUID:700" ]] || exit 1
 src=$(cd "$(dirname "$0")" && pwd -P)
 mkdir callbacks
+chmod 700 callbacks
 for f in v.tar.gz ext.tar.gz ntfs.tgz seed.ntfs seed.ext4 ext4-disc/replay/{committed,interrupted}; do
     [[ -f $f && ! -L $f ]] || exit 2
     cp "$f" callbacks/
 done
 cd callbacks
 shasum -a256 -c <<'END'
-0575087d4520b0f782f58471ae52db6544f4134293aaf9c03c178e4e5e71c258  v.tar.gz
-671b6e687756ec3d8e03d8c12446d539995857d29a2357cafd055b3cefa72d99  ext.tar.gz
-f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c  ntfs.tgz
 8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5  seed.ntfs
 ef96dd97f9e4e2a241c5c2875d7836b0c27937fd9cf3186777c375032c4d0add  seed.ext4
 8c1733ad6c93e8fda0675ec44292a9e32ab93ceff697c6722e23afcc3cde8bf1  committed
 0f98cf86d9935c634ea3531af41d86cd186d4f88f23848b1d56d2b823765b1d4  interrupted
 END
-mkdir ntfs
-tar -xf ntfs.tgz --strip-components=1 -C ntfs
-tar -xf v.tar.gz --strip-components=3 volisle-52d33644db5d2e9d6c40ec05db6c0c4de6fc1482/packages/VolisleNTFS/bridge
-tar -xf ext.tar.gz --strip-components=1 ExtBridge-37d2012fb64c66d97a8f20c986a21c6bfaf05afe/core
-(
-    cd ntfs
-    ./configure --disable-shared --enable-static --disable-ntfs-3g --disable-ntfsprogs \
-        --disable-ldconfig --disable-mount-helper --disable-plugins
-    make -j4 -C libntfs-3g
-)
-clang -O2 -DHAVE_CONFIG_H -Intfs/include -Intfs -DNK_NO_BITLOCKER -c bridge/ntfs_bridge.c
-clang -O2 -Wall -Wextra -Werror -Ibridge "$src/VolisleTrial.c" ntfs_bridge.o \
-    ntfs/libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ntfs-trial
+"$src/provider-build.sh"
 ./ntfs-trial <seed.ntfs >after.ntfs
 7zz t after.ntfs
 7zz x -so after.ntfs document | python3 -c 'import sys
 if sys.stdin.buffer.read() != bytes((i * 13) % 256 for i in range(65537)):
     raise SystemExit("NTFS data mismatch")'
 
-clang -O2 -Wall -Wextra -Werror -Icore/include -c "$src/ExtBridgeTrial.c"
-clang -O2 -Icore/include core/src/{alloc,cache,crc,dir,extent,hash,inode,journal,ops,super,verify,xattr}.c \
-    ExtBridgeTrial.o -lpthread -o ext4-trial
 cp seed.ext4 before.ext4
 ./ext4-trial stress <seed.ext4 >after.ext4
 perl "$src/Journal.pl"

@@ -112,7 +112,9 @@ static void faultMatrix(nk_io io) {
     CHECK(0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int handoff = argc == 2 && !strcmp(argv[1], "handoff");
+    CHECK(argc == 1 || handoff);
     CHECK(geteuid() != 0 && getuid() == geteuid());
     CHECK(fread(partition, 1, sizeof partition, stdin) == sizeof partition);
     CHECK(getchar() == EOF && !ferror(stdin));
@@ -128,6 +130,20 @@ int main(void) {
     nk_volume *v = nk_mount_io(&io, err, sizeof err);
     if (!v) fprintf(stderr, "Mount failed: %s\n", err);
     CHECK(v && writes > 0 && barriers > 0 && flushed == writes);
+    if (handoff) {
+        unsigned char data[8193];
+        for (size_t i = 0; i < sizeof data; ++i) data[i] = (unsigned char)i;
+        CHECK(!nk_mkdir(v, "/", "folder"));
+        CHECK(!nk_create(v, "/folder", "pending"));
+        CHECK(nk_write(v, "/folder/pending", 0, sizeof data, data) == sizeof data);
+        CHECK(!nk_rename(v, "/folder/pending", "/folder", "renamed-ä.txt"));
+        CHECK(!nk_sync(v) && !nk_umount(v) && flushed == writes);
+        writable = 0;
+        io.readonly = 1;
+        CHECK(nk_inspect(&io) == NK_CHECK_CLEAN);
+        CHECK(fwrite(partition, 1, sizeof partition, stdout) == sizeof partition && !fflush(stdout));
+        return 0;
+    }
     size_t opened = writes;
     unsigned char data[65537], got[65538];
     for (unsigned i = 0; i < sizeof data; ++i) data[i] = (unsigned char)(i * 13);

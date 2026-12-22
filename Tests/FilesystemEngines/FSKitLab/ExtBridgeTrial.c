@@ -218,6 +218,18 @@ int main(int argc, char **argv) {
         CHECK(l2m_umount(fs) == 0);
         CHECK(memcmp(snapshot, partition, sizeof partition) == 0);
         free(snapshot);
+    } else if (!strcmp(argv[1], "handoff")) {
+        uint32_t folder, ino, replaced = 0;
+        int orphan = 0;
+        const char name[] = "renamed-ä.txt";
+        unsigned char data[8193];
+        for (size_t i = 0; i < sizeof data; ++i) data[i] = (unsigned char)i;
+        CHECK(!l2m_create(fs, L2M_ROOT_INO, "folder", 6, S_IFDIR | 0700, 501, 20, 0, &folder));
+        CHECK(!l2m_create(fs, folder, "pending", 7, S_IFREG | 0600, 501, 20, 0, &ino));
+        CHECK(l2m_write(fs, ino, 0, data, sizeof data) == sizeof data);
+        CHECK(!l2m_rename(fs, folder, "pending", 7, folder, name, strlen(name), 0, &replaced, &orphan));
+        CHECK(!replaced && !orphan && !l2m_sync(fs));
+        CHECK(!l2m_umount(fs));
     } else {
         CHECK(!strcmp(argv[1], "replay"));
         CHECK(l2m_umount(fs) == 0);
