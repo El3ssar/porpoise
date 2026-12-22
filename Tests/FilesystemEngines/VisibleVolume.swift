@@ -15,6 +15,12 @@ func reportVolume(_ url: URL) throws {
     var info = statfs()
     guard fstatfs(fd, &info) == 0 else { throw POSIXError(.EIO) }
     let kernelLocal = info.f_flags & UInt32(MNT_LOCAL) != 0
+    if ProcessInfo.processInfo.environment["PORPOISE_REQUIRE_RO"] == "1",
+        info.f_flags & UInt32(MNT_RDONLY) == 0
+    {
+        fputs("Read-only verification failed.\n", stderr)
+        exit(4)
+    }
     let fields = [
         "kernelLocal=\(flag(kernelLocal))", "foundationLocal=\(flag(details.volumeIsLocal))",
         "ejectable=\(flag(details.volumeIsEjectable))", "removable=\(flag(details.volumeIsRemovable))",
@@ -23,6 +29,12 @@ func reportVolume(_ url: URL) throws {
         "persistentIDs=\(flag(details.volumeSupportsPersistentIDs))",
     ]
     fputs("Guest volume capabilities " + fields.joined(separator: " ") + "\n", stderr)
+    if ProcessInfo.processInfo.environment["PORPOISE_REQUIRE_LOCAL"] == "1",
+        !kernelLocal || details.volumeIsLocal != true
+    {
+        fputs("Native presentation failed. Refusing client writes.\n", stderr)
+        exit(3)
+    }
 }
 
 // A separate client using the same volume discovery API as a Mac GUI app.
@@ -32,7 +44,7 @@ let deadline = Date().addingTimeInterval(5)
 repeat {
     let volumes = manager.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes)
     if volumes?.contains(where: { $0.standardizedFileURL.path == expected.path }) == true,
-        manager.isWritableFile(atPath: expected.path)
+        ProcessInfo.processInfo.environment["PORPOISE_REQUIRE_RO"] == "1" || manager.isWritableFile(atPath: expected.path)
     {
         try reportVolume(expected)
         if CommandLine.arguments.count == 3 {

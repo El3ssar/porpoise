@@ -3,10 +3,13 @@
 Never accepts a backing file, device, destination, worker or command as input.
 Disposable VM teardown owns leftovers on failure. Never force or recursively clean up.
 """
+from concurrent.futures import ThreadPoolExecutor
+import errno
 import fcntl
 import os
 from pathlib import Path
 import plistlib
+import random
 import re
 import select
 import shutil
@@ -75,14 +78,10 @@ with open(sys.argv[1], "r+b") as stream:
         return sp.run([sys.executable, "-I", "-c", child, path], stdin=sp.DEVNULL, timeout=10).returncode
 
     with path.open("r+b") as stream:
-        try:
-            fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            print("Guest record locking unsupported", error.errno, flush=True)
-            return
+        fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         blocked = attempt()
     available = attempt()
-    require(blocked in (0, 42, 43) and available in (0, 42, 43), "Locking client failed")
+    require(blocked == 42 and available == 0, "Record lock contention or release failed")
     print("Guest record locking exclusive", blocked == 42, "released", available == 0, flush=True)
 
 
@@ -90,15 +89,66 @@ def metadata_probe(path, write):
     key, value = "org.porpoise.fixture", b"guest-metadata"
     if write:
         result = sp.run(["/usr/bin/xattr", "-ws", key, value.decode(), path], capture_output=True, timeout=10)
-        if result.returncode:
-            print("Guest xattr save unavailable", flush=True)
-            return
+        require(result.returncode == 0, "Extended attribute save failed")
     result = sp.run(["/usr/bin/xattr", "-ps", key, path], capture_output=True, timeout=10)
-    if result.returncode:
-        print("Guest xattr", "save" if write else "reopen", "unavailable", flush=True)
-        return
+    require(result.returncode == 0, "Missing extended attribute")
     require(result.stdout.rstrip(b"\n") == value, "Unexpected metadata value")
     print("Guest xattr", "save" if write else "reopen", "verified", flush=True)
+
+
+def parallel_saves(folder, reopen):
+    # Separate writers share the directory. Reconstruct expected bytes from a
+    # fixed seed after reconnect, independent of the order of the saves.
+    def writer(index):
+        rng = random.Random(217 + index)
+        target = folder / f"writer-{index}"
+        temp = folder / f"pending-{index}"
+        for _ in range(12):
+            payload = rng.randbytes(rng.choice((1, 511, 4096, 8193, 65537)))
+            if not reopen:
+                with temp.open("xb") as stream:
+                    require(stream.write(payload) == len(payload), "Short save")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temp.replace(target)
+                require(target.read_bytes() == payload, "Concurrent replacement mismatch")
+        if reopen:
+            require(target.read_bytes() == payload, "Concurrent save changed after reconnect")
+            target.unlink()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(writer, range(4)))
+    print("Concurrent saves", "reopened" if reopen else "flushed", flush=True)
+
+
+def exhaust_fixture(point, original):
+    guest()
+    require(mounted(point) and point.stat().st_dev != point.parent.stat().st_dev, "Missing guest volume")
+    pending = point / "space-test"
+    chunk = bytes(range(256)) * 4096
+    stream = pending.open("xb", buffering=0)
+    try:
+        with stream:
+            require(os.fstat(stream.fileno()).st_dev == point.stat().st_dev and mounted(point),
+                    "Unexpected low-space destination")
+            for _ in range(66):
+                written = stream.write(chunk)
+                require(written and written <= len(chunk), "Invalid write count")
+                os.fsync(stream.fileno())
+    except OSError as error:
+        if error.errno != errno.ENOSPC:
+            raise
+    else:
+        raise RuntimeError("64 MiB image did not report ENOSPC")
+    require(mounted(point) and original.read_bytes() == PAYLOAD, "Existing data lost at capacity")
+    pending.unlink()
+    with pending.open("xb") as stream:
+        stream.write(PAYLOAD)
+        stream.flush()
+        os.fsync(stream.fileno())
+    require(pending.read_bytes() == PAYLOAD, "Retry after ENOSPC failed")
+    pending.unlink()
+    print("Guest ENOSPC, existing contents and retry verified", flush=True)
 
 
 def interrupt_save(folder):
@@ -245,6 +295,9 @@ def exercise(fs):
                 interrupt_save(folder)
                 locking_probe(folder / "unfinished")
                 metadata_probe(folder / "unfinished", True)
+                parallel_saves(folder, False)
+                if not seeded:
+                    exhaust_fixture(point, item)
                 run("/bin/cp", "-X", source, point / "temporary")
                 run("/bin/rm", point / "temporary")
                 require(not (point / "temporary").exists(), "Delete failed")
@@ -253,6 +306,7 @@ def exercise(fs):
                 unfinished = folder / "unfinished"
                 require(unfinished.read_bytes() == b"partial", "Interrupted write was lost")
                 metadata_probe(unfinished, False)
+                parallel_saves(folder, True)
                 run("/bin/rm", unfinished)
                 roots = {"folder", "lost+found"} if fs == "ext4" else {"folder"}
                 if seeded:

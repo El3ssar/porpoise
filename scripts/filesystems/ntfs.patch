@@ -58,6 +58,15 @@
 +	if (ctx->ro) return -EROFS;
 @@ -3682,0 +3705 @@ ntfs_fuse_removexattr
 +	if (ctx->ro) return -EROFS;
+@@ -3905,0 +3929 @@
++static int volume_close_failed;
+@@ -3934,2 +3959,4 @@
+-	if (ntfs_umount(ctx->vol, FALSE))
+-		ntfs_log_perror("Failed to close volume %s", opts.device);
++	if (ntfs_umount(ctx->vol, FALSE)) {
++		volume_close_failed = 1;
++		ntfs_log_perror("Failed to close volume %s", opts.device);
++	}
 @@ -4031,3 +4053,0 @@
 -	else
 -		if (!ctx->hiberfile)
@@ -65,6 +74,15 @@
 @@ -4444 +4464 @@
 -	if (S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
 +	if (strcmp(opts.device, "/dev/fd/0") && S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
+@@ -4579 +4602 @@
+-	fuse_loop(fh);
++	int loop_failed = fuse_loop(fh);
+@@ -4581 +4604 @@
+-	err = 0;
++	err = loop_failed ? 1 : 0;
+@@ -4601 +4624 @@
+-	return err;
++	return err ? err : volume_close_failed;
 --- a/libntfs-3g/volume.c
 +++ b/libntfs-3g/volume.c
 @@ -1286,0 +1287,4 @@

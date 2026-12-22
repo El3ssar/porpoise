@@ -38,6 +38,11 @@ int fuse_loop(struct fuse *f) {
     context.pid = getpid();
     if (driver->init) context.private_data = driver->init(&conn);
     const char *mode = getenv("PROBE_MODE");
+    if (mode && !strcmp(mode, "loop-error")) return -1;
+    if (mode && !strcmp(mode, "volume-error")) {
+        driver->destroy(context.private_data);
+        return 0;
+    }
     struct fuse_file_info fi = {0};
     char buf[8193];
 #ifdef EXT4_FLUSH_FAULT

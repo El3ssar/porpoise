@@ -157,14 +157,14 @@ static bool inUse(const char *path) {
 
 #if !defined(DRIVE_EVENTS_TEST) || !defined(DRIVE_GUEST_TEST)
 // Never unmount by volume label. Only act on a live worker's private NFS mount.
-static void detach(struct drive *d, bool gone) {
+static void detach(struct drive *d) {
     struct statfs *mounts;
     int count = getmntinfo(&mounts, MNT_NOWAIT);
     for (int i = 0; i < count; ++i) {
         struct statfs *m = &mounts[i];
         if (m->f_owner == d->owner && !strcmp(m->f_mntonname, d->point) &&
             !strcmp(m->f_fstypename, "nfs") && strstr(m->f_mntfromname, "/darwinfuse.")) {
-            unmount(d->point, gone ? MNT_FORCE : MNT_NOBLOCK);
+            unmount(d->point, MNT_NOBLOCK);
             return;
         }
     }
@@ -262,25 +262,28 @@ static void update(struct drive *d, bool gone, uid_t user) {
             // confirmed clean worker exit. No forced unmount or signal.
             return;
 #else
-            if (gone || user != d->owner) detach(d, gone);
-            if (gone) kill(d->pid, SIGTERM);
+            // Registry misses can be transient. Never force a busy mount
+            // away or interrupt a worker that may still be flushing.
+            if (gone || user != d->owner) detach(d);
             return;
 #endif
         }
         if (result < 0 && errno != ECHILD) return;
-        d->pid = 0;
-        if (result < 0 || status) {
-#if defined(DRIVE_EVENTS_TEST) && defined(DRIVE_GUEST_TEST)
+        if (result != d->pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            // Preserve the failed registration for recovery. A missed lookup
+            // cannot prove that the underlying mount has gone away.
             d->pid = -2;
+            os_log_error(OS_LOG_DEFAULT, "Porpoise drive worker exit unconfirmed or abnormal");
             return;
-#else
-            detach(d, true);
-            os_log_error(OS_LOG_DEFAULT, "Porpoise drive worker exited abnormally");
-#endif
         }
-        rmdir(d->point);
+        if (rmdir(d->point) && errno != ENOENT) {
+            d->pid = -2;
+            os_log_error(OS_LOG_DEFAULT, "Porpoise mount point cleanup incomplete");
+            return;
+        }
+        d->pid = 0;
     }
-    if (gone) *d = (struct drive){0};
+    if (gone && !d->pid) *d = (struct drive){0};
 }
 
 #ifndef DRIVE_EVENTS_TEST

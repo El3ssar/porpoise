@@ -24,6 +24,21 @@ jobs:
         run: python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
       - name: Check an unmounted ext4 reference file
         run: python3 -B Tests/FilesystemEngines/reference_guest.py
+  ext4-journal-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Evaluate journal replay on newly generated ordinary files
+        run: |
+          set -euo pipefail
+          mkdir -p build/filesystems/cache
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 60 https://codeload.github.com/gkostka/lwext4/tar.gz/b2d8fe025940cf4091fc40334aedd64d56034cdc \
+            -o build/filesystems/cache/lwext4.tgz
+          python3 -B Tests/FilesystemEngines/lwext4_trial.py
   windows:
     runs-on: windows-2025
     timeout-minutes: 8
@@ -128,6 +143,7 @@ jobs:
       - name: Build uninstalled engines and test event service
         run: |
           scripts/filesystems/build.sh
+          swiftc -parse-as-library -typecheck Tests/FilesystemEngines/GuestUSB.swift
           scripts/filesystems/build-service.sh
           clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
           clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_arrival.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-arrival

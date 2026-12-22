@@ -43,6 +43,12 @@ clang -Idarwin/include -c "$root/Tests/FilesystemEngines/callbacks.c" -o probe.o
     make -j6 -C src ntfs-3g
     make -j6 -C ntfsprogs mkntfs ntfsfix
     clang ../probe.o ../fuse_opt.o src/ntfs_3g-*.o libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ../check-ntfs
+    # Compile a separate probe that reports a failure after the real close.
+    # Never link this object into either worker.
+    sed -i '' 's/if (ntfs_umount(ctx->vol, FALSE)) {/if (ntfs_umount(ctx->vol, FALSE) || (errno = EIO)) {/' src/ntfs-3g.c
+    rm src/ntfs_3g-ntfs-3g.o
+    make -C src ntfs_3g-ntfs-3g.o
+    clang ../probe.o ../fuse_opt.o src/ntfs_3g-*.o libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ../fault-ntfs
 )
 (
     cd ext
@@ -85,6 +91,17 @@ for profile in ntfs ext4 handoff-ext4 handoff-ntfs; do
         readonly_opts=(-f -s -o ro,fakeroot)
     fi
     if [ "$profile" = handoff-ntfs ]; then
+        shasum -a 256 "$image" > "$tmp/clean.before"
+        for scenario in loop-error volume-error; do
+            program=check-ntfs
+            if [ "$scenario" = volume-error ]; then program=fault-ntfs; fi
+            status=0
+            PROBE_MODE="$scenario" "./$program" "$image" "$tmp/empty" "${readonly_opts[@]}" 2>"$tmp/$scenario.log" || status=$?
+            test "$status" = 1
+            if [ "$scenario" = volume-error ]; then grep -q 'Failed to close volume' "$tmp/$scenario.log"; fi
+            shasum -a 256 -c "$tmp/clean.before"
+            echo "NTFS worker propagated $scenario"
+        done
         copy="$tmp/interrupted-ntfs.img"
         cp "$image" "$copy"
         status=0

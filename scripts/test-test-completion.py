@@ -128,6 +128,7 @@ if scenario.get('split'):
         sys.exit(0)
     if 'list' in sys.argv:
         print('CoreTests.LocalIndexPolicyTests/measuredBudgets()')
+        print('ServiceTests.DropboxParityTests/signInNeededStaysUntilSignedInAgain()')
         print('CoreTests.Math/two()')
         print('PorpoiseAppTests.Buttons/click()')
         sys.exit(0)
@@ -136,9 +137,11 @@ if scenario.get('split'):
         with open('default.profdata', 'w') as f: f.write(suite)
     if alone:
         print('Test measuredBudgets() passed')
-        for group in ('StartupDeferralTests', 'DesktopEnvironmentTests'):
+        for group in ('StartupDeferralTests', 'DesktopEnvironmentTests', 'DropboxParityTests'):
             if group in sys.argv[sys.argv.index('--filter') + 1] and group != scenario.get('missing'):
                 print('Suite ' + group + ' passed')
+    if alone and scenario.get('missing') != 'execution':
+        print(scenario['output'].replace('Buttons', 'DropboxParityTests'))
     print(scenario['output'].replace('Buttons', suite))
     sys.exit(0)
 if 'list' in sys.argv:
@@ -288,12 +291,15 @@ sys.exit(scenario.get('status', 0))
         merge = self.bin / 'xcrun'
         merge.write_text('#!/bin/sh\n[ "$1 $2 $3 $7" = "llvm-profdata merge -sparse -o" ] || exit 1\ncat "$4" "$5" "$6" > "$8"\n')
         merge.chmod(0o755)
-        for missing in [None, 'Buttons', 'Math', 'StartupDeferralTests', 'DesktopEnvironmentTests']:
+        for missing in [None, 'execution', 'Buttons', 'Math', 'StartupDeferralTests', 'DesktopEnvironmentTests', 'DropboxParityTests']:
             result = self.watchdog({'output': run_output('Buttons', 1), 'split': True, 'missing': missing},
                                    arguments=('--enable-code-coverage',), environment={'PORPOISE_ISOLATE_STREAM': '1'})
             if missing:
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing isolated result' if missing.endswith('Tests') else 'Missing coverage', result.stdout)
+                if missing == 'execution':
+                    self.assertIn('no completed test host for: ServiceTests', result.stdout + result.stderr)
+                else:
+                    self.assertIn('Missing isolated result' if missing.endswith('Tests') else 'Missing coverage', result.stdout)
                 continue
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('Test completion verified:'), 3)

@@ -150,16 +150,16 @@ if ((alone)); then
     # Each suite takes process-wide resources; they must also be isolated from one another.
     timing=LocalIndexPolicyTests/measuredBudgets
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
-        # Run the deferred menu worker and the Desktop preference lock tests
+        # Run main-actor callback, deferred menu and Desktop lock tests
         # without competing bulk scans or parallel changes to process settings.
-        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests"
+        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests|DropboxParityTests"
     fi
     PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests|$timing" --no-parallel || status=$?
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
         grep -Fq 'Test measuredBudgets() passed' "$run_artifacts/output" || {
             echo "::error::Missing isolated index timing result"; exit 1
         }
-        for suite in StartupDeferralTests DesktopEnvironmentTests; do
+        for suite in StartupDeferralTests DesktopEnvironmentTests DropboxParityTests; do
             grep -Fq "Suite $suite passed" "$run_artifacts/output" || {
                 echo "::error::Missing isolated result for $suite"; exit 1
             }

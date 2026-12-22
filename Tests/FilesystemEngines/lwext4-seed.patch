@@ -1,0 +1,187 @@
+diff --git a/include/ext4_super.h b/include/ext4_super.h
+index 1b563da..328ff92 100644
+--- a/include/ext4_super.h
++++ b/include/ext4_super.h
+@@ -51,0 +52,5 @@ extern "C" {
++#include <ext4_crc32.h>
++#include <stddef.h>
++
++_Static_assert(offsetof(struct ext4_sblock, checksum_seed) == 0x270, "ext4 seed offset");
++_Static_assert(sizeof(struct ext4_sblock) == 1024, "ext4 superblock size");
+@@ -138,0 +144,7 @@ static inline bool ext4_sb_feature_incom(struct ext4_sblock *s, uint32_t v)
++static inline uint32_t ext4_metadata_seed(struct ext4_sblock *sb)
++{
++	if (ext4_sb_feature_incom(sb, EXT4_FINCOM_BG_USE_META_CSUM))
++		return to_le32(sb->checksum_seed);
++	return ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++}
++
+diff --git a/include/ext4_types.h b/include/ext4_types.h
+index 1a2b6b0..13df867 100644
+--- a/include/ext4_types.h
++++ b/include/ext4_types.h
+@@ -177 +177,3 @@ struct ext4_sblock {
+-	uint32_t padding[100];	/* Padding to the end of the block */
++	uint32_t project_quota_inode;
++	uint32_t checksum_seed;
++	uint32_t padding[98];	/* Padding to the end of the block */
+@@ -284 +286 @@ struct ext4_sblock {
+-	 EXT4_FINCOM_64BIT)
++	 EXT4_FINCOM_64BIT | EXT4_FINCOM_BG_USE_META_CSUM)
+diff --git a/src/ext4.c b/src/ext4.c
+index b9edc53..199db67 100644
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -1164,0 +1165,34 @@ static int ext4_generic_open(ext4_file *f, const char *path, const char *flags,
++/* Experiment limited to two closed, small regular files in one directory.
++ * The caller holds the mount lock and owns one journal transaction.
++ * Never use ext4_fremove here: it can commit a separate transaction. */
++static int trial_replace(struct ext4_mountpoint *mp, struct ext4_inode_ref *parent,
++                         struct ext4_inode_ref *source, uint32_t target,
++                         const char *name, int len)
++{
++	struct ext4_sblock *sb = &mp->fs.sb;
++	struct ext4_inode_ref old;
++	if (!mp->fs.curr_trans || target == source->index ||
++	    ext4_inode_type(sb, source->inode) != EXT4_INODE_MODE_FILE)
++		return EEXIST;
++	int r = ext4_fs_get_inode_ref(&mp->fs, target, &old);
++	if (r != EOK)
++		return r;
++	if (ext4_inode_type(sb, old.inode) != EXT4_INODE_MODE_FILE ||
++	    ext4_inode_get_links_cnt(old.inode) != 1 ||
++	    ext4_inode_get_size(sb, old.inode) > 4096) {
++		ext4_fs_put_inode_ref(&old);
++		return EEXIST;
++	}
++	r = ext4_unlink(mp, parent, &old, name, len);
++	if (r == EOK)
++		r = ext4_link(mp, parent, source, name, len, true);
++	if (r == EOK)
++		r = ext4_fs_truncate_inode(&old, 0);
++	if (r == EOK) {
++		ext4_inode_set_del_time(old.inode, -1L);
++		r = ext4_fs_free_inode(&old);
++	}
++	int release = ext4_fs_put_inode_ref(&old);
++	return r == EOK ? release : r;
++}
++
+@@ -1215,3 +1249,5 @@ static int ext4_create_hardlink(const char *path,
+-			/*Destroy last result*/
+-			ext4_dir_destroy_result(&ref, &result);
+-			r = EEXIST;
++			uint32_t existing = ext4_dir_en_get_inode(result.dentry);
++			r = ext4_dir_destroy_result(&ref, &result);
++			if (r == EOK)
++				r = rename && ref.index == EXT4_INODE_ROOT_INDEX ?
++				    trial_replace(mp, &ref, child_ref, existing, path, len) : EEXIST;
+@@ -1398 +1434,5 @@ int ext4_frename(const char *path, const char *new_path)
+-	ext4_trans_start(mp);
++	r = ext4_trans_start(mp);
++	if (r != EOK) {
++		EXT4_MP_UNLOCK(mp);
++		return r;
++	}
+@@ -1432 +1472 @@ Finish:
+-		ext4_trans_stop(mp);
++		r = ext4_trans_stop(mp);
+diff --git a/src/ext4_balloc.c b/src/ext4_balloc.c
+index 7984e7c..e27696c 100644
+--- a/src/ext4_balloc.c
++++ b/src/ext4_balloc.c
+@@ -95,2 +95 @@ static uint32_t ext4_balloc_bitmap_csum(struct ext4_sblock *sb,
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_metadata_seed(sb);
+diff --git a/src/ext4_dir.c b/src/ext4_dir.c
+index 306f971..a37e147 100644
+--- a/src/ext4_dir.c
++++ b/src/ext4_dir.c
+@@ -89 +89 @@ static uint32_t ext4_dir_csum(struct ext4_inode_ref *inode_ref,
+-	csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++	csum = ext4_metadata_seed(sb);
+diff --git a/src/ext4_dir_idx.c b/src/ext4_dir_idx.c
+index 10c3021..db43e7c 100644
+--- a/src/ext4_dir_idx.c
++++ b/src/ext4_dir_idx.c
+@@ -230 +230 @@ static uint32_t ext4_dir_dx_checksum(struct ext4_inode_ref *inode_ref, void *de,
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_metadata_seed(sb);
+diff --git a/src/ext4_extent.c b/src/ext4_extent.c
+index 12bf4dd..19e189c 100644
+--- a/src/ext4_extent.c
++++ b/src/ext4_extent.c
+@@ -669 +669 @@ static uint32_t ext4_ext_block_csum(struct ext4_inode_ref *inode_ref,
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_metadata_seed(sb);
+diff --git a/src/ext4_fs.c b/src/ext4_fs.c
+index 7934346..1f4eba4 100644
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -562,2 +562 @@ static uint16_t ext4_fs_bg_checksum(struct ext4_sblock *sb, uint32_t bgid,
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				sizeof(sb->uuid));
++		checksum = ext4_metadata_seed(sb);
+@@ -724,2 +723 @@ static uint32_t ext4_fs_inode_checksum(struct ext4_inode_ref *inode_ref)
+-		checksum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid,
+-				       sizeof(sb->uuid));
++		checksum = ext4_metadata_seed(sb);
+diff --git a/src/ext4_ialloc.c b/src/ext4_ialloc.c
+index af842ab..8985867 100644
+--- a/src/ext4_ialloc.c
++++ b/src/ext4_ialloc.c
+@@ -103 +103 @@ static uint32_t ext4_ialloc_bitmap_csum(struct ext4_sblock *sb,	void *bitmap)
+-		csum = ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		csum = ext4_metadata_seed(sb);
+diff --git a/src/ext4_journal.c b/src/ext4_journal.c
+index df42f08..8f8958d 100644
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -1262,0 +1263,6 @@ int jbd_recover(struct jbd_fs *jbd_fs)
++		jbd_fs->dirty = true;
++		r = jbd_write_sb(jbd_fs);
++		if (r != EOK) {
++			jbd_destroy_revoke_tree(&info);
++			return r;
++		}
+@@ -1267 +1272,0 @@ int jbd_recover(struct jbd_fs *jbd_fs)
+-		jbd_fs->dirty = true;
+@@ -1453,12 +1457,0 @@ int jbd_journal_stop(struct jbd_journal *journal)
+-	features_incompatible =
+-		ext4_get32(&jbd_fs->inode_ref.fs->sb,
+-			   features_incompatible);
+-	features_incompatible &= ~EXT4_FINCOM_RECOVER;
+-	ext4_set32(&jbd_fs->inode_ref.fs->sb,
+-			features_incompatible,
+-			features_incompatible);
+-	r = ext4_sb_write(jbd_fs->bdev,
+-			&jbd_fs->inode_ref.fs->sb);
+-	if (r != EOK)
+-		return r;
+-
+@@ -1476 +1469,16 @@ int jbd_journal_stop(struct jbd_journal *journal)
+-	return jbd_write_sb(journal->jbd_fs);
++	r = jbd_write_sb(journal->jbd_fs);
++	if (r != EOK)
++		return r;
++
++	features_incompatible =
++		ext4_get32(&jbd_fs->inode_ref.fs->sb,
++			   features_incompatible);
++	features_incompatible &= ~EXT4_FINCOM_RECOVER;
++	ext4_set32(&jbd_fs->inode_ref.fs->sb,
++			features_incompatible,
++			features_incompatible);
++	r = ext4_sb_write(jbd_fs->bdev,
++			&jbd_fs->inode_ref.fs->sb);
++	if (r != EOK)
++		return r;
++	return EOK;
+diff --git a/src/ext4_xattr.c b/src/ext4_xattr.c
+index a4f3763..d7769a0 100644
+--- a/src/ext4_xattr.c
++++ b/src/ext4_xattr.c
+@@ -193 +193 @@ static uint32_t ext4_xattr_block_checksum(struct ext4_inode_ref *inode_ref,
+-		    ext4_crc32c(EXT4_CRC32_INIT, sb->uuid, sizeof(sb->uuid));
++		    ext4_metadata_seed(sb);
