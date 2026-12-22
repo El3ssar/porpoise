@@ -1,0 +1,257 @@
+// Disposable VirtualMac only. Defer one automatic mount to let the lab
+// request protected options. This is a one-shot controller test, never a service.
+#include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <stdlib.h>
+#include <DiskArbitration/DiskArbitration.h>
+#include <IOKit/IOKitLib.h>
+#include <stdio.h>
+#include <unistd.h>
+#include "VirtualMac.c"
+
+static uint64_t matched;
+static bool ntfs;
+static char partition[32];
+static bool fixture(DADiskRef disk);
+
+static bool geometry(DADiskRef disk, bool whole, bool mounted) {
+    CFDictionaryRef d = DADiskCopyDescription(disk);
+    if (!d) return false;
+    CFNumberRef size = CFDictionaryGetValue(d, kDADiskDescriptionMediaSizeKey);
+    CFStringRef content = CFDictionaryGetValue(d, kDADiskDescriptionMediaContentKey);
+    CFStringRef bus = CFDictionaryGetValue(d, kDADiskDescriptionDeviceProtocolKey);
+    int64_t bytes = 0;
+    bool ok = size && CFNumberGetValue(size, kCFNumberSInt64Type, &bytes) &&
+        bytes == (whole ? 71303168 : 67108864) &&
+        bus && CFEqual(bus, CFSTR("USB")) &&
+        content && CFEqual(content, whole ? CFSTR("FDisk_partition_scheme") : ntfs ? CFSTR("Windows_NTFS") : CFSTR("Linux")) &&
+        CFDictionaryGetValue(d, kDADiskDescriptionMediaWholeKey) == (whole ? kCFBooleanTrue : kCFBooleanFalse) &&
+        CFDictionaryGetValue(d, kDADiskDescriptionDeviceInternalKey) == kCFBooleanFalse &&
+        CFDictionaryGetValue(d, kDADiskDescriptionMediaWritableKey) == kCFBooleanTrue &&
+        (CFDictionaryGetValue(d, kDADiskDescriptionVolumePathKey) != NULL) == mounted;
+    CFRelease(d);
+    return ok;
+}
+
+static uint64_t identity(DADiskRef disk, bool mounted) {
+    if (!geometry(disk, false, mounted)) return 0;
+    DADiskRef parent = DADiskCopyWholeDisk(disk);
+    if (!parent) return 0;
+    bool ok = geometry(parent, true, false);
+    CFRelease(parent);
+    if (!ok) return 0;
+    io_service_t media = DADiskCopyIOMedia(disk);
+    if (!media) return 0;
+    uint64_t id = 0;
+    kern_return_t result = IORegistryEntryGetRegistryEntryID(media, &id);
+    IOObjectRelease(media);
+    return result == KERN_SUCCESS ? id : 0;
+}
+
+static DADissenterRef deferMount(DADiskRef disk, void *context) {
+    (void)context;
+    if (matched || !fixture(disk)) return NULL;
+    uint64_t id = identity(disk, false);
+    const char *name = DADiskGetBSDName(disk);
+    if (!id || !name || strlen(name) >= sizeof partition || strncmp(name, "disk", 4) ||
+        strspn(name + 4, "0123456789s") != strlen(name + 4)) return NULL;
+    DADissenterRef refusal = DADissenterCreate(NULL, kDAReturnBusy, CFSTR("Disposable USB fixture"));
+    if (refusal) {
+        matched = id;
+        strlcpy(partition, name, sizeof partition);
+    }
+    return refusal;
+}
+
+static int status;
+static void done(DADiskRef disk, DADissenterRef error, void *ctx) {
+    (void)disk;
+    (void)ctx;
+    if (error) fprintf(stderr, "Disk Arbitration refused operation 0x%x\n", DADissenterGetStatus(error));
+    status = error ? -1 : 1;
+}
+
+static bool waitForReply(void) {
+    CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 30;
+    while (!status && CFAbsoluteTimeGetCurrent() < end)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
+    bool ok = status == 1;
+    status = 0;
+    return ok;
+}
+
+static bool fixture(DADiskRef disk) {
+    CFDictionaryRef d = DADiskCopyDescription(disk);
+    if (!d) return false;
+    CFUUIDRef uuid = CFDictionaryGetValue(d, kDADiskDescriptionVolumeUUIDKey);
+    CFUUIDRef expected = CFUUIDCreateFromString(NULL, CFSTR("891913EA-B0B8-4A81-900A-75F58B1F1656"));
+    CFStringRef label = CFDictionaryGetValue(d, kDADiskDescriptionVolumeNameKey);
+    bool ok = label && CFEqual(label, CFSTR("PorpoiseLabExt")) && uuid && expected && CFEqual(expected, uuid);
+    if (ntfs) ok = label && CFEqual(label, CFSTR("Fixture"));
+    if (expected) CFRelease(expected);
+    CFRelease(d);
+    return ok;
+}
+
+
+static bool pristine(const char *path, size_t size, const char *pin) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_EXCL);
+    if (fd < 0) return false;
+    struct stat st;
+    bool ok = !fstat(fd, &st) && S_ISBLK(st.st_mode);
+    CC_SHA256_CTX hash;
+    unsigned char data[65536], digest[CC_SHA256_DIGEST_LENGTH];
+    ok = ok && CC_SHA256_Init(&hash);
+    for (size_t i = 0; ok && i < size; i += sizeof data)
+        ok = pread(fd, data, sizeof data, i) == sizeof data && CC_SHA256_Update(&hash, data, sizeof data);
+    close(fd);
+    if (!ok || !CC_SHA256_Final(digest, &hash)) return false;
+    char actual[65];
+    for (size_t i = 0; i < sizeof digest; ++i) snprintf(actual + 2*i, 3, "%02x", digest[i]);
+    return !strcmp(actual, pin);
+}
+
+static bool invoke(const char *path, const char *const arguments[]) {
+    pid_t pid = fork();
+    if (!pid) {
+        char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", NULL};
+        if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
+        execve(path, (char *const *)arguments, env);
+        _exit(127);
+    }
+    int result;
+    if (pid <= 0) return false;
+    for (unsigned i = 0; ; ++i) {
+        if (i && i % 600 == 0) {
+            fprintf(stderr, "Child delayed, leave USB connected. Waiting for completion.\n");
+            // Never interrupt a mount. Reap only our read-only verifier on timeout.
+            if (strcmp(path, "/sbin/mount")) {
+                kill(pid, SIGTERM);
+                while (waitpid(pid, &result, 0) < 0 && errno == EINTR) {}
+                return false;
+            }
+        }
+        pid_t rc = waitpid(pid, &result, WNOHANG);
+        if (rc == pid) return WIFEXITED(result) && !WEXITSTATUS(result);
+        if (rc < 0 && errno != EINTR) return false;
+        usleep(100000);
+    }
+}
+
+static bool provider(void) {
+    const char *app = ntfs ? "/Applications/Volisle.app" : "/Applications/ExtBridge.app";
+    const char *pin = ntfs ? "-R=anchor apple generic and cdhash H\"fd180e43f450806157ca667c5b0c3ae00f836dc7\""
+                           : "-R=anchor apple generic and cdhash H\"9c4e465ace25a41abdd4b058b5894317abcf2faf\"";
+    const char *plugin = ntfs ? "/Applications/Volisle.app/Contents/Extensions/VolisleFS.appex"
+                              : "/Applications/ExtBridge.app/Contents/Extensions/ExtBridgeFS.appex";
+    const char *module = ntfs ? "-R=anchor apple generic and cdhash H\"8067d4f344a07d5df33587f89912e7c86e2a8c10\""
+                              : "-R=anchor apple generic and cdhash H\"ff7d15c9a6bd74c52ac8315ea7b3c985d9c63ff5\"";
+    return invoke("/usr/bin/codesign", (const char*[]){"codesign","--verify","--strict","--deep",
+                                                       "--arch","arm64",module,plugin,NULL}) &&
+        invoke("/usr/bin/codesign", (const char*[]){"codesign","--verify","--strict","--deep",
+                                                       "--arch","arm64",pin,app,NULL});
+}
+
+int main(int argc, char **argv) {
+    if (getuid() || geteuid() || !is_virtual_mac() || !lab_disc_present() || argc != 2 || chdir("/")) return 1;
+    ntfs = !strcmp(argv[1], "ntfs");
+    if ((!ntfs && strcmp(argv[1], "ext4")) || !provider()) return 2;
+    DASessionRef session = DASessionCreate(NULL);
+    if (!session) return 3;
+    DARegisterDiskMountApprovalCallback(session, NULL, deferMount, NULL);
+    DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    fprintf(stderr, "Waiting for synthetic %s USB\n", argv[1]);
+    CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 180;
+    while (!matched && CFAbsoluteTimeGetCurrent() < end)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
+    if (!matched) { fprintf(stderr, "No matching USB fixture\n"); return 4; }
+    DAUnregisterCallback(session, deferMount, NULL);
+    sleep(1);
+    DADiskRef disk = DADiskCreateFromBSDName(NULL, session, partition);
+    if (!disk || !fixture(disk) || identity(disk, false) != matched) return 5;
+    DADiskRef parent = DADiskCopyWholeDisk(disk);
+    if (!parent || !DADiskGetBSDName(parent)) return 6;
+    char whole[64], dev[64], expected[64];
+    snprintf(whole, sizeof whole, "/dev/%s", DADiskGetBSDName(parent));
+    snprintf(dev, sizeof dev, "/dev/%s", partition);
+    if (snprintf(expected, sizeof expected, "%ss1", whole) >= (int)sizeof expected || strcmp(expected, dev)) return 7;
+    const char *framed = ntfs ? "2b3321ff64786a4e84dca36d8b52ceee464b4c014ac9e98ec9b86bdb20dad107"
+                              : "25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7";
+    const char *seed = ntfs ? "8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5"
+                            : "ef96dd97f9e4e2a241c5c2875d7836b0c27937fd9cf3186777c375032c4d0add";
+    if (!pristine(whole, 68 << 20, framed) || !pristine(dev, 64 << 20, seed)) {
+        fprintf(stderr, "Could not verify both pristine images\n");
+        return 8;
+    }
+    const char *point = ntfs ? "/Volumes/Fixture" : "/Volumes/PorpoiseLabExt";
+    const char *fs = ntfs ? "volisle" : "extbridge";
+    const char *options = ntfs ? "volisle-rw,nodev,nosuid,noexec" : "nodev,nosuid,noexec";
+    umask(022);
+    if (!provider() || mkdir(point, 0755)) return 9;
+    DADiskRef ready = DADiskCreateFromBSDName(NULL, session, partition);
+    if (!ready || !fixture(ready) || identity(ready, false) != matched) {
+        rmdir(point);
+        return 10;
+    }
+    bool launched = invoke("/sbin/mount", (const char*[]){
+        "mount", "-F", "-k", "-t", fs, "-o", options, dev, point, NULL});
+    struct statfs info;
+    unsigned required = MNT_NODEV | MNT_NOSUID | MNT_NOEXEC | MNT_LOCAL;
+    if (statfs(point, &info) || strcmp(info.f_mntfromname, dev) || strcmp(info.f_mntonname, point)) {
+        fprintf(stderr, "No verified mount at the requested path. Inspect guest.\n");
+        return 11;
+    }
+    bool confirmed = false;
+    for (int n = 0; !confirmed && n < 50; ++n) {
+        DADiskRef mounted = DADiskCreateFromBSDName(NULL, session, partition);
+        if (!mounted) break;
+        confirmed = identity(mounted, true) == matched;
+        bool pending = !confirmed && identity(mounted, false) == matched;
+        CFRelease(mounted);
+        if (!pending) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+    }
+    if (!confirmed || statfs(point, &info) || strcmp(info.f_mntfromname, dev) ||
+        strcmp(info.f_mntonname, point)) {
+        fprintf(stderr, "Mount identity unconfirmed, inspect guest\n");
+        return 12;
+    }
+    if (!ntfs) required |= MNT_JOURNALED;
+    bool verified = launched && !strcmp(info.f_fstypename, fs) &&
+        (info.f_flags & (required | MNT_DONTBROWSE | MNT_RDONLY)) == required;
+    bool complete = false;
+    if (verified) {
+        fprintf(stderr, "Protected USB mounted, waiting for clients\n");
+        signal(SIGPIPE, SIG_IGN);
+        printf("%s\n", partition);
+        fflush(stdout);
+        struct pollfd reply = {.fd = STDIN_FILENO, .events = POLLIN};
+        char byte = 0;
+        complete = poll(&reply, 1, 90000) > 0 && read(STDIN_FILENO, &byte, 1) == 1 && byte == 'Y';
+    }
+    if (!complete) fprintf(stderr, "No client pass, requesting normal unmount\n");
+    DADiskRef current = DADiskCreateFromBSDName(NULL, session, partition);
+    if (!current || identity(current, true) != matched || statfs(point, &info) ||
+        strcmp(info.f_mntfromname, dev) || strcmp(info.f_mntonname, point)) {
+        fprintf(stderr, "Mount changed, inspect guest without detaching\n");
+        return 12;
+    }
+    DADiskUnmount(current, kDADiskUnmountOptionDefault, done, NULL);
+    if (!waitForReply()) {
+        fprintf(stderr, "Unmount unconfirmed, leave attached\n");
+        return 13;
+    }
+    DADiskRef final = DADiskCreateFromBSDName(NULL, session, partition);
+    if (!final || identity(final, false) != matched) return 14;
+    DADiskRef ejectable = DADiskCopyWholeDisk(final);
+    if (!ejectable || !geometry(ejectable, true, false)) return 14;
+    DADiskEject(ejectable, kDADiskEjectOptionDefault, done, NULL);
+    if (!waitForReply()) return 15;
+    fprintf(stderr, "Guest USB eject completed\n");
+    return complete ? 0 : 17;
+}

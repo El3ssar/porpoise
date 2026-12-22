@@ -9,6 +9,7 @@ shasum -a256 -c <<'END'
 671b6e687756ec3d8e03d8c12446d539995857d29a2357cafd055b3cefa72d99  ext.tar.gz
 f20e36ee68074b845e3629e6bced4706ad053804cbaf062fbae60738f854170c  ntfs.tgz
 END
+bash "$src/journal-trial.sh"
 mkdir ntfs
 tar -xf ntfs.tgz --strip-components=1 -C ntfs
 tar -xf v.tar.gz --strip-components=3 volisle-52d33644db5d2e9d6c40ec05db6c0c4de6fc1482/packages/VolisleNTFS/bridge
