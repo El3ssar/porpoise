@@ -14,11 +14,15 @@ import FSKit
                 let extensions = try await FSClient.shared.installedExtensions
                 let matches = extensions.filter { $0.bundleIdentifier == "app.porpoise.drivelab.module" }
                 let expected = Bundle.main.bundleURL.appendingPathComponent("Contents/Extensions/PorpoiseLabModule.appex")
-                if matches.count == 1, let module = matches.first,
-                    module.url.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path {
-                    alert.informativeText = module.isEnabled ? "This probe is enabled. Check the guest log for actual disk recognition." : "This probe is disabled."
-                } else {
-                    alert.informativeText = "FSKit has not identified this exact probe as the sole registered copy."
+                if matches.isEmpty {
+                    alert.informativeText = "FSKit returned no matching module."
+                } else if matches.count > 1 {
+                    alert.informativeText = "FSKit returned multiple matching modules."
+                } else if let module = matches.first {
+                    let same = module.url.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path
+                    let state = module.isEnabled ? "enabled" : "disabled"
+                    let location = same ? "this bundle" : "a different location"
+                    alert.informativeText = "FSKit reports one matching module, \(state), at \(location)."
                 }
             } catch {
                 alert.informativeText = "FSKit could not report extension status."

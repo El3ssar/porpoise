@@ -35,10 +35,25 @@ base=Path("Stage/Contents")
 ext=base/"Extensions/PorpoiseLabModule.appex/Contents"
 def plist(path,obj):
     path.write_bytes(plistlib.dumps(obj))
-app=dict(CFBundleIdentifier="app.porpoise.drivelab",CFBundleName="Porpoise Lab",CFBundleDisplayName="Porpoise Lab",CFBundleExecutable="Owner",CFBundleVersion="2",CFBundleShortVersionString="1.0",CFBundlePackageType="APPL",LSMinimumSystemVersion="15.4")
-plist(base/"Info.plist",app)
-settings=dict(EXExtensionPointIdentifier="com.apple.fskit.fsmodule", FSShortName="porpoise-lab", FSSupportsBlockResources=True, FSSupportsPathURLs=False, FSSupportsGenericURLResources=False,FSPersonalities={"PorpoiseLab":{"FSName":"Porpoise Lab"}},FSMediaTypes={"Lab":{"autodiskmount":False,"FSMediaProperties":{"Size":67108864,"Removable":True,"Leaf":True}}})
-app.update(CFBundleIdentifier="app.porpoise.drivelab.module",CFBundleExecutable="Probe",CFBundlePackageType="XPC!",EXAppExtensionAttributes=settings)
+app = dict(
+    CFBundleIdentifier="app.porpoise.drivelab", CFBundleName="Porpoise Lab",
+    CFBundleDisplayName="Porpoise Lab", CFBundleExecutable="Owner", CFBundleVersion="3",
+    CFBundleShortVersionString="1.0", CFBundlePackageType="APPL", LSMinimumSystemVersion="15.4",
+)
+plist(base/"Info.plist", app)
+# The lab module must always decline, allowing the system NTFS driver to proceed.
+# Scope the earlier probe to the 64 MiB leaf of the virtual MBR fixture.
+media = {"Content Hint": "Windows_NTFS", "Size": 67108864, "Leaf": True, "Whole": False}
+settings = dict(
+    EXExtensionPointIdentifier="com.apple.fskit.fsmodule", FSShortName="porpoise-lab",
+    FSSupportsBlockResources=True, FSSupportsPathURLs=False, FSSupportsGenericURLResources=False,
+    FSPersonalities={"PorpoiseLab": {"FSName": "Porpoise Lab"}},
+    FSMediaTypes={"Windows_NTFS": {"FSProbeOrder": 999, "FSMediaProperties": media}},
+)
+app.update(
+    CFBundleIdentifier="app.porpoise.drivelab.module", CFBundleExecutable="Probe",
+    CFBundlePackageType="XPC!", EXAppExtensionAttributes=settings,
+)
 plist(ext/"Info.plist",app)
 plist(Path("module.plist"),{"com.apple.developer.fskit.fsmodule":True,"com.apple.security.app-sandbox":True})
 PY

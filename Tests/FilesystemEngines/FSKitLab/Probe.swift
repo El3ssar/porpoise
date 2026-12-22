@@ -12,10 +12,22 @@ final class GuestFileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
 
     // Only the offline guest lab. Never claim a disk or interfere with the system driver.
     func probeResource(resource: FSResource) async throws -> FSProbeResult {
+        log.notice("Guest probe invoked")
         guard let device = resource as? FSBlockDeviceResource else { return .notRecognized }
         let virtual = is_virtual_mac() == 1
         let lab = virtual && lab_disc_present() == 1
-        guard virtual, lab else { return .notRecognized }
+        guard virtual else {
+            log.notice("Virtual machine check failed")
+            return .notRecognized
+        }
+        guard lab else {
+            log.notice("Read-only lab disc unavailable")
+            return .notRecognized
+        }
+        guard device.blockSize == 512, device.blockCount == UInt64(Fixture.size / 512) else {
+            log.notice("Unexpected fixture geometry")
+            return .notRecognized
+        }
         log.notice("Guest block probe entered")
         do {
             return try Fixture.probe(virtual: virtual, lab: lab, blockSize: device.blockSize,
