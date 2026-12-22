@@ -10,8 +10,8 @@ disc=$(pwd -P)
 mount | grep -F " on $disc (cd9660," | grep -F 'read-only' >/dev/null
 shasum -a 256 -c checksums
 case "${0##*/}" in
-    NTFS.command) format=ntfs; provider=volisle; p=/Volumes/Fixture ;;
-    Ext4USB.command) format=ext4; provider=extbridge; p=/Volumes/PorpoiseLabExt ;;
+    NTFS.command) format=ntfs; provider=volisle; p=/Volumes/PorpoiseWindows ;;
+    Ext4USB.command) format=ext4; provider=extbridge; p=/Volumes/PorpoiseExt ;;
     *) exit 2 ;;
 esac
 work=$(mktemp -d /private/tmp/porpoise-hotplug-XXXXXXXX)
@@ -69,14 +69,24 @@ client() {
 # both signed bundles, the current media and the kernel mount flags.
 mkfifo reply
 exec 8<>reply
-sudo -k -- "$disc/usb-approval" "$format" <&8 | client
+set +e
+sudo -k -- "$disc/usb-approval" "$format" <&8 | (set -e; client)
+results=("${PIPESTATUS[@]}")
+set -e
+echo "Controller and client results: ${results[*]}"
+if [[ ${results[*]} != '0 0' ]]; then
+    exit 8
+fi
 exec 8>&-
 read -r dev <completed
 for ((i=0;i<30;i++)); do
-    if [[ ! -e /dev/$dev && ! -e /dev/${dev%s1} ]]; then
-        echo 'Guest USB removal confirmed'
+    mount >listing
+    if grep -q "^/dev/$dev on " listing; then
+        sleep 1
+    else
+        [[ $? == 1 ]] || exit 7
+        echo 'Guest USB unmount confirmed'
         exit 0
     fi
-    sleep 1
 done
 exit 7

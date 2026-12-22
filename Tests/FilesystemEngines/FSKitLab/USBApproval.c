@@ -2,6 +2,7 @@
 // request protected options. This is a one-shot controller test, never a service.
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <poll.h>
 #include <signal.h>
 #include <errno.h>
@@ -65,6 +66,10 @@ static DADissenterRef deferMount(DADiskRef disk, void *context) {
         matched = id;
         strlcpy(partition, name, sizeof partition);
     }
+    if (ntfs && refusal) {
+        CFRelease(refusal);
+        return NULL;
+    }
     return refusal;
 }
 
@@ -116,10 +121,14 @@ static bool pristine(const char *path, size_t size, const char *pin) {
     return !strcmp(actual, pin);
 }
 
+static char uidEnv[64], gidEnv[64], userEnv[256];
+
 static bool invoke(const char *path, const char *const arguments[]) {
     pid_t pid = fork();
     if (!pid) {
-        char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", NULL};
+        char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", uidEnv, gidEnv, userEnv, NULL};
+        int input = open("/dev/null", O_RDONLY);
+        if (input < 0 || dup2(input, STDIN_FILENO) < 0) _exit(126);
         if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
         execve(path, (char *const *)arguments, env);
         _exit(127);
@@ -157,9 +166,23 @@ static bool provider(void) {
                                                        "--arch","arm64",pin,app,NULL});
 }
 
+static void removeMountDirectory(const char *point, const struct stat *created) {
+    struct stat current;
+    if (!lstat(point, &current) && S_ISDIR(current.st_mode) &&
+        current.st_dev == created->st_dev && current.st_ino == created->st_ino)
+        (void)rmdir(point);
+}
+
 int main(int argc, char **argv) {
     if (getuid() || geteuid() || !is_virtual_mac() || !lab_disc_present() || argc != 2 || chdir("/")) return 1;
     ntfs = !strcmp(argv[1], "ntfs");
+    struct stat console;
+    if (stat("/dev/console", &console) || !S_ISCHR(console.st_mode) || console.st_uid < 501) return 9;
+    struct passwd *account = getpwuid(console.st_uid);
+    if (!account || !account->pw_name || strlen(account->pw_name) > 200) return 9;
+    snprintf(uidEnv, sizeof uidEnv, "SUDO_UID=%u", console.st_uid);
+    snprintf(gidEnv, sizeof gidEnv, "SUDO_GID=%u", account->pw_gid);
+    snprintf(userEnv, sizeof userEnv, "SUDO_USER=%s", account->pw_name);
     if ((!ntfs && strcmp(argv[1], "ext4")) || !provider()) return 2;
     DASessionRef session = DASessionCreate(NULL);
     if (!session) return 3;
@@ -171,8 +194,25 @@ int main(int argc, char **argv) {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
     if (!matched) { fprintf(stderr, "No matching USB fixture\n"); return 4; }
     DAUnregisterCallback(session, deferMount, NULL);
-    sleep(1);
+    sleep(5);
     DADiskRef disk = DADiskCreateFromBSDName(NULL, session, partition);
+    if (ntfs && disk && identity(disk, true) == matched) {
+        CFDictionaryRef desc = DADiskCopyDescription(disk);
+        CFURLRef path = desc ? CFDictionaryGetValue(desc, kDADiskDescriptionVolumePathKey) : NULL;
+        char location[1024], source[64];
+        snprintf(source, sizeof source, "/dev/%s", partition);
+        struct statfs original;
+        if (!path || !CFURLGetFileSystemRepresentation(path, true, (UInt8 *)location, sizeof location) ||
+            statfs(location, &original) || strcmp(original.f_mntfromname, source) ||
+            strcmp(original.f_fstypename, "ntfs") || !(original.f_flags & MNT_RDONLY)) return 18;
+        CFRelease(desc);
+        fprintf(stderr, "Releasing original read-only NTFS mount\n");
+        DADiskUnmount(disk, kDADiskUnmountOptionDefault, done, NULL);
+        if (!waitForReply()) return 19;
+        CFRelease(disk);
+        sleep(2);
+        disk = DADiskCreateFromBSDName(NULL, session, partition);
+    }
     if (!disk || !fixture(disk) || identity(disk, false) != matched) return 5;
     DADiskRef parent = DADiskCopyWholeDisk(disk);
     if (!parent || !DADiskGetBSDName(parent)) return 6;
@@ -188,22 +228,27 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Could not verify both pristine images\n");
         return 8;
     }
-    const char *point = ntfs ? "/Volumes/Fixture" : "/Volumes/PorpoiseLabExt";
+    const char *point = ntfs ? "/Volumes/PorpoiseWindows" : "/Volumes/PorpoiseExt";
     const char *fs = ntfs ? "volisle" : "extbridge";
     const char *options = ntfs ? "volisle-rw,nodev,nosuid,noexec" : "nodev,nosuid,noexec";
     umask(022);
-    if (!provider() || mkdir(point, 0755)) return 9;
+    struct stat created;
+    if (!provider() || mkdir(point, 0755) || lstat(point, &created) ||
+        !S_ISDIR(created.st_mode) || created.st_uid != 0 ||
+        lchown(point, console.st_uid, console.st_gid)) return 9;
+    fprintf(stderr, "Verified synthetic %s and provider\n", dev);
     DADiskRef ready = DADiskCreateFromBSDName(NULL, session, partition);
     if (!ready || !fixture(ready) || identity(ready, false) != matched) {
-        rmdir(point);
+        removeMountDirectory(point, &created);
         return 10;
     }
     bool launched = invoke("/sbin/mount", (const char*[]){
-        "mount", "-F", "-k", "-t", fs, "-o", options, dev, point, NULL});
+        "/sbin/mount", "-F", "-k", "-t", fs, "-o", options, dev, point, NULL});
     struct statfs info;
     unsigned required = MNT_NODEV | MNT_NOSUID | MNT_NOEXEC | MNT_LOCAL;
     if (statfs(point, &info) || strcmp(info.f_mntfromname, dev) || strcmp(info.f_mntonname, point)) {
         fprintf(stderr, "No verified mount at the requested path. Inspect guest.\n");
+        removeMountDirectory(point, &created);
         return 11;
     }
     bool confirmed = false;
@@ -235,6 +280,7 @@ int main(int argc, char **argv) {
         complete = poll(&reply, 1, 90000) > 0 && read(STDIN_FILENO, &byte, 1) == 1 && byte == 'Y';
     }
     if (!complete) fprintf(stderr, "No client pass, requesting normal unmount\n");
+    sleep(3);
     DADiskRef current = DADiskCreateFromBSDName(NULL, session, partition);
     if (!current || identity(current, true) != matched || statfs(point, &info) ||
         strcmp(info.f_mntfromname, dev) || strcmp(info.f_mntonname, point)) {
@@ -252,6 +298,7 @@ int main(int argc, char **argv) {
     if (!ejectable || !geometry(ejectable, true, false)) return 14;
     DADiskEject(ejectable, kDADiskEjectOptionDefault, done, NULL);
     if (!waitForReply()) return 15;
+    removeMountDirectory(point, &created);
     fprintf(stderr, "Guest USB eject completed\n");
     return complete ? 0 : 17;
 }
