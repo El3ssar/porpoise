@@ -1,5 +1,5 @@
 // Disposable VirtualMac only. Defer one automatic mount to let the lab
-// request protected options. This is a one-shot controller test, never a service.
+// request protected options. The package trial waits for ordinary ejection.
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <pwd.h>
@@ -152,12 +152,18 @@ static bool invoke(const char *path, const char *const arguments[]) {
     }
 }
 
+#ifdef PORPOISE_PACKAGE_TRIAL
+#define PROVIDER_ROOT "/Applications/Porpoise Drivers/"
+#else
+#define PROVIDER_ROOT "/Applications/"
+#endif
+
 static bool provider(void) {
-    const char *app = ntfs ? "/Applications/Volisle.app" : "/Applications/ExtBridge.app";
+    const char *app = ntfs ? PROVIDER_ROOT "Volisle.app" : PROVIDER_ROOT "ExtBridge.app";
     const char *pin = ntfs ? "-R=anchor apple generic and cdhash H\"fd180e43f450806157ca667c5b0c3ae00f836dc7\""
                            : "-R=anchor apple generic and cdhash H\"9c4e465ace25a41abdd4b058b5894317abcf2faf\"";
-    const char *plugin = ntfs ? "/Applications/Volisle.app/Contents/Extensions/VolisleFS.appex"
-                              : "/Applications/ExtBridge.app/Contents/Extensions/ExtBridgeFS.appex";
+    const char *plugin = ntfs ? PROVIDER_ROOT "Volisle.app/Contents/Extensions/VolisleFS.appex"
+                              : PROVIDER_ROOT "ExtBridge.app/Contents/Extensions/ExtBridgeFS.appex";
     const char *module = ntfs ? "-R=anchor apple generic and cdhash H\"8067d4f344a07d5df33587f89912e7c86e2a8c10\""
                               : "-R=anchor apple generic and cdhash H\"ff7d15c9a6bd74c52ac8315ea7b3c985d9c63ff5\"";
     return invoke("/usr/bin/codesign", (const char*[]){"codesign","--verify","--strict","--deep",
@@ -173,7 +179,85 @@ static void removeMountDirectory(const char *point, const struct stat *created) 
         (void)rmdir(point);
 }
 
+static bool sameLabUser(const struct stat *before) {
+    struct stat now;
+    return is_virtual_mac() && lab_disc_present() && !stat("/dev/console", &now) &&
+        S_ISCHR(now.st_mode) && now.st_uid == before->st_uid && now.st_gid == before->st_gid;
+}
+
+#ifdef PORPOISE_PACKAGE_TRIAL
+// A root-owned, live write lock distinguishes a verified mount from a stale
+// record after an interrupted service. Only the guest test client reads it.
+static const char *approvalPath(void) {
+    return ntfs ? "/private/var/run/app.porpoise.lab.ntfs" : "/private/var/run/app.porpoise.lab.ext4";
+}
+
+static int record(char *buf, const struct statfs *fs, uint64_t media, uid_t user) {
+    return snprintf(buf, 128, "%llu %u %d %d %s\n", (unsigned long long)media, user,
+        fs->f_fsid.val[0], fs->f_fsid.val[1], fs->f_mntfromname);
+}
+
+static int publish(const struct statfs *fs, uid_t user) {
+    char buf[128];
+    int n = record(buf, fs, matched, user);
+    if (n <= 0 || n >= 128) return -1;
+    int fd = open(approvalPath(), O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) return -1;
+    struct stat st;
+    struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid || st.st_nlink != 1 ||
+        (st.st_mode & 022) || fcntl(fd, F_SETLK, &lock) || ftruncate(fd, 0) ||
+        write(fd, buf, n) != n) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int checkApproval(const char *format) {
+    ntfs = !strcmp(format, "ntfs");
+    if ((!ntfs && strcmp(format, "ext4")) || getuid() < 501 || geteuid() != getuid() ||
+        !is_virtual_mac() || !lab_disc_present()) return 1;
+    int fd = open(approvalPath(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat st, console;
+    struct statfs fs;
+    const char *point = ntfs ? "/Volumes/PorpoiseWindows" : "/Volumes/PorpoiseExt";
+    unsigned flags = MNT_NODEV | MNT_NOSUID | MNT_NOEXEC | MNT_LOCAL | (ntfs ? 0 : MNT_JOURNALED);
+    if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 022) ||
+        st.st_nlink != 1 || stat("/dev/console", &console) || console.st_uid != getuid() ||
+        statfs(point, &fs) || strcmp(fs.f_mntonname, point) ||
+        strcmp(fs.f_fstypename, ntfs ? "volisle" : "extbridge") ||
+        (fs.f_flags & (flags | MNT_DONTBROWSE | MNT_RDONLY)) != flags ||
+        strncmp(fs.f_mntfromname, "/dev/disk", 9)) return 1;
+    DASessionRef session = DASessionCreate(NULL);
+    if (!session) return 1;
+    DADiskRef disk = DADiskCreateFromBSDName(NULL, session, fs.f_mntfromname + 5);
+    uint64_t media = disk ? identity(disk, true) : 0;
+    char actual[128], expected[128];
+    int n = record(expected, &fs, media, getuid());
+    struct flock lock = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
+    if (!media || n <= 0 || n >= 128 || read(fd, actual, sizeof actual) != n ||
+        memcmp(actual, expected, n) || fcntl(fd, F_GETLK, &lock) || lock.l_type != F_WRLCK) return 1;
+    puts(fs.f_mntfromname + 5);
+    return 0;
+}
+
+static bool confirmedGone(const char *point, const char *dev) {
+    struct statfs *all = NULL;
+    int count = getmntinfo(&all, MNT_NOWAIT);
+    if (count < 1 || !all) return false;
+    for (int i = 0; i < count; ++i)
+        if (!strcmp(all[i].f_mntonname, point) || !strcmp(all[i].f_mntfromname, dev)) return false;
+    struct statfs info;
+    if (statfs(point, &info)) return errno == ENOENT;
+    return strcmp(info.f_mntonname, point) && strcmp(info.f_mntfromname, dev);
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef PORPOISE_PACKAGE_TRIAL
+    if (argc == 3 && !strcmp(argv[1], "check")) return checkApproval(argv[2]);
+#endif
     if (getuid() || geteuid() || !is_virtual_mac() || !lab_disc_present() || argc != 2 || chdir("/")) return 1;
     ntfs = !strcmp(argv[1], "ntfs");
     struct stat console;
@@ -189,9 +273,16 @@ int main(int argc, char **argv) {
     DARegisterDiskMountApprovalCallback(session, NULL, deferMount, NULL);
     DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     fprintf(stderr, "Waiting for synthetic %s USB\n", argv[1]);
+#ifdef PORPOISE_PACKAGE_TRIAL
+    // Keep approval registered while idle. Periodic process restarts could miss
+    // a hotplug and leave macOS to pick its own mount options.
+    while (!matched && sameLabUser(&console))
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1, true);
+#else
     CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 180;
     while (!matched && CFAbsoluteTimeGetCurrent() < end)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true);
+#endif
     if (!matched) { fprintf(stderr, "No matching USB fixture\n"); return 4; }
     DAUnregisterCallback(session, deferMount, NULL);
     sleep(5);
@@ -207,6 +298,7 @@ int main(int argc, char **argv) {
             strcmp(original.f_fstypename, "ntfs") || !(original.f_flags & MNT_RDONLY)) return 18;
         CFRelease(desc);
         fprintf(stderr, "Releasing original read-only NTFS mount\n");
+        if (!sameLabUser(&console) || identity(disk, true) != matched) return 18;
         DADiskUnmount(disk, kDADiskUnmountOptionDefault, done, NULL);
         if (!waitForReply()) return 19;
         CFRelease(disk);
@@ -238,7 +330,7 @@ int main(int argc, char **argv) {
         lchown(point, console.st_uid, console.st_gid)) return 9;
     fprintf(stderr, "Verified synthetic %s and provider\n", dev);
     DADiskRef ready = DADiskCreateFromBSDName(NULL, session, partition);
-    if (!ready || !fixture(ready) || identity(ready, false) != matched) {
+    if (!sameLabUser(&console) || !ready || !fixture(ready) || identity(ready, false) != matched) {
         removeMountDirectory(point, &created);
         return 10;
     }
@@ -270,6 +362,19 @@ int main(int argc, char **argv) {
     bool verified = launched && !strcmp(info.f_fstypename, fs) &&
         (info.f_flags & (required | MNT_DONTBROWSE | MNT_RDONLY)) == required;
     bool complete = false;
+#ifdef PORPOISE_PACKAGE_TRIAL
+    // The guest launch daemon leaves a verified mount available for other apps.
+    // Finder owns normal ejection. Never hold a file open across that request.
+    int approval = verified && sameLabUser(&console) ? publish(&info, console.st_uid) : -1;
+    if (approval >= 0) {
+        fprintf(stderr, "Local fixture ready for independent clients\n");
+        while (!confirmedGone(point, dev)) sleep(1);
+        unlink(approvalPath());
+        close(approval);
+        removeMountDirectory(point, &created);
+        return 0;
+    }
+#else
     if (verified) {
         fprintf(stderr, "Protected USB mounted, waiting for clients\n");
         signal(SIGPIPE, SIG_IGN);
@@ -279,6 +384,7 @@ int main(int argc, char **argv) {
         char byte = 0;
         complete = poll(&reply, 1, 90000) > 0 && read(STDIN_FILENO, &byte, 1) == 1 && byte == 'Y';
     }
+#endif
     if (!complete) fprintf(stderr, "No client pass, requesting normal unmount\n");
     sleep(3);
     DADiskRef current = DADiskCreateFromBSDName(NULL, session, partition);

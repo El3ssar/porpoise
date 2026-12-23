@@ -30,8 +30,12 @@ bound() {
 }
 
 client() {
-    trap 'printf N >&8' EXIT
-    read -r dev
+    if [[ $# == 1 ]]; then
+        dev=$1
+    else
+        trap 'printf N >&8' EXIT
+        read -r dev
+    fi
     [[ $dev =~ ^disk[0-9]+s1$ ]] || exit 3
     whole=${dev%s1}
     fixed_external() {
@@ -62,9 +66,26 @@ client() {
     fixed_external
     echo 'Fixed USB save and rename passed'
     printf '%s\n' "$dev" >completed
+    if [[ $# == 1 ]]; then
+        echo 'Eject using Finder before disconnecting.'
+        return
+    fi
     printf Y >&8
     trap - EXIT
 }
+# The installed service owns the mount and keeps it available to Finder.
+if [[ -f "$disc/Porpoise-Lab.pkg" && ! -e "$disc/usb-approval" ]]; then
+    launchctl print "system/app.porpoise.lab.drives.$format" >service
+    grep -q 'state = running' service
+    for ((i=0;i<60;i++)); do
+        if device=$(/Library/PrivilegedHelperTools/app.porpoise.lab.drives/drive-service check "$format"); then
+            client "$device"
+            exit 0
+        fi
+        sleep 1
+    done
+    exit 9
+fi
 # The client only receives a name after the controller verifies both seeds,
 # both signed bundles, the current media and the kernel mount flags.
 mkfifo reply
