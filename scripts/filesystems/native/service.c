@@ -6,7 +6,10 @@
 #include <sys/mount.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
-#include <sys/syslog.h>
+#include <time.h>
+#include <stdatomic.h>
+#include <pthread.h>
+#include <os/log.h>
 #include <pwd.h>
 #include <spawn.h>
 #include <unistd.h>
@@ -167,7 +170,10 @@ static void removeMountDirectory(const char *point, const struct stat *created) 
 
 static bool screen(struct media m, bool mounted) {
     int fd = open(mounted ? m.whole : m.dev,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|(mounted ? 0 : O_EXCL));
-    if (fd < 0) return false;
+    if (fd < 0) {
+        os_log_error(OS_LOG_DEFAULT,"Porpoise device read denied or busy (%d)",errno);
+        return false;
+    }
     struct stat st;
     bool ok = !fstat(fd,&st) && S_ISBLK(st.st_mode);
     char offset[32], size[32];
@@ -188,8 +194,66 @@ static void completed(DADiskRef disk, DADissenterRef error, void *ctx) {
     *result = error ? -1 : 1;
 }
 
+// Disk Arbitration callbacks are serialized on the main run loop. A worker
+// may consume its one-shot ticket only if no intervening mount, unmount or
+// eject request has superseded it. The ticket stays allocated until it exits.
+struct ticket {
+    uint64_t id, parent;
+    atomic_bool pending, releasing, cancelled;
+};
+static struct ticket pending[32];
+static pthread_mutex_t ticketLock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct ticket *reserve(uint64_t id, uint64_t parent) {
+    struct ticket *t = NULL;
+    if (!id || !parent) return NULL;
+    pthread_mutex_lock(&ticketLock);
+    size_t empty = 32;
+    for (size_t i=0;i<32;i++) {
+        if (!pending[i].id) empty = i;
+        else if (pending[i].id == id) { empty = 32; break; }
+    }
+    if (empty < 32) {
+        t = &pending[empty];
+        t->parent = parent;
+        t->id = id;
+        atomic_init(&t->pending,true);
+        atomic_init(&t->releasing,false);
+        atomic_init(&t->cancelled,false);
+    }
+    pthread_mutex_unlock(&ticketLock);
+    return t;
+}
+
+static void interruptRequest(uint64_t id, bool unmounting) {
+    if (!id) return;
+    pthread_mutex_lock(&ticketLock);
+    for (size_t i=0;i<32;i++) {
+        struct ticket *t = &pending[i];
+        if (t->id != id && t->parent != id) continue;
+        // Only the first partition unmount during our own DA request is
+        // expected. Eject, disappearance and new mount requests always win.
+        if (unmounting && t->id == id && atomic_exchange(&t->releasing,false)) continue;
+        atomic_store(&t->pending,false);
+        atomic_store(&t->cancelled,true);
+    }
+    pthread_mutex_unlock(&ticketLock);
+}
+
+static void cancelPending(uint64_t id) { interruptRequest(id,false); }
+
+static void finishTicket(struct ticket *ticket) {
+    pthread_mutex_lock(&ticketLock);
+    ticket->id = ticket->parent = 0;
+    pthread_mutex_unlock(&ticketLock);
+}
+
+static bool consume(struct ticket *ticket) {
+    return atomic_exchange(&ticket->pending,false);
+}
+
 // Do not displace any writable mount or interrupt an app holding a file.
-static bool releaseApple(DASessionRef session, struct media m, uid_t user) {
+static bool releaseApple(DASessionRef session, struct media m, uid_t user, struct ticket *ticket) {
     DADiskRef disk = DADiskCreateFromBSDName(NULL,session,m.dev+5);
     if (!disk) return false;
     CFDictionaryRef d = DADiskCopyDescription(disk);
@@ -202,10 +266,14 @@ static bool releaseApple(DASessionRef session, struct media m, uid_t user) {
         current(session,m,true,user);
     if (d) CFRelease(d);
     int result = 0;
-    if (allowed) {
+    if (allowed && atomic_load(&ticket->pending)) {
         DASessionScheduleWithRunLoop(session,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
-        DADiskUnmount(disk,kDADiskUnmountOptionDefault,completed,&result);
-        while (!result) CFRunLoopRunInMode(kCFRunLoopDefaultMode,1,true);
+        atomic_store(&ticket->releasing,true);
+        if (atomic_load(&ticket->pending)) {
+            DADiskUnmount(disk,kDADiskUnmountOptionDefault,completed,&result);
+            while (!result) CFRunLoopRunInMode(kCFRunLoopDefaultMode,1,true);
+        }
+        atomic_store(&ticket->releasing,false);
         DASessionUnscheduleFromRunLoop(session,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
     }
     CFRelease(disk);
@@ -230,28 +298,72 @@ static bool enabled(uid_t user) {
         "/usr/bin/sudo","-n","-u",account,"--",ROOT "registration",ntfs?"NTFS":"ext4",NULL});
 }
 
-static bool mountDrive(DASessionRef session, struct media m, uid_t user) {
+static bool refused(const char *stage) {
+    os_log_error(OS_LOG_DEFAULT,"Porpoise USB stopped at %{public}s",stage);
+    return false;
+}
+
+static bool appleFallback(const struct statfs *fs, const char *dev) {
+    unsigned required = MNT_RDONLY|MNT_LOCAL|MNT_NODEV|MNT_NOSUID|MNT_NOEXEC;
+    return !strcmp(fs->f_mntfromname,dev) && !strcmp(fs->f_fstypename,"ntfs") &&
+        !strncmp(fs->f_mntonname,"/Volumes/",9) && (fs->f_flags & required) == required;
+}
+
+// Only restore a read-only volume we released ourselves. Never recover a
+// changed identity, a failed exclusive screen or an ambiguous live mount.
+static void restore(DASessionRef session, struct media m, uid_t user, struct ticket *ticket) {
+    if (!ntfs || !current(session,m,false,user) || atomic_load(&ticket->cancelled) || !screen(m,false)) return;
+    DADiskRef disk = DADiskCreateFromBSDName(NULL,session,m.dev+5);
+    if (!disk) return;
+    int result = 0;
+    if (current(session,m,false,user) && !atomic_load(&ticket->cancelled)) {
+        DASessionScheduleWithRunLoop(session,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
+        DADiskMountWithArguments(disk,NULL,kDADiskMountOptionDefault,completed,&result,
+            (CFStringRef[]){CFSTR("rdonly"),CFSTR("nodev"),CFSTR("nosuid"),CFSTR("noexec"),NULL});
+        while (!result) CFRunLoopRunInMode(kCFRunLoopDefaultMode,1,true);
+        DASessionUnscheduleFromRunLoop(session,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
+    }
+    CFRelease(disk);
+    bool restored = result == 1 && current(session,m,true,user);
+    struct statfs *mounts = NULL;
+    int count = restored ? getmntinfo_r_np(&mounts,MNT_NOWAIT) : 0;
+    bool found = false;
+    for (int i=0;i<count;i++)
+        if (appleFallback(&mounts[i],m.dev)) found = true;
+    free(mounts);
+    if (!found) refused("Apple read-only fallback");
+}
+
+static bool mountDrive(DASessionRef session, struct media m, uid_t user, struct ticket *ticket) {
     struct passwd *account = getpwuid(user);
     if (!account || !account->pw_name || strlen(account->pw_name)>200 || !account->pw_gid) return false;
     snprintf(uidEnv,sizeof uidEnv,"SUDO_UID=%u",user);
     snprintf(gidEnv,sizeof gidEnv,"SUDO_GID=%u",account->pw_gid);
     snprintf(userEnv,sizeof userEnv,"SUDO_USER=%s",account->pw_name);
-    if (!provider() || !enabled(user)) return false;
+    if (!provider()) return refused("provider identity");
+    if (!enabled(user)) return refused("registration");
     if (ntfs) {
-        if (!current(session,m,true,user) || !releaseApple(session,m,user)) return false;
+        if (!current(session,m,true,user)) return refused("original identity");
+        if (!releaseApple(session,m,user,ticket)) return refused("read-only preflight or busy volume");
         sleep(2);
     }
-    if (!current(session,m,false,user) || !screen(m,false) || !provider() || !enabled(user)) return false;
+    if (!current(session,m,false,user) || !atomic_load(&ticket->pending)) return refused("detached identity or cancellation");
+    if (!screen(m,false)) return refused("partition screen");
+    if (!provider() || !enabled(user)) {
+        restore(session,m,user,ticket);
+        return refused("provider recheck");
+    }
     char point[128];
     snprintf(point,sizeof point,"/Volumes/Porpoise-%s-XXXXXX",ntfs?"NTFS":"ext4");
-    if (!mkdtemp(point)) return false;
+    if (!mkdtemp(point)) { restore(session,m,user,ticket); return refused("mount directory"); }
     struct stat created;
     if (lstat(point,&created) || !S_ISDIR(created.st_mode) || created.st_uid != 0) return false;
     const char *fs = ntfs?"volisle":"extbridge";
     const char *opts = ntfs?"volisle-rw,nodev,nosuid,noexec":"nodev,nosuid,noexec";
-    if (chmod(point,0755) || !current(session,m,false,user)) {
+    if (chmod(point,0755) || !current(session,m,false,user) || !consume(ticket)) {
         removeMountDirectory(point,&created);
-        return false;
+        restore(session,m,user,ticket);
+        return refused("mount directory or identity");
     }
     bool launched = invoke("/sbin/mount",(const char*[]){
         "/sbin/mount","-F","-k","-t",fs,"-o",opts,m.dev,point,NULL});
@@ -266,14 +378,15 @@ static bool mountDrive(DASessionRef session, struct media m, uid_t user) {
         !strcmp(info.f_mntonname,point) && attached(session,m,true,false))
         (void)unmount(point,0);
     if (statfs(point,&info) || !strcmp(info.f_mntonname,point))
-        syslog(LOG_ERR,"Ejection unconfirmed. Keep the drive connected and check Finder.");
+        return refused("ejection unconfirmed");
+    restore(session,m,user,ticket);
     removeMountDirectory(point,&created);
     return false;
 }
 
-// A peek precedes the initial automatic mount. Consume it once, so an
-// explicit read-only mount later in the attachment never becomes a write.
-struct arrival { uint64_t id; uid_t user; CFAbsoluteTime expires; };
+// A peek can admit one mount request. The public approval callback does
+// not identify the requester or carry its requested mount options.
+struct arrival { uint64_t id; uid_t user; uint64_t expires; };
 static struct arrival slots[32];
 
 static struct arrival take(uint64_t id) {
@@ -287,15 +400,33 @@ static struct arrival take(uint64_t id) {
     return (struct arrival){0};
 }
 
-// End the admission window as soon as the disk appears, including when
-// automount was skipped. Later manual requests do not carry a fresh peek.
+// Disk Arbitration can announce an unmounted disk just before asking for
+// approval. Allow only the first matching request in that short event burst.
+// Use continuous time so sleep or clock corrections cannot extend admission.
+static uint64_t nowNS(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
+
+static void noteAppearance(uint64_t id, uint64_t now, bool mounted) {
+    for (size_t i=0;i<32;i++) {
+        if (slots[i].id != id) continue;
+        uint64_t end = mounted ? 0 : now + 250*NSEC_PER_MSEC;
+        if (slots[i].expires > end) slots[i].expires = end;
+    }
+}
+
+static uint64_t mediaID(DADiskRef disk) {
+    io_service_t media = DADiskCopyIOMedia(disk);
+    if (!media) return 0;
+    uint64_t id = 0;
+    if (IORegistryEntryGetRegistryEntryID(media,&id) != KERN_SUCCESS) id = 0;
+    IOObjectRelease(media);
+    return id;
+}
+
 static void appeared(DADiskRef disk, void *ctx) {
     (void)ctx;
-    io_service_t media = DADiskCopyIOMedia(disk);
-    if (!media) return;
-    uint64_t id;
-    if (IORegistryEntryGetRegistryEntryID(media,&id) == KERN_SUCCESS) (void)take(id);
-    IOObjectRelease(media);
+    CFDictionaryRef d = DADiskCopyDescription(disk);
+    noteAppearance(mediaID(disk),nowNS(),!d || CFDictionaryContainsKey(d,kDADiskDescriptionVolumePathKey));
+    if (d) CFRelease(d);
 }
 
 static void peek(DADiskRef disk, void *ctx) {
@@ -303,29 +434,52 @@ static void peek(DADiskRef disk, void *ctx) {
     struct media m = {0};
     struct stat console;
     if (!identify(disk,&m,false) || stat("/dev/console",&console) || !active(console.st_uid)) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    uint64_t now = nowNS();
     size_t slot = 32;
     for (size_t i=0;i<32;i++) {
         if (slots[i].id == m.id) return;
         if (slots[i].expires < now) slot = i;
     }
-    if (slot != 32) slots[slot] = (struct arrival){m.id,console.st_uid,now+15};
+    os_log(OS_LOG_DEFAULT,"Porpoise USB arrival");
+    if (slot != 32) slots[slot] = (struct arrival){m.id,console.st_uid,now+2*NSEC_PER_SEC};
+}
+
+static DADissenterRef intervening(DADiskRef disk, void *ctx) {
+    uint64_t id = mediaID(disk);
+    (void)take(id);
+    interruptRequest(id,ctx != NULL);
+    return NULL;
+}
+
+static void disappeared(DADiskRef disk, void *ctx) {
+    (void)intervening(disk,ctx);
 }
 
 static DADissenterRef approval(DADiskRef disk, void *ctx) {
     (void)ctx;
     struct media m = {0};
-    if (!identify(disk,&m,false)) return NULL;
+    cancelPending(mediaID(disk));
+    if (!identify(disk,&m,false)) {
+        (void)take(mediaID(disk));
+        return NULL;
+    }
     struct arrival entry = take(m.id);
-    if (DADiskIsClaimed(disk)) return NULL;
-    if (entry.expires <= CFAbsoluteTimeGetCurrent() || !active(entry.user)) return NULL;
+    if (DADiskIsClaimed(disk)) { refused("claimed at approval"); return NULL; }
+    if (entry.expires <= nowNS() || !active(entry.user)) {
+        refused("no fresh arrival");
+        return NULL;
+    }
+    os_log(OS_LOG_DEFAULT,"Porpoise mount admission");
     DADissenterRef hold = ntfs ? NULL : DADissenterCreate(NULL,kDAReturnBusy,CFSTR("Porpoise drive check"));
     if (!ntfs && !hold) return NULL;
+    struct ticket *ticket = reserve(m.id,m.parent);
+    if (!ticket) return hold;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),worker,^{
         DASessionRef session = DASessionCreate(NULL);
-        bool ok = session && mountDrive(session,m,entry.user);
+        bool ok = session && atomic_load(&ticket->pending) && mountDrive(session,m,entry.user,ticket);
+        finishTicket(ticket);
         if (session) CFRelease(session);
-        syslog(ok ? LOG_INFO : LOG_WARNING,"%s USB mount %s",ntfs?"NTFS":"ext4",
+        os_log(OS_LOG_DEFAULT,"Porpoise %{public}s USB mount %{public}s",ntfs?"NTFS":"ext4",
                ok?"verified":"unconfirmed or refused");
     });
     return hold;
@@ -341,7 +495,15 @@ int main(int argc, char **argv) {
     worker = dispatch_queue_create("app.porpoise.native.worker",DISPATCH_QUEUE_SERIAL);
     DARegisterDiskPeekCallback(session,NULL,0,peek,NULL);
     DARegisterDiskAppearedCallback(session,NULL,appeared,NULL);
-    DARegisterDiskMountApprovalCallback(session,NULL,approval,NULL);
-    DASessionSetDispatchQueue(session,dispatch_get_main_queue());
-    dispatch_main();
+    DARegisterDiskDisappearedCallback(session,NULL,disappeared,NULL);
+    // Keep the approval session independent of discovery callbacks.
+    DASessionRef gate = DASessionCreate(NULL);
+    if (!gate) return 2;
+    DARegisterDiskMountApprovalCallback(gate,NULL,approval,NULL);
+    DARegisterDiskUnmountApprovalCallback(gate,NULL,intervening,&ntfs);
+    DARegisterDiskEjectApprovalCallback(gate,NULL,intervening,NULL);
+    DASessionScheduleWithRunLoop(gate,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
+    DASessionScheduleWithRunLoop(session,CFRunLoopGetCurrent(),kCFRunLoopDefaultMode);
+    CFRunLoopRun();
+    return 3;
 }

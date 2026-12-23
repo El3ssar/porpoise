@@ -1,10 +1,26 @@
 import Foundation
 import FSKit
 
+#if !REGISTRATION_TEST
 @main
+#endif
 struct Registration {
+    // A blank election means the OS default. It is not proof of approval.
+    // Reject ignored, superseded, debugger, unknown and duplicate entries.
+    static func registered(_ output: String, identifier: String, path: String) -> Bool {
+        let lines = output.split(separator: "\n").filter { $0.contains(identifier) }
+        guard lines.count == 1, let slash = lines[0].firstIndex(of: "/") else { return false }
+        let line = lines[0]
+        var prefix = line[..<slash].trimmingCharacters(in: .whitespaces)
+        if prefix.hasPrefix("+") { prefix = prefix.dropFirst().trimmingCharacters(in: .whitespaces) }
+        return prefix.hasPrefix(identifier + "(") &&
+            line[slash...].trimmingCharacters(in: .whitespaces) == path
+    }
+
+    #if !REGISTRATION_TEST
     static func main() async {
         guard getuid() >= 501, getuid() == geteuid(), CommandLine.arguments.count == 2 else { exit(1) }
+        guard ["NTFS", "ext4"].contains(CommandLine.arguments[1]) else { exit(1) }
         let windows = CommandLine.arguments[1] == "NTFS"
         let name = windows ? "Volisle" : "ExtBridge"
         let identifier = windows ? "top.qisw.volisle.filesystem" : "de.nexami.ExtBridge.FSModule"
@@ -18,7 +34,7 @@ struct Registration {
             }
         }
         // FSKit can hide modules from other developers. Require exactly one
-        // enabled registration at the pinned location in this user's domain.
+        // eligible registration at the pinned location in this user's domain.
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
         task.arguments = ["-m", "-A", "-D", "-v", "-i", identifier]
@@ -27,11 +43,10 @@ struct Registration {
             try task.run()
             let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
             task.waitUntilExit()
-            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
-                .filter { $0.contains(identifier) }
-            guard task.terminationStatus == 0, lines.count == 1, lines[0].hasPrefix("+"),
-                let start = lines[0].firstIndex(of: "/"),
-                lines[0][start...].trimmingCharacters(in: .whitespaces) == path else { exit(1) }
+            guard task.terminationStatus == 0,
+                registered(String(decoding: data, as: UTF8.self), identifier: identifier, path: path)
+            else { exit(1) }
         } catch { exit(1) }
     }
+    #endif
 }

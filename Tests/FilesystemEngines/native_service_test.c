@@ -10,6 +10,41 @@ int main(void) {
     assert(!take(m.parent).expires);
     assert(take(m.id).expires == 10);
     assert(!take(m.id).expires);
+    // Appearance can precede approval. Neither duplicate appearances nor
+    // callbacks following a completed mount can renew the one-shot window.
+    slots[0] = (struct arrival){m.id,501,2*NSEC_PER_SEC};
+    noteAppearance(m.id,100,false);
+    noteAppearance(m.id,200,false);
+    assert(take(m.id).expires == 100+250*NSEC_PER_MSEC);
+    noteAppearance(m.id,300,false);
+    assert(!take(m.id).expires);
+    slots[0] = (struct arrival){m.id,501,2*NSEC_PER_SEC};
+    noteAppearance(m.id,100,true);
+    assert(!take(m.id).expires);
+    slots[0] = (struct arrival){m.id,501,50};
+    noteAppearance(m.id,100,false);
+    assert(take(m.id).expires == 50);
+    struct ticket *first = reserve(m.id,m.parent), *second = reserve(m.id+2,m.parent);
+    assert(first && second && !reserve(m.id,m.parent) && !reserve(0,m.parent));
+    cancelPending(m.id);
+    assert(!consume(first));
+    assert(consume(second) && !consume(second));
+    finishTicket(first);
+    finishTicket(second);
+    first = reserve(m.id,m.parent);
+    atomic_store(&first->releasing,true);
+    interruptRequest(m.id,true);
+    assert(atomic_load(&first->pending) && !atomic_load(&first->releasing));
+    cancelPending(m.parent);
+    assert(atomic_load(&first->cancelled));
+    assert(first && !consume(first));
+    finishTicket(first);
+    first = reserve(m.id,m.parent);
+    atomic_store(&first->releasing,true);
+    interruptRequest(m.id,true);
+    interruptRequest(m.id,true);
+    assert(!consume(first));
+    finishTicket(first);
     assert(valid(m));
     assert(same(m,m));
     struct media other = m;
@@ -56,5 +91,17 @@ int main(void) {
         assert(!verified(&fs,m.dev,"/Volumes/test",false));
         fs.f_flags ^= changes[i];
     }
+    strcpy(fs.f_fstypename,"ntfs");
+    fs.f_flags = MNT_RDONLY|MNT_LOCAL|MNT_NODEV|MNT_NOSUID|MNT_NOEXEC;
+    assert(appleFallback(&fs,m.dev));
+    assert(!appleFallback(&fs,"/dev/disk17s2"));
+    for (unsigned i=0;i<sizeof changes/sizeof changes[0];i++) {
+        if (changes[i] == MNT_DONTBROWSE) continue;
+        fs.f_flags ^= changes[i];
+        assert(!appleFallback(&fs,m.dev));
+        fs.f_flags ^= changes[i];
+    }
+    strcpy(fs.f_fstypename,"volisle");
+    assert(!appleFallback(&fs,m.dev));
     puts("Native service decisions passed");
 }

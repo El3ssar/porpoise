@@ -121,7 +121,7 @@ struct DriveSetup {
                         // PluginKit lists its exact installed path.
                         status =
                             FileManager.default.fileExists(atPath: path)
-                            ? "Installed. Confirm approval in System Settings."
+                            ? "Installed. Check General → Login Items → By Category → File System Extensions."
                             : "Extension missing"
                     } else if matches.count != 1 || matches[0].url.resolvingSymlinksInPath().path != path {
                         status = "Another installation detected"
