@@ -12,7 +12,7 @@ import Testing
     @Test func defaultsWhenNothingIsStored() {
         #expect(!s.allowCommandLineControl)
         #expect(!s.desktopModeEnabled && s.desktopShowMenuBarIcon && !s.desktopMonochromeMenuBarIcon)
-        #expect(!s.desktopFoldersInTabs && !s.desktopOpenMaximized)
+        #expect(!s.desktopActivateOnClick && !s.desktopFoldersInTabs && !s.desktopOpenMaximized)
         #expect(s.startup == .lastSession)
         #expect(s.showGitStatus)
         #expect(s.homeURL.path == FileManager.default.homeDirectoryForCurrentUser.path)
@@ -364,7 +364,7 @@ import Testing
         #expect(
             keys == [
                 "showGitStatus", "allowCommandLineControl", "desktopModeEnabled", "desktopShowMenuBarIcon", "desktopMonochromeMenuBarIcon",
-                "desktopEjectBadge",
+                "desktopEjectBadge", "desktopActivateOnClick",
                 "desktopFoldersInTabs", "desktopOpenMaximized", "startup", "homeURL", "fullPathTitle", "appLibraryView", "appLibraryIconSize",
                 "filterBar", "alwaysTabBar",
                 "tabClose", "tabStyle",

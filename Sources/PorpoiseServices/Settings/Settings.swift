@@ -61,6 +61,7 @@ public final class Settings {
     @Pref("desktopMonochromeMenuBarIcon") public var desktopMonochromeMenuBarIcon = false
     /// While a disk is dragged, Porpoise's Eject symbol on the Dock's Trash (needs Accessibility).
     @Pref("desktopEjectBadge") public var desktopEjectBadge = true
+    @Pref("desktopActivateOnClick") public var desktopActivateOnClick = false
     @Pref("desktopFoldersInTabs") public var desktopFoldersInTabs = false
     @Pref("desktopOpenMaximized") public var desktopOpenMaximized = false
 

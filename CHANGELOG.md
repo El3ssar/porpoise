@@ -12,7 +12,9 @@
   - **Clicking empty desktop space reveals the desktop,** as clicking the wallpaper does, following your Desktop & Dock setting. Under Stage Manager your windows go into the strip; click again to bring them back.
   - **Your disks are on the desktop,** in the top right corner as in Finder, following Finder's "Show these items on the desktop" choices. Eject, ⌘E, Move to Trash or dragging a disk to the Trash ejects it. The startup disk can't be ejected or trashed.
   - **Icons stay where you put them.** Dragging several icons moves them together and keeps their arrangement.
+  - Turn on **Use Porpoise as the desktop app** to show Porpoise menus when the active app has no visible windows. Desktop surfaces stay transparent across theme changes.
   - Optionally start Desktop Mode at login, show its menu-bar icon, and choose whether desktop folders open in new windows or tabs.
+- New browser windows open on the display under the pointer and reuse the previous window’s size and pane layout. The Places and Folders tabs have taller click targets.
 - **Disks are never moved or deleted by accident.** Anywhere in Porpoise, moving a disk, putting it in the Trash or deleting it is refused (including moving it to a server); the rest of the selection still goes. Trashing files together with disks trashes only the files.
 - **Recent Files sorts by when you last opened a file.** A new Last Opened column (Finder's "Date Last Opened") is the default sort, newest first, and Recent Files keeps its own sort instead of changing every folder's.
 - **Saved connections can be edited or removed** from their sidebar row's context menu.

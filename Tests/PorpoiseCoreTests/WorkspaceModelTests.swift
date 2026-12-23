@@ -23,7 +23,8 @@ import Testing
     }
 
     @Test func roundTripsThroughJSON() throws {
-        let layout = sample()
+        var layout = sample()
+        layout.maximized = true
         let data = try JSONEncoder().encode(Workspace(name: "Photos", layout: layout))
         let back = try JSONDecoder().decode(Workspace.self, from: data)
         #expect(back.layout == layout)
@@ -36,6 +37,7 @@ import Testing
         let layout = try JSONDecoder().decode(WindowLayout.self, from: Data(json.utf8))
         #expect(layout.tabs[0].secondary == nil && !layout.tabs[0].linked && !layout.tabs[0].primary.filterLocked)
         #expect(layout.panels == PanelLayout())
+        #expect(layout.maximized == nil)
     }
 
     @Test func badPaneSettingsAreDroppedNotFatal() throws {
