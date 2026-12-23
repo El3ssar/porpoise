@@ -9,12 +9,13 @@ minor=${version#*.}
 (( major > 15 || (major == 15 && ${minor%%.*} >= 4) )) || exit 1
 # Install and remove only with external data drives disconnected.
 disconnected() {
-    local list disk
+    local list disk mounts
     list=$(diskutil list external physical) || exit 2
     for disk in $(awk '/^\/dev\/disk[0-9]+ / {print $1}' <<<"$list"); do
         [[ $(diskutil info -plist "$disk" | plutil -extract WritableMedia raw -) == false ]] || exit 2
     done
-    if mount | grep -Eq ' \((volisle|extbridge),'; then exit 2; fi
+    mounts=$(mount) || exit 2
+    [[ -n $mounts && $mounts != *" (volisle,"* && $mounts != *" (extbridge,"* ]] || exit 2
 }
 disconnected
 id=app.porpoise.native.drives
@@ -31,13 +32,21 @@ for parent in /Applications /Library /Library/PrivilegedHelperTools /Library/Lau
     [[ ! -L "$parent" ]] || exit 3
 done
 installed() { launchctl print "system/$id.$1" >/dev/null 2>&1; }
+keep_app=false
+app_entries='^[[:xdigit:]]{64}  Applications/Porpoise[.]app/'
 verify() {
     for f in "${files[@]}"; do
+        if [[ $f == "$app" && $keep_app == true ]]; then continue; fi
         [[ ! -L $f && -e $f && $(stat -f %u "$f") == 0 ]] || exit 4
     done
     [[ ! -L "$helper/owner" && $(cat "$helper/owner") == "$id" ]] || exit 4
-    (cd / && shasum -a 256 --quiet -c "$helper/files.sha256")
+    if [[ $keep_app == true ]]; then
+        (cd / && grep -Ev "$app_entries" "$helper/files.sha256" | shasum -a 256 --quiet -c -)
+    else
+        (cd / && shasum -a 256 --quiet -c "$helper/files.sha256")
+    fi
     for item in "$app" "$setup" "$drivers/Volisle.app" "$drivers/ExtBridge.app"; do
+        if [[ $item == "$app" && $keep_app == true ]]; then continue; fi
         codesign --verify --deep --strict "$item"
     done
 }
@@ -80,13 +89,28 @@ case "${0##*/}" in
         ;;
     remove-porpoise)
         [[ $0 == "$helper/remove-porpoise" && $# == 0 ]] || exit 9
+        # A standalone replacement is outside the package's ownership.
+        # Leave it in place while still verifying every service component.
+        if [[ -L $app || ! -d $app || $(stat -f %u "$app") != 0 ]] ||
+            ! (cd / && grep -E "$app_entries" "$helper/files.sha256" | shasum -a 256 --quiet -c -) ||
+            ! codesign --verify --deep --strict "$app"; then
+            keep_app=true
+        fi
         verify
         stop
         # Quarantine the owned paths intact so an unexpected file is recoverable.
         saved=$(mktemp -d /private/var/root/PorpoiseRemoved.XXXXXXXX)
-        for f in "${files[@]}"; do mv "$f" "$saved/"; done
+        for f in "${files[@]}"; do
+            if [[ $f == "$app" && $keep_app == true ]]; then continue; fi
+            mv "$f" "$saved/"
+        done
         pkgutil --forget "$id" >/dev/null
-        echo 'Porpoise and its drive services were removed. Remove drive-service from Full Disk Access if listed.'
+        if [[ $keep_app == true ]]; then
+            echo 'Drive services removed. The main app was missing or changed and was left untouched.'
+        else
+            echo 'Porpoise and its drive services were removed.'
+        fi
+        echo 'Remove drive-service from Full Disk Access if listed.'
         ;;
     *) exit 10 ;;
 esac

@@ -1,4 +1,4 @@
-# Builds, signs and publishes a release: Porpoise-X.Y.Z.dmg plus Porpoise.dmg (the "latest" download link).
+# Build the full installer and retain the standalone DMG for existing Sparkle clients.
 # Runs when a vX.Y.Z tag is pushed, by hand from the Actions tab, or from release-on-merge.yml.
 name: Release
 on:
@@ -214,6 +214,15 @@ jobs:
       - name: Check the disk image
         run: scripts/check-release.sh "build/Porpoise-${{ steps.version.outputs.version }}.dmg"
 
+      - name: Build and verify the offline drive installer
+        env:
+          GH_TOKEN: ''
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          command -v 7zz >/dev/null || brew install sevenzip
+          scripts/filesystems/make-native-installer.sh build/Porpoise.app
+          (cd build && shasum -a 256 Porpoise.pkg > Porpoise.pkg.sha256)
+
       # Validate against the signed, stripped binaries that actually ship. Nothing
       # under build/symbols or Resources/HelperSymbols is copied into the app/DMG.
       - name: Archive matching crash symbols
@@ -277,6 +286,7 @@ jobs:
           V: ${{ steps.version.outputs.version }}
         run: |
           gh release create "v$V" \
+            build/Porpoise.pkg build/Porpoise.pkg.sha256 \
             "build/Porpoise-$V.dmg" build/Porpoise.dmg build/SHA256SUMS.txt build/appcast.xml build/helper-cdhash.txt \
             --target "$(git rev-parse HEAD)" --title "Porpoise $V" --notes-file build/notes.md --latest
 

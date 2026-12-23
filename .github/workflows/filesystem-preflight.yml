@@ -324,6 +324,7 @@ jobs:
           path: ${{ runner.temp }}/seed
       - name: Check native USB policy and setup without running a service
         run: |
+          python3 -B Tests/FilesystemEngines/native_removal_test.py
           clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
             -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
           "$RUNNER_TEMP/usb-policy"

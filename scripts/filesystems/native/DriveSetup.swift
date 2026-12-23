@@ -22,15 +22,17 @@ struct DriveSetup {
             try task.run()
             let data = try output.fileHandleForReading.readToEnd() ?? Data()
             task.waitUntilExit()
-            return task.terminationStatus == 0 && String(decoding: data, as: UTF8.self)
-                .split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "state = running" }
+            return task.terminationStatus == 0
+                && String(decoding: data, as: UTF8.self)
+                    .split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "state = running" }
         } catch { return false }
     }
 
     @MainActor static func uninstall() {
         let confirm = NSAlert()
         confirm.messageText = "Remove Porpoise and both drive services?"
-        confirm.informativeText = "Quit Porpoise, eject and disconnect external drives, then remove drive-service from Full Disk Access. Independently installed drivers will be left alone."
+        confirm.informativeText =
+            "Quit Porpoise, eject and disconnect external drives, then remove drive-service from Full Disk Access. Independently installed drivers will be left alone."
         confirm.addButton(withTitle: "Cancel")
         confirm.addButton(withTitle: "Remove Porpoise")
         guard confirm.runModal() == .alertSecondButtonReturn else { return }
@@ -38,9 +40,12 @@ struct DriveSetup {
         let command = #"do shell script "/Library/PrivilegedHelperTools/app.porpoise.native.drives/remove-porpoise" with administrator privileges"#
         let success = NSAppleScript(source: command)?.executeAndReturnError(&error) != nil && error == nil
         let result = NSAlert()
-        result.messageText = success ? "Porpoise was removed" : "Removal could not be confirmed"
-        result.informativeText = success ? "Remove drive-service from Full Disk Access if still listed." :
-            "Check that drives are disconnected and the installation is intact."
+        let keptApp = FileManager.default.fileExists(atPath: "/Applications/Porpoise.app")
+        let removed = keptApp ? "Drive support was removed. The changed Porpoise app was kept." : "Porpoise was removed"
+        result.messageText = success ? removed : "Removal could not be confirmed"
+        result.informativeText =
+            success
+            ? "Remove drive-service from Full Disk Access if still listed." : "Check that drives are disconnected and the installation is intact."
         result.runModal()
     }
 
