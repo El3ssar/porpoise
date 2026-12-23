@@ -104,21 +104,44 @@ static bool fixture(DADiskRef disk) {
 }
 
 
-static bool pristine(const char *path, size_t size, const char *pin) {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_EXCL);
-    if (fd < 0) return false;
+enum { IMAGE_MISMATCH = 8, ACCESS_DENIED = 21, IMAGE_UNREADABLE = 22 };
+
+static int readFailure(int error) {
+    return error == EACCES || error == EPERM ? ACCESS_DENIED : IMAGE_UNREADABLE;
+}
+
+static int verifyImage(const char *path, size_t size, const char *pin, bool exclusive) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (exclusive ? O_EXCL : 0));
+    if (fd < 0) return readFailure(errno);
     struct stat st;
     bool ok = !fstat(fd, &st) && S_ISBLK(st.st_mode);
     CC_SHA256_CTX hash;
     unsigned char data[65536], digest[CC_SHA256_DIGEST_LENGTH];
     ok = ok && CC_SHA256_Init(&hash);
-    for (size_t i = 0; ok && i < size; i += sizeof data)
-        ok = pread(fd, data, sizeof data, i) == sizeof data && CC_SHA256_Update(&hash, data, sizeof data);
+    for (size_t i = 0; ok && i < size; i += sizeof data) {
+        ssize_t count = pread(fd, data, sizeof data, i);
+        if (count != sizeof data) {
+            int failure = count < 0 ? readFailure(errno) : IMAGE_UNREADABLE;
+            close(fd);
+            return failure;
+        }
+        ok = CC_SHA256_Update(&hash, data, sizeof data);
+    }
     close(fd);
-    if (!ok || !CC_SHA256_Final(digest, &hash)) return false;
+    if (!ok || !CC_SHA256_Final(digest, &hash)) return IMAGE_UNREADABLE;
     char actual[65];
     for (size_t i = 0; i < sizeof digest; ++i) snprintf(actual + 2*i, 3, "%02x", digest[i]);
-    return !strcmp(actual, pin);
+    return strcmp(actual, pin) ? IMAGE_MISMATCH : 0;
+}
+
+typedef int (*ImageReader)(const char *, size_t, const char *, bool);
+static int verifyImages(const char *whole, const char *dev, bool exclusive, ImageReader reader) {
+    const char *framed = ntfs ? "2b3321ff64786a4e84dca36d8b52ceee464b4c014ac9e98ec9b86bdb20dad107"
+                              : "25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7";
+    const char *seed = ntfs ? "8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5"
+                            : "ef96dd97f9e4e2a241c5c2875d7836b0c27937fd9cf3186777c375032c4d0add";
+    int result = reader(whole, 68 << 20, framed, exclusive);
+    return result ? result : reader(dev, 64 << 20, seed, exclusive);
 }
 
 static char uidEnv[64], gidEnv[64], userEnv[256];
@@ -254,6 +277,19 @@ static bool confirmedGone(const char *point, const char *dev) {
 }
 #endif
 
+static int releaseOriginal(DADiskRef disk, const struct stat *console) {
+    if (!sameLabUser(console) || identity(disk, true) != matched) return 18;
+    DADiskUnmount(disk, kDADiskUnmountOptionDefault, done, NULL);
+    return waitForReply() ? 0 : 19;
+}
+
+static int verifyBeforeRelease(const char *whole, const char *source, DADiskRef disk,
+                               const struct stat *console, ImageReader reader,
+                               int (*release)(DADiskRef, const struct stat *)) {
+    int check = verifyImages(whole, source, false, reader);
+    return check ? check : release(disk, console);
+}
+
 int main(int argc, char **argv) {
 #ifdef PORPOISE_PACKAGE_TRIAL
     if (argc == 3 && !strcmp(argv[1], "check")) return checkApproval(argv[2]);
@@ -287,7 +323,8 @@ int main(int argc, char **argv) {
     DAUnregisterCallback(session, deferMount, NULL);
     sleep(5);
     DADiskRef disk = DADiskCreateFromBSDName(NULL, session, partition);
-    if (ntfs && disk && identity(disk, true) == matched) {
+    if (ntfs) {
+        if (!disk || identity(disk, true) != matched) return 18;
         CFDictionaryRef desc = DADiskCopyDescription(disk);
         CFURLRef path = desc ? CFDictionaryGetValue(desc, kDADiskDescriptionVolumePathKey) : NULL;
         char location[1024], source[64];
@@ -297,10 +334,17 @@ int main(int argc, char **argv) {
             statfs(location, &original) || strcmp(original.f_mntfromname, source) ||
             strcmp(original.f_fstypename, "ntfs") || !(original.f_flags & MNT_RDONLY)) return 18;
         CFRelease(desc);
-        fprintf(stderr, "Releasing original read-only NTFS mount\n");
-        if (!sameLabUser(&console) || identity(disk, true) != matched) return 18;
-        DADiskUnmount(disk, kDADiskUnmountOptionDefault, done, NULL);
-        if (!waitForReply()) return 19;
+        // Keep Apple's readable mount intact if the agent lacks device access
+        // or the fixture is not exact. Repeat exclusively after release.
+        DADiskRef originalParent = DADiskCopyWholeDisk(disk);
+        const char *name = originalParent ? DADiskGetBSDName(originalParent) : NULL;
+        char originalWhole[64], expectedSource[64];
+        if (!name || snprintf(originalWhole, sizeof originalWhole, "/dev/%s", name) >= (int)sizeof originalWhole ||
+            snprintf(expectedSource, sizeof expectedSource, "%ss1", originalWhole) >= (int)sizeof expectedSource ||
+            strcmp(expectedSource, source) || !sameLabUser(&console) || !fixture(disk)) return 18;
+        CFRelease(originalParent);
+        int check = verifyBeforeRelease(originalWhole, source, disk, &console, verifyImage, releaseOriginal);
+        if (check) return check;
         CFRelease(disk);
         sleep(2);
         disk = DADiskCreateFromBSDName(NULL, session, partition);
@@ -312,14 +356,10 @@ int main(int argc, char **argv) {
     snprintf(whole, sizeof whole, "/dev/%s", DADiskGetBSDName(parent));
     snprintf(dev, sizeof dev, "/dev/%s", partition);
     if (snprintf(expected, sizeof expected, "%ss1", whole) >= (int)sizeof expected || strcmp(expected, dev)) return 7;
-    const char *framed = ntfs ? "2b3321ff64786a4e84dca36d8b52ceee464b4c014ac9e98ec9b86bdb20dad107"
-                              : "25b2cb4d241a9be8a59502360237f27d7483baa99d235c7ce0925130d333fbc7";
-    const char *seed = ntfs ? "8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5"
-                            : "ef96dd97f9e4e2a241c5c2875d7836b0c27937fd9cf3186777c375032c4d0add";
-    if (!pristine(whole, 68 << 20, framed) || !pristine(dev, 64 << 20, seed)) {
-        fprintf(stderr, "Could not verify both pristine images\n");
-        return 8;
-    }
+    int result = verifyImages(whole, dev, true, verifyImage);
+    // After release a failed exclusive check means the media is no longer
+    // trusted. Do not select any driver for it, even for an automatic retry.
+    if (result) return ntfs ? 23 : result;
     const char *point = ntfs ? "/Volumes/PorpoiseWindows" : "/Volumes/PorpoiseExt";
     const char *fs = ntfs ? "volisle" : "extbridge";
     const char *options = ntfs ? "volisle-rw,nodev,nosuid,noexec" : "nodev,nosuid,noexec";

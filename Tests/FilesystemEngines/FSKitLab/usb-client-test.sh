@@ -9,6 +9,10 @@ for script in "$src"/Package/*.sh "$src"/Package/*.command; do bash -n "$script"
 clang -target arm64-apple-macos15.4 -Wall -Wextra -Werror -DPORPOISE_PACKAGE_TRIAL \
     -framework DiskArbitration -framework CoreFoundation -framework IOKit \
     "$src/USBApproval.c" -o service-check
+clang -target arm64-apple-macos15.4 -Wall -Wextra -Werror -DPORPOISE_PACKAGE_TRIAL \
+    -framework DiskArbitration -framework CoreFoundation -framework IOKit \
+    "$src/ImageVerificationTest.c" -o image-test
+./image-test
 swiftc -parse-as-library -target arm64-apple-macos15.4 "$src/Package/DriveSetup.swift" -o setup-check
 mkdir client-test
 cd client-test
