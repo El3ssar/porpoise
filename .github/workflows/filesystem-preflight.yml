@@ -322,6 +322,14 @@ jobs:
         with:
           name: ${{ needs.windows-seed.outputs.image }}
           path: ${{ runner.temp }}/seed
+      - name: Check native USB policy and setup without running a service
+        run: |
+          clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
+            -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
+          "$RUNNER_TEMP/usb-policy"
+          for source in scripts/filesystems/native/*.swift; do
+            swiftc -parse-as-library -typecheck -target arm64-apple-macos15.4 "$source"
+          done
       - name: Exercise candidate source code on separate unmounted images
         id: providers
         shell: bash

@@ -54,6 +54,17 @@ def generate(work, root):
     features = "none,has_journal,extent,filetype,metadata_csum,64bit,flex_bg,sparse_super,large_file,huge_file,dir_nlink,extra_isize"
     subprocess.run([BASE / "test-tools/mke2fs", "-q", "-F", "-t", "ext4", "-O", features,
                     "-I", "256", "-b", "4096", seed], cwd=work, check=True, timeout=30)
+    # Exercise the actual product parser before any driver modifies either seed.
+    tests = Path(__file__).resolve().parent
+    native = tests.parents[1] / "scripts/filesystems/native"
+    checks = work / "native"
+    checks.mkdir()
+    windows = root / "seed/seed.ntfs"
+    require(digest(windows) == os.environ["SEED_DIGEST"])
+    subprocess.run(["bash", native / "build-screen.sh", BASE / "cache/ntfs.tgz"],
+                   cwd=checks, check=True, timeout=150)
+    subprocess.run(["python3", "-B", tests / "native_screen_test.py", checks / "screen", windows, seed],
+                   cwd=checks, check=True, timeout=60)
     return {
         "ntfs": exercise(work, root, "ntfs", root / "seed/seed.ntfs", os.environ["SEED_DIGEST"]),
         "ext4": exercise(work, root, "ext4", seed, digest(seed)),
