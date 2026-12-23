@@ -49,6 +49,18 @@ def hosted_mac(environment=None, system=None, machine=None, model=None):
     require(model.startswith("VirtualMac"), "Runtime smoke checks refuse physical Macs, including the developer machine.")
 
 
+def packaged(tag):
+    return tuple(map(int, tag[1:].split("."))) >= (0, 20, 0)
+
+
+def feed_name(tag):
+    return "packages.xml" if packaged(tag) else "appcast.xml"
+
+
+def checksum_name(tag):
+    return "Porpoise.pkg.sha256" if packaged(tag) else "SHA256SUMS.txt"
+
+
 def validate_release(release, tag, revision):
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Use an exact vX.Y.Z release tag.")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "Invalid expected source revision.")
@@ -57,33 +69,38 @@ def validate_release(release, tag, revision):
     names = [asset["name"] for asset in release["assets"]]
     require(len(names) == len(set(names)), "Release has duplicate asset names.")
     assets = {asset["name"]: asset for asset in release["assets"]}
-    dmg = f"Porpoise-{tag[1:]}.dmg"
-    for name in [dmg, "SHA256SUMS.txt", "appcast.xml", "helper-cdhash.txt"]:
+    filename = "Porpoise.pkg" if packaged(tag) else f"Porpoise-{tag[1:]}.dmg"
+    for name in [filename, checksum_name(tag), feed_name(tag), "helper-cdhash.txt"]:
         require(name in assets, f"Release asset missing: {name}")
-    asset = assets[dmg]
-    require(re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest", "")), "DMG has no GitHub SHA-256 digest.")
-    require(1_000_000 < asset["size"] < 512_000_000, "Unexpected DMG size.")
-    require(asset["browser_download_url"] == f"https://github.com/{REPOSITORY}/releases/download/{tag}/{dmg}",
-            "DMG URL does not belong to the exact expected release.")
+    if packaged(tag):
+        require("appcast.xml" in assets and f"Porpoise-{tag[1:]}.dmg" in assets, "Missing standalone migration feed or image.")
+    asset = assets[filename]
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest", "")), "Update has no GitHub SHA-256 digest.")
+    require(1_000_000 < asset["size"] < 512_000_000, "Unexpected Update size.")
+    require(asset["browser_download_url"] == f"https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}",
+            "Update URL does not belong to the exact expected release.")
     return asset
 
 
 def validate_downloads(directory, asset, tag):
-    dmg = directory / asset["name"]
-    digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
-    require(dmg.stat().st_size == asset["size"] and asset["digest"] == "sha256:" + digest,
-            "Downloaded DMG does not match GitHub asset identity.")
-    manifest = (directory / "SHA256SUMS.txt").read_text().split()
+    download = directory / asset["name"]
+    digest = hashlib.sha256(download.read_bytes()).hexdigest()
+    require(download.stat().st_size == asset["size"] and asset["digest"] == "sha256:" + digest,
+            "Downloaded Update does not match GitHub asset identity.")
+    manifest = (directory / checksum_name(tag)).read_text().split()
     require(len(manifest) == 2 and manifest[0] == digest and manifest[1] in {asset["name"], "build/" + asset["name"]},
-            "Checksum manifest does not identify the exact DMG.")
+            "Checksum manifest does not identify the exact Update.")
     require(re.fullmatch(r"[0-9a-f]{40}", (directory / "helper-cdhash.txt").read_text().strip()),
             "Malformed helper code hash.")
-    item = ET.fromstring((directory / "appcast.xml").read_bytes()).find("channel/item")
+    item = ET.fromstring((directory / feed_name(tag)).read_bytes()).find("channel/item")
     require(item is not None and item.findtext(SPARKLE + "version") == tag[1:]
             and item.findtext(SPARKLE + "shortVersionString") == tag[1:], "Appcast version mismatch.")
     enclosure = item.find("enclosure")
     require(enclosure is not None and enclosure.get("url") == asset["browser_download_url"]
             and enclosure.get("length") == str(asset["size"]), "Appcast asset mismatch.")
+    if packaged(tag):
+        require(enclosure.get(SPARKLE + "installationType") == "package"
+                and item.findtext(SPARKLE + "minimumSystemVersion") == "15.4", "Wrong package update policy.")
     signature = enclosure.get(SPARKLE + "edSignature", "")
     require(len(base64.b64decode(signature, validate=True)) == 64, "Malformed update signature.")
     return signature
@@ -228,10 +245,10 @@ def smoke(tag, out):
         result["asset_id"], result["digest"] = asset["id"], asset["digest"]
         with tempfile.TemporaryDirectory(prefix="porpoise-published-") as temporary:
             work = Path(temporary)
-            for name in [asset["name"], "SHA256SUMS.txt", "appcast.xml", "helper-cdhash.txt"]:
+            for name in [asset["name"], checksum_name(tag), feed_name(tag), "helper-cdhash.txt"]:
                 run("gh", "release", "download", tag, "--repo", REPOSITORY, "--pattern", name, "--dir", work)
             signature = validate_downloads(work, asset, tag)
-            for name in ["SHA256SUMS.txt", "appcast.xml", "helper-cdhash.txt"]:
+            for name in [checksum_name(tag), feed_name(tag), "helper-cdhash.txt"]:
                 (out / name).write_bytes((work / name).read_bytes())
             record("release tag, asset SHA-256 and appcast identity")
             run("swift", ROOT / "scripts/sparkle-sign.swift", "verify", PUBLIC_KEY, signature, work / asset["name"], timeout=90)
@@ -239,10 +256,21 @@ def smoke(tag, out):
             mount = work / "mount"; mount.mkdir()
             attached = False
             try:
-                run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, work / asset["name"], timeout=90)
-                attached = True
+                if packaged(tag):
+                    run("pkgutil", "--expand-full", work / asset["name"], work / "expanded", timeout=90)
+                    source = work / "expanded/Payload/Applications"
+                    info = plistlib.loads((source / "Porpoise.app/Contents/Info.plist").read_bytes())
+                    require(info.get("SUFeedURL") == f"https://github.com/{REPOSITORY}/releases/latest/download/packages.xml",
+                            "Installed app would return to the standalone feed.")
+                    for name in ("Porpoise Drive Setup.app", "Porpoise Drivers/Volisle.app", "Porpoise Drivers/ExtBridge.app"):
+                        run("codesign", "--verify", "--deep", "--strict", source / name)
+                    record("bundled setup and both signed drive providers")
+                else:
+                    run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, work / asset["name"], timeout=90)
+                    attached = True
+                    source = mount
                 app = work / "Porpoise.app"
-                run("ditto", mount / "Porpoise.app", app)
+                run("ditto", source / "Porpoise.app", app)
                 validate_bundle(app, tag)
                 run("codesign", "--verify", "--deep", "--strict", app)
                 helper = subprocess.run(["codesign", "--display", "--verbose=4",

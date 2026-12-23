@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 if ! xcodebuild -version >/dev/null 2>&1; then export DEVELOPER_DIR=/Library/Developer/CommandLineTools; fi
 CONFIG=${CONFIG:-release}
 APP=build/Porpoise.app
+FEED=appcast.xml
+if [[ ${PORPOISE_FULL_INSTALLER:-0} == 1 ]]; then FEED=packages.xml; fi
 BUNDLE_ID=app.porpoise.Porpoise
 APP_NAME=Porpoise
 DESKTOP_PROTOTYPE=0
@@ -181,7 +183,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSLocalNetworkUsageDescription</key><string>Porpoise shows the file servers and shared folders on your network.</string>
   <key>NSBonjourServices</key><array><string>_smb._tcp</string><string>_afpovertcp._tcp</string><string>_sftp-ssh._tcp</string><string>_ssh._tcp</string><string>_ftp._tcp</string><string>_webdav._tcp</string><string>_webdavs._tcp</string><string>_nfs._tcp</string></array>
-  <key>SUFeedURL</key><string>https://github.com/El3ssar/porpoise/releases/latest/download/appcast.xml</string>
+  <key>SUFeedURL</key><string>https://github.com/El3ssar/porpoise/releases/latest/download/$FEED</string>
   <key>SUPublicEDKey</key><string>qctcUgleVjfezZBkULIqbQreyx/ft6H2ywz3R8KDLvc=</string>
   <key>SUEnableAutomaticChecks</key><true/>
   ${GOOGLE_KEYS}

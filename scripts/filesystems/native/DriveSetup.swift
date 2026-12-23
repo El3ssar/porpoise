@@ -95,6 +95,21 @@ struct DriveSetup {
         guard getuid() >= 501, geteuid() == getuid() else { return }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        let pause = "/private/var/db/app.porpoise.drives.paused"
+        if FileManager.default.fileExists(atPath: pause) {
+            app.activate(ignoringOtherApps: true)
+            let question = NSAlert()
+            question.messageText = "Automatic mounting is paused"
+            question.informativeText =
+                "Resume to mount supported NTFS and ext4 drives read/write on their next connection, even with Porpoise closed."
+            question.addButton(withTitle: "Keep Paused")
+            question.addButton(withTitle: "Resume…")
+            if question.runModal() == .alertSecondButtonReturn {
+                let command = #"do shell script "/bin/rm -f /private/var/db/app.porpoise.drives.paused" with administrator privileges"#
+                var error: NSDictionary?
+                _ = NSAppleScript(source: command)?.executeAndReturnError(&error)
+            }
+        }
         for (_, name, _) in expected {
             let url = URL(fileURLWithPath: directory + name + ".app")
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
@@ -154,10 +169,15 @@ struct DriveSetup {
             }
             app.activate(ignoringOtherApps: true)
             let panel = NSAlert()
+            let paused = FileManager.default.fileExists(atPath: pause)
             panel.messageText = ready ? "Both file system extensions are enabled" : "Set up Porpoise drive support"
+            if paused {
+                panel.messageText = "Automatic mounting is paused"
+                lines.append("Reopen Porpoise Drive Setup to resume.")
+            }
             panel.informativeText =
                 lines.joined(separator: "\n")
-                + "\n\nApproved USB drives mount read/write automatically even with Porpoise closed. Both drivers can lose recent saves after a sync error. Keep backups.\n\nAllow removable volume access for drive-service. If macOS only offers Full Disk Access, add /Library/PrivilegedHelperTools/app.porpoise.native.drives/drive-service there. After an upgrade you may need to remove and re-add it."
+                + "\n\nWhen enabled and unpaused, supported USB drives mount read/write even with Porpoise closed. Both drivers can lose recent saves after a sync error. Keep backups.\n\nAllow removable volume access for drive-service. If macOS only offers Full Disk Access, add /Library/PrivilegedHelperTools/app.porpoise.native.drives/drive-service there. After an upgrade you may need to remove and re-add it."
             if ready {
                 panel.addButton(withTitle: "Done")
                 panel.addButton(withTitle: "Uninstall Porpoise…")

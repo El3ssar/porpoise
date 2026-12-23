@@ -47,6 +47,37 @@ class ReleaseIdentityTests(unittest.TestCase):
         self.assertEqual(smoke.validate_release(self.release, TAG, REVISION), self.asset)
         self.assertEqual(smoke.validate_downloads(self.root, self.asset, TAG), self.signature)
 
+    def test_package_feed_for_existing_users(self):
+        tag = "v0.20.0"
+        package = self.root / "Porpoise.pkg"
+        package.write_bytes(self.data)
+        url = f"https://github.com/{smoke.REPOSITORY}/releases/download/{tag}/Porpoise.pkg"
+        asset = dict(self.asset, name=package.name, browser_download_url=url)
+        release = dict(self.release, tag_name=tag, assets=[asset, {"name": "Porpoise.pkg.sha256"}, {"name": "packages.xml"}, {"name": "Porpoise-0.20.0.dmg"},
+                                                          {"name": "appcast.xml"}, {"name": "helper-cdhash.txt"}])
+        (self.root / "Porpoise.pkg.sha256").write_text(self.digest + "  Porpoise.pkg\n")
+        feed = subprocess.check_output(["python3", smoke.ROOT / "scripts/make-appcast.py",
+                                        tag[1:], package, url, self.signature], text=True)
+        path = self.root / "packages.xml"
+        path.write_text(feed)
+        self.assertEqual(smoke.validate_release(release, tag, REVISION), asset)
+        self.assertEqual(smoke.validate_downloads(self.root, asset, tag), self.signature)
+        for invalid in [feed.replace("Porpoise.pkg", "Porpoise.dmg"), feed.replace("15.4", "15.0"),
+                        feed.replace('installationType="package"', 'installationType="application"')]:
+            path.write_text(invalid)
+            with self.assertRaises(ValueError):
+                smoke.validate_downloads(self.root, asset, tag)
+
+    def test_standalone_migration_feed_uses_app_installer(self):
+        image = self.root / "Porpoise-0.20.0.dmg"
+        image.write_bytes(self.data)
+        url = f"https://github.com/{smoke.REPOSITORY}/releases/download/v0.20.0/{image.name}"
+        feed = subprocess.check_output(["python3", smoke.ROOT / "scripts/make-appcast.py",
+                                        "0.20.0", image, url, self.signature])
+        enclosure = smoke.ET.fromstring(feed).find("channel/item/enclosure")
+        self.assertEqual(enclosure.get("url"), url)
+        self.assertEqual(enclosure.get(smoke.SPARKLE + "installationType"), "application")
+
     def test_wrong_release_or_nonstable_publication_fails(self):
         for changes in [{"tag_name": "v0.19.3"}, {"draft": True}, {"prerelease": True}]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):

@@ -248,8 +248,8 @@ draws and wires things up (see `docs/ARCHITECTURE.md`). Behaviour should follow 
 ## Releasing (maintainers)
 
 Releases are built, signed and published by GitHub Actions (`.github/workflows/release.yml`). Each one uploads
-`Porpoise-X.Y.Z.dmg`, `Porpoise.dmg` (what the website's download button points to), `SHA256SUMS.txt` and
-`appcast.xml` (the in-app update feed). Installed copies offer the update within a day.
+`Porpoise.pkg` (the website download), `Porpoise.pkg.sha256`, the standalone migration images
+`Porpoise-X.Y.Z.dmg` and `Porpoise.dmg`, `SHA256SUMS.txt` and both Sparkle feeds.
 Matching app crash symbols are retained separately as an Actions artifact; see
 [`docs/CRASH-SYMBOLS.md`](docs/CRASH-SYMBOLS.md) for retention, verification, the current
 legacy-helper symbol gap and a non-publishing release workflow rehearsal.
@@ -303,9 +303,10 @@ Two keys, both kept in `.signing/` (git-ignored) and in repository secrets:
 Keep a backup of `.signing/` somewhere safe. It holds the only copies of both private keys: without them, existing
 installs can't be updated.
 
-Each release also publishes `appcast.xml`, Sparkle's update feed, which `scripts/make-appcast.py` writes from the
-release notes. Porpoise reads it from `releases/latest/download/appcast.xml`, once a day (Settings › General) or with
-*Porpoise › Check for Updates…*.
+Build the package first with the app on `packages.xml`. Sign the package with the Sparkle key,
+then embed it and its signature in a separately re-signed standalone app on `appcast.xml`.
+Standalone users receive that app via the DMG and finish setup in macOS Installer. Package
+installs receive the full package on subsequent updates. Keep both feeds in every release.
 
 ### Website
 

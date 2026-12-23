@@ -51,6 +51,39 @@ codesign() { return 0; }
             service.write_bytes(b"changed")
             self.assertNotEqual(check().returncode, 0)
 
+    def test_legacy_migration(self):
+        verify = SOURCE[SOURCE.index("verify_legacy()"):SOURCE.index("stop_legacy()")]
+        script = """
+set -eu
+legacy=app.porpoise.drives
+old_job=job
+old_tools=tools
+stat() { echo 0; }
+pgrep() { return "$worker"; }
+pkgutil() {
+    echo Library/LaunchDaemons/$legacy.plist
+    echo Library/PrivilegedHelperTools/$legacy/drive-service
+    return "$receipt_status"
+}
+worker=$1
+receipt_status=$2
+""" + verify + "\nverify_legacy"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "tools").mkdir()
+            job = root / "job"
+            job.write_bytes((Path(__file__).resolve().parents[2] / "scripts/filesystems/app.porpoise.drives.plist").read_bytes())
+
+            def check(worker="1", receipt="0"):
+                return subprocess.run(["/bin/bash", "-c", script, "test", worker, receipt], cwd=root).returncode
+
+            self.assertEqual(check(), 0)
+            self.assertEqual(check(worker="0"), 2)
+            self.assertEqual(check(worker="2"), 2)
+            self.assertEqual(check(receipt="1"), 7)
+            job.write_bytes(b"other service")
+            self.assertEqual(check(), 7)
+
     def test_mount_listing(self):
         fn = SOURCE[SOURCE.index("disconnected()"):SOURCE.index("\ndisconnected\n")]
         for listing, expected in [('echo root', 0), ('return 1', 2), ('echo ""', 2),

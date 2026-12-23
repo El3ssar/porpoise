@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 repo=$PWD
 app=${1:-"$repo/build/Porpoise.app"}
-if [[ $# == 0 ]]; then scripts/make-app.sh; fi
+if [[ $# == 0 ]]; then PORPOISE_FULL_INSTALLER=1 scripts/make-app.sh; fi
 mkdir -p build
 app=$(cd "$app" && pwd -P)
 work=$(mktemp -d "$repo/build/installer.XXXXXXXX")

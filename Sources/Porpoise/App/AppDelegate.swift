@@ -145,6 +145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         prepareBrowser()
         DispatchQueue.main.async { AppAutomation.shared.start() }
         Updates.shared.start()
+        if !Settings.isTesting {
+            DispatchQueue.main.async { DriveInstaller.offer() }
+        }
         PrivilegedHelper.migrateFromLoginItems()
         // After the windows are up, so the question has something behind it.
         if !Settings.isTesting { DispatchQueue.main.async { [weak self] in self?.offerRecovery() } }

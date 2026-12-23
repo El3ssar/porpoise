@@ -3,29 +3,26 @@ import AppKit
 extension MainWindowController {
     @objc func showDriveMounting(_ sender: Any?) {
         guard let window else { return }
+        if DriveInstaller.package != nil {
+            DriveInstaller.offer()
+            return
+        }
+        let setup = URL(fileURLWithPath: "/Applications/Porpoise Drive Setup.app")
+        let service = "/Library/PrivilegedHelperTools/app.porpoise.native.drives/drive-service"
+        let files = FileManager.default
+        if files.isExecutableFile(atPath: service), files.fileExists(atPath: setup.path) {
+            NSWorkspace.shared.openApplication(at: setup, configuration: .init()) { _, error in
+                if let error {
+                    DispatchQueue.main.async { NSApp.presentError(error) }
+                }
+            }
+            return
+        }
         let alert = NSAlert()
         alert.icon = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
-        let marker = "/private/var/db/app.porpoise.drives.paused"
-        let files = FileManager.default
-        let installed = files.isExecutableFile(atPath: "/Library/PrivilegedHelperTools/app.porpoise.drives/drive-service")
-        let paused = files.fileExists(atPath: marker)
-        alert.messageText = "NTFS and ext4 mounting is awaiting verification"
-        let status: String
-        if !installed {
-            status =
-                "Porpoise could not verify the installed service. An older service may still be running and writing to USB drives even if its files are missing or inaccessible. Keep important drives disconnected until you verify the service."
-        } else if paused {
-            status =
-                "A pause marker is present. Previously mounted drives remain connected. An older service may ignore the marker and still write to USB drives. Keep important drives disconnected until the service is verified."
-        } else {
-            status =
-                "An older installed service may still write to USB drives even when Porpoise is closed. Keep important drives disconnected until you verify the installed service."
-        }
-        alert.informativeText = """
-            This build does not mount NTFS or ext4 drives. Checking an ext4 header alone cannot guarantee safe access without journal replay.
-
-            \(status)
-            """
+        alert.messageText = "Porpoise Drive Setup is unavailable"
+        alert.informativeText =
+            "Eject and disconnect external drives, then install Porpoise.pkg to add NTFS and ext4 support. An older drive service may still be running."
         alert.addButton(withTitle: "Done")
         alert.beginSheetModal(for: window)
     }

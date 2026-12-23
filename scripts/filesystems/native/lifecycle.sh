@@ -15,6 +15,7 @@ disconnected() {
         [[ $(diskutil info -plist "$disk" | plutil -extract WritableMedia raw -) == false ]] || exit 2
     done
     mounts=$(mount) || exit 2
+    [[ $mounts != *" on /Volumes/Porpoise-"* ]] || exit 2
     [[ -n $mounts && $mounts != *" (volisle,"* && $mounts != *" (extbridge,"* ]] || exit 2
 }
 disconnected
@@ -32,6 +33,46 @@ for parent in /Applications /Library /Library/PrivilegedHelperTools /Library/Lau
     [[ ! -L "$parent" ]] || exit 3
 done
 installed() { launchctl print "system/$id.$1" >/dev/null 2>&1; }
+# Only migrate a standalone app signed with the original release identity.
+standalone() {
+    [[ ! -L "$app" && -d "$app" ]] &&
+        codesign --verify --deep --strict '-R=identifier "app.porpoise.Porpoise" and certificate leaf = H"1e0a5bb754ab01da789b61f511f45a6c1a91aee2"' "$app"
+}
+legacy=app.porpoise.drives
+old_job=/Library/LaunchDaemons/$legacy.plist
+old_tools=/Library/PrivilegedHelperTools/$legacy
+legacy_present() {
+    [[ -e $old_job || -L $old_job || -e $old_tools || -L $old_tools ]] ||
+        launchctl print "system/$legacy" >/dev/null 2>&1
+}
+verify_legacy() {
+    [[ -f $old_job && ! -L $old_job && -d $old_tools && ! -L $old_tools &&
+       $(stat -f %u "$old_job") == 0 && $(stat -f %u "$old_tools") == 0 ]] || exit 7
+    [[ $(shasum -a 256 "$old_job" | awk '{print $1}') == 792a9492890473f5fadb70630d7b9cfbbc540840f2fac48b79ecfa0b6b162f98 ]] || exit 7
+    local receipt
+    receipt=$(pkgutil --files "$legacy") || exit 7
+    grep -Fxq "Library/LaunchDaemons/$legacy.plist" <<<"$receipt" || exit 7
+    grep -Fxq "Library/PrivilegedHelperTools/$legacy/drive-service" <<<"$receipt" || exit 7
+    if pgrep -x 'ntfs-3g|fuse2fs' >/dev/null; then exit 2; else [[ $? == 1 ]] || exit 2; fi
+}
+stop_legacy() {
+    if ! legacy_present; then return; fi
+    verify_legacy
+    if launchctl print "system/$legacy" >/dev/null 2>&1; then
+        launchctl bootout "system/$legacy"
+    fi
+    if launchctl print "system/$legacy" >/dev/null 2>&1; then exit 7; fi
+    disconnected
+    verify_legacy
+}
+retire_legacy() {
+    if ! legacy_present; then return; fi
+    verify_legacy
+    local archive
+    archive=$(mktemp -d /private/var/root/PorpoiseLegacy.XXXXXXXX)
+    mv "$old_job" "$old_tools" "$archive/"
+    pkgutil --forget "$legacy" >/dev/null
+}
 keep_app=false
 app_entries='^[[:xdigit:]]{64}  Applications/Porpoise[.]app/'
 verify() {
@@ -60,27 +101,38 @@ stop() {
 case "${0##*/}" in
     preinstall)
         [[ $3 == / ]] || exit 6
-        for other in /Applications/{ExtBridge,Volisle}.app /Library/LaunchDaemons/app.porpoise.drives.plist; do
+        for other in /Applications/{ExtBridge,Volisle}.app; do
             if [[ -e "$other" || -L "$other" ]]; then echo "Independent installation detected, keeping it unchanged." >&2; exit 7; fi
         done
+        if legacy_present; then verify_legacy; fi
         if [[ -e $helper/owner ]]; then
             pkgutil --pkg-info "$id" >/dev/null
             verify
             stop
         else
             for fs in ntfs ext4; do if installed "$fs"; then exit 8; fi; done
-            for f in "${files[@]}"; do [[ ! -e $f && ! -L $f ]] || exit 8; done
+            for f in "${files[@]}"; do
+                if [[ $f == "$app" && -e $app ]]; then standalone || exit 8; continue; fi
+                [[ ! -e $f && ! -L $f ]] || exit 8
+            done
         fi
         ;;
     postinstall)
         [[ $3 == / ]] || exit 6
         verify
+        stop_legacy
         for fs in ntfs ext4; do
             if ! launchctl bootstrap system "/Library/LaunchDaemons/$id.$fs.plist"; then
                 if [[ $fs == ext4 ]]; then launchctl bootout "system/$id.ntfs"; fi
                 exit 11
             fi
         done
+        # Leave the old files and receipt intact until both jobs load. A
+        # failed activation can be retried by running the same package again.
+        for fs in ntfs ext4; do
+            if ! installed "$fs"; then stop; exit 11; fi
+        done
+        retire_legacy
         user=$(stat -f %u /dev/console)
         if [[ $user -ge 501 ]]; then
             launchctl asuser "$user" sudo -n -u "#$user" -- /usr/bin/open "$setup" --args --initialize-provider ||

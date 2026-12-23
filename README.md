@@ -23,25 +23,13 @@ with light and dark appearances, built-in colour themes and a choice of icon the
 
 ## Install
 
-1. Download [**Porpoise.dmg**](https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.dmg) (or pick a version on the [releases page](https://github.com/El3ssar/porpoise/releases)).
-2. Open it and drag **Porpoise** onto **Applications**.
-3. Open Porpoise. Because Porpoise isn't signed through Apple's paid developer program, macOS blocks it the first
-   time: open **System Settings › Privacy & Security**, scroll to *"Porpoise was blocked…"* and click **Open Anyway**
-   ([each step, with pictures](https://porpoise.dev/install/)).
-   You only do this once. (Terminal alternative: `xattr -dr com.apple.quarantine /Applications/Porpoise.app`.)
-4. Porpoise opens straight to your home folder, with a short welcome that offers **Full Disk Access** (every folder,
-   including the Trash). Anything else is asked for the first time it's needed: **App Management** when you first move
-   or delete an app, **Administrator Actions** (a small "Porpoise Helper", installed with one password) the first time
-   you change a system-owned item such as an App Store app in the Trash, and **Local Network** when you first open Network.
-   All of them are listed in *Porpoise › Permissions…* (Settings › System).
+Already using Porpoise? Eject and disconnect external drives, then choose **Porpoise › Check for Updates…**. The update includes the app and both drive services. When a standalone copy relaunches, choose **Open Installer**. Approve the administrator prompt and follow Drive Setup.
 
-Requirements: a Mac with Apple Silicon and **macOS 15 Sequoia or newer**. Everything Porpoise needs is inside the
-app; nothing else to install. (Android phones need Google's adb tool, which Porpoise downloads for you from
-*Settings › System* if you want it.)
+1. On Apple silicon with macOS 15.4 or newer, download [**Porpoise.pkg**](https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg). Disconnect external drives and run the installer. If macOS blocks it, see the [installation guide](https://porpoise.dev/install/).
+2. In **Porpoise Drive Setup**, enable Volisle (NTFS) and ExtBridge (ext4) in File System Extensions. Allow removable volume access for the drive service as prompted. If macOS offers only Full Disk Access, follow the instructions in Drive Setup. Reopen it from **Tools › Automatic Drive Mounting…**.
+3. Connect a healthy, supported USB drive. Finder and other apps can read and write it even when Porpoise is closed. **Keep backups.** Both drivers can lose recent saves after a sync error. Eject in Finder before disconnecting.
 
-Updates: Porpoise checks once a day and updates itself in place: one click, it installs and relaunches, and your
-permissions stay. Turn the daily check (or fully automatic updates) on or off in Settings › General, or check any time
-with *Porpoise › Check for Updates…*.
+To remove the app and both services, disconnect external drives, quit Porpoise and use **Uninstall Porpoise** in Porpoise Drive Setup. Remove the drive service from Full Disk Access if listed. The DMG includes the same installer for upgrades from older standalone copies.
 
 ## Features
 

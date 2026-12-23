@@ -2,6 +2,11 @@
 
 ## 0.20.0
 
+- **Before updating, eject and disconnect external drives.** The full installer requires Apple silicon, macOS 15.4 or later and administrator approval. If updating a standalone copy, choose **Open Installer** when Porpoise relaunches. The installer is included. Reconnect drives after setup.
+- **NTFS and ext4 are included.** Follow Porpoise Drive Setup to enable the two file system extensions and grant drive access. Supported healthy USB drives mount read/write for Finder and other apps even when Porpoise is closed. Open Tools › Automatic Drive Mounting to return to setup.
+- **Keep backups.** Both bundled drivers can lose recent saves after a sync error. Eject drives before unplugging them.
+- Faster filename and content search, folder exclusions, and improved recovery for interrupted transfers.
+
 - **Desktop Mode (experimental, off until you turn it on).** Porpoise can show your Desktop folder as the desktop itself, with Porpoise's icons, menus, selection, Quick Look and drag and drop. Turn it on in Settings › Advanced.
   - **It works with Stage Manager on or off.** There is nothing to set up first: while it's on, Porpoise hides Finder's own desktop icons and widgets so nothing shows twice. Turning it off, or quitting Porpoise, puts back exactly what you had, even after a crash.
   - **Clicking empty desktop space reveals the desktop,** as clicking the wallpaper does, following your Desktop & Dock setting. Under Stage Manager your windows go into the strip; click again to bring them back.

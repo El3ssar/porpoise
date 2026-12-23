@@ -9,38 +9,18 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     static let shared = Updates()
     private var controller: SPUStandardUpdaterController?
 
-    // The full installer verifies the app together with the services on
-    // upgrade and removal. Sparkle's standalone DMG would break that receipt.
-    private let managedByInstaller =
-        Bundle.main.bundleURL.resolvingSymlinksInPath().path == "/Applications/Porpoise.app"
-        && FileManager.default.fileExists(atPath: "/Library/PrivilegedHelperTools/app.porpoise.native.drives/owner")
-
     /// Test instances don't update themselves unless given a feed to test against (PORPOISE_UPDATE_FEED).
     /// Only test instances: a release always checks the feed it was built with.
     private var feedOverride: String? { Settings.isTesting ? TestEnvironment.updateFeed.value() : nil }
 
     func start() {
-        guard !managedByInstaller, controller == nil, !Settings.isTesting || feedOverride != nil else { return }
+        guard controller == nil, !Settings.isTesting || feedOverride != nil else { return }
         controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
     }
 
     var isAvailable: Bool { controller != nil }
 
-    @objc func checkForUpdates(_ sender: Any?) {
-        guard managedByInstaller else {
-            controller?.checkForUpdates(sender)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Update Porpoise and drive support together"
-        alert.informativeText =
-            "Use the Porpoise.pkg installer from a newer release. Eject and disconnect external drives, then quit Porpoise before installing. The standalone app update leaves drive support behind."
-        alert.addButton(withTitle: "View Releases")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: "https://github.com/El3ssar/porpoise/releases") {
-            NSWorkspace.shared.open(url)
-        }
-    }
+    @objc func checkForUpdates(_ sender: Any?) { controller?.checkForUpdates(sender) }
 
     /// Check once a day, in the background.
     var automaticallyChecks: Bool {
