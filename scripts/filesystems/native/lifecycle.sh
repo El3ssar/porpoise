@@ -156,6 +156,10 @@ case "${0##*/}" in
             if [[ $f == "$app" && $keep_app == true ]]; then continue; fi
             mv "$f" "$saved/"
         done
+        for fs in ntfs ext4; do
+            file="/private/var/run/$id.$fs.access"
+            if [[ -f $file && ! -L $file ]]; then unlink "$file"; fi
+        done
         pkgutil --forget "$id" >/dev/null
         if [[ $keep_app == true ]]; then
             echo 'Drive services removed. The main app was missing or changed and was left untouched.'

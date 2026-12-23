@@ -66,6 +66,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check native USB policy and setup without running a service
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B Tests/FilesystemEngines/native_removal_test.py
+          clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
+            -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
+          "$RUNNER_TEMP/usb-policy"
+          swiftc -DACCESS_TEST -parse-as-library -target arm64-apple-macos15.4 \
+            scripts/filesystems/native/DriveSetup.swift Tests/FilesystemEngines/NativeAccessTest.swift \
+            -o "$RUNNER_TEMP/access-policy"
+          "$RUNNER_TEMP/usb-policy" --test-status | "$RUNNER_TEMP/access-policy"
+          swiftc -DREGISTRATION_TEST -parse-as-library -target arm64-apple-macos15.4 \
+            scripts/filesystems/native/Registration.swift Tests/FilesystemEngines/NativeRegistrationTest.swift \
+            -o "$RUNNER_TEMP/registration-policy"
+          "$RUNNER_TEMP/registration-policy"
+          for source in scripts/filesystems/native/*.swift; do
+            swiftc -parse-as-library -typecheck -target arm64-apple-macos15.4 "$source"
+          done
       - name: Check offline policy and production admission holds
         run: |
           scripts/filesystems/test-virtual.sh --offline
@@ -322,19 +341,6 @@ jobs:
         with:
           name: ${{ needs.windows-seed.outputs.image }}
           path: ${{ runner.temp }}/seed
-      - name: Check native USB policy and setup without running a service
-        run: |
-          python3 -B Tests/FilesystemEngines/native_removal_test.py
-          clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
-            -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
-          "$RUNNER_TEMP/usb-policy"
-          swiftc -DREGISTRATION_TEST -parse-as-library -target arm64-apple-macos15.4 \
-            scripts/filesystems/native/Registration.swift Tests/FilesystemEngines/NativeRegistrationTest.swift \
-            -o "$RUNNER_TEMP/registration-policy"
-          "$RUNNER_TEMP/registration-policy"
-          for source in scripts/filesystems/native/*.swift; do
-            swiftc -parse-as-library -typecheck -target arm64-apple-macos15.4 "$source"
-          done
       - name: Exercise candidate source code on separate unmounted images
         id: providers
         shell: bash
