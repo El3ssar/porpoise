@@ -12,3 +12,7 @@ export MACOSX_DEPLOYMENT_TARGET=15.4
 make -j6 -C libntfs-3g >../compile.log
 clang -O2 -Wall -Werror -DHAVE_CONFIG_H -I. -Iinclude -Iinclude/ntfs-3g \
     "$src/screen.c" libntfs-3g/.libs/libntfs-3g.a -framework CoreFoundation -o ../screen
+# libntfs-3g includes absolute object paths in its debug map. Remove those
+# before signing the helper, including for builds inside a home directory.
+strip -S ../screen
+if LC_ALL=C grep -aFq "$PWD/" ../screen; then exit 1; fi
