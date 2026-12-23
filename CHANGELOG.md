@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.1
+
+- **Eject and disconnect external drives before updating.** After installation, open **Porpoise Drive Setup → Drive Access** to grant removable volume access to **drive-service**. Permission for the Porpoise app alone is insufficient. If macOS only lists the service under Full Disk Access, review the broader permission before granting it. You may need to remove and re-add the service after an update.
+- **Verify with a spare USB drive.** Enable the extensions, connect a supported NTFS or ext4 test drive with no important data, then click **Check Again**. Setup now distinguishes permission denials, busy or unsupported drives, and verified read/write mounts. It reports each format separately. No drive means access remains unverified. Reopen setup from **Tools → Automatic Drive Mounting**.
+- The bundled driver versions are unchanged. Keep backups and eject drives before disconnecting. Sync errors can cause lost saves.
+
 ## 0.20.0
 
 - **Before updating, eject and disconnect external drives.** The full installer requires Apple silicon, macOS 15.4 or later and administrator approval. If updating a standalone copy, choose **Open Installer** when Porpoise relaunches. The installer is included. Reconnect drives after setup.

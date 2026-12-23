@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <errno.h>
 #include <string.h>
 #include "../ext4-preference.h"
 
@@ -168,10 +169,44 @@ static void removeMountDirectory(const char *point, const struct stat *created) 
 }
 
 
+// One writer per format on the serial worker queue. Setup only observes the
+// existing mount attempt. Never store disk identifiers, names or paths.
+#define ACCESS_PREFIX "/private/var/run/app.porpoise.native.drives."
+static const char *accessPath(void) {
+    return ntfs ? ACCESS_PREFIX "ntfs.access" : ACCESS_PREFIX "ext4.access";
+}
+
+static bool writeAccess(int fd, uid_t user, const char *status) {
+    return dprintf(fd,"%d %u %llu %s\n",getpid(),user,
+        (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW),status) > 0;
+}
+
+static void publishAccess(uid_t user, const char *status) {
+    const char *path = accessPath();
+    char tmp[] = ACCESS_PREFIX "access.XXXXXX";
+    int fd = mkstemp(tmp);
+    if (fd < 0) { unlink(path); return; }
+    bool ok = writeAccess(fd,user,status) && !fchmod(fd,0644);
+    if (close(fd) || !ok || rename(tmp,path)) {
+        unlink(tmp);
+        unlink(path);
+    }
+}
+
+// Reset for every transaction. Only a denial from the actual device open
+// is a permission failure. Busy, unsupported and unsafe media are different.
+static bool accessDenied;
+static bool permissionError(int code) { return code == EPERM || code == EACCES; }
+static const char *accessResult(bool verifiedMount, bool denied) {
+    return denied ? "denied" : verifiedMount ? "verified" : "unconfirmed";
+}
+
 static bool screen(struct media m, bool mounted) {
     int fd = open(mounted ? m.whole : m.dev,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|(mounted ? 0 : O_EXCL));
     if (fd < 0) {
-        os_log_error(OS_LOG_DEFAULT,"Porpoise device read denied or busy (%d)",errno);
+        int code = errno;
+        if (permissionError(code)) accessDenied = true;
+        os_log_error(OS_LOG_DEFAULT,"Porpoise device read denied or busy (%d)",code);
         return false;
     }
     struct stat st;
@@ -476,7 +511,10 @@ static DADissenterRef approval(DADiskRef disk, void *ctx) {
     if (!ticket) return hold;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),worker,^{
         DASessionRef session = DASessionCreate(NULL);
+        accessDenied = false;
+        publishAccess(entry.user,"checking");
         bool ok = session && atomic_load(&ticket->pending) && mountDrive(session,m,entry.user,ticket);
+        publishAccess(entry.user,accessResult(ok,accessDenied));
         finishTicket(ticket);
         if (session) CFRelease(session);
         os_log(OS_LOG_DEFAULT,"Porpoise %{public}s USB mount %{public}s",ntfs?"NTFS":"ext4",
@@ -490,6 +528,7 @@ int main(int argc, char **argv) {
     ntfs = !strcmp(argv[1],"ntfs");
     if (!ntfs && strcmp(argv[1],"ext4")) return 1;
     umask(022);
+    unlink(accessPath());
     DASessionRef session = DASessionCreate(NULL);
     if (!session) return 2;
     worker = dispatch_queue_create("app.porpoise.native.worker",DISPATCH_QUEUE_SERIAL);

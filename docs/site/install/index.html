@@ -104,7 +104,9 @@
     <li>
       <div>
         <h2>Set up drive support</h2>
-        <p>Enable Volisle and ExtBridge in File System Extensions and follow Porpoise Drive Setup to grant drive access. Reopen setup from Tools › Automatic Drive Mounting. Both drivers can lose recent saves after a sync error. Keep backups and eject drives in Finder.</p>
+        <p>Enable Volisle and ExtBridge in File System Extensions. In Porpoise Drive Setup, choose <b>Drive Access</b> and allow <b>Removable Volumes</b> for <b>drive-service</b> under Files &amp; Folders. Permission for Porpoise alone is insufficient.</p>
+        <p>If the service is missing, choose <b>Copy Path &amp; Open Full Disk Access</b>. This gives the service broader access to protected files. If you agree, click +, press ⇧⌘G, paste the path, and enable the service. Remove and re-add an outdated entry if needed.</p>
+        <p>Connect a spare supported USB drive with no important data, then choose <b>Check Again</b>. Only a successful mount confirms access for that format. Reopen setup from Tools › Automatic Drive Mounting. Both drivers can lose recent saves after a sync error. Keep backups and eject drives in Finder.</p>
       </div>
     </li>
   </ol>

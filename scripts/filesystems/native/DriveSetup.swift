@@ -4,15 +4,105 @@ import ServiceManagement
 
 // The operating system owns extension approval. Show the actual registered
 // extensions, including an independently installed copy with a matching ID.
+#if !ACCESS_TEST
 @main
+#endif
 struct DriveSetup {
+    static let servicePath = "/Library/PrivilegedHelperTools/app.porpoise.native.drives/drive-service"
+
+    enum Access: String {
+        case unknown, checking, denied, verified, unconfirmed, offline
+        var message: String {
+            switch self {
+            case .unknown: return "Access not yet verified"
+            case .checking: return "Checking drive…"
+            case .denied: return "macOS denied drive-service access"
+            case .verified: return "Verified local read/write mount"
+            case .unconfirmed: return "Mount not confirmed. The drive may be busy or unsupported."
+            case .offline: return "Background service unavailable"
+            }
+        }
+    }
+
+    static func decode(_ text: String, pid: Int32, user: uid_t, now: UInt64) -> Access {
+        let parts = text.split(whereSeparator: { $0.isWhitespace })
+        guard parts.count == 4, pid > 0, Int32(parts[0]) == pid, uid_t(parts[1]) == user,
+            let stamp = UInt64(parts[2]), stamp <= now, now - stamp <= 900 * NSEC_PER_SEC,
+            let result = Access(rawValue: String(parts[3]))
+        else { return .unknown }
+        return result
+    }
+
+    static func access(_ format: String) -> Access {
+        guard let pid = servicePID(format) else { return .offline }
+        let path = "/private/var/run/app.porpoise.native.drives." + format.lowercased() + ".access"
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return .unknown }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_uid == 0, st.st_mode & S_IFMT == S_IFREG,
+            st.st_mode & 0o022 == 0, st.st_size > 0, st.st_size <= 128
+        else { return .unknown }
+        var data = [UInt8](repeating: 0, count: Int(st.st_size))
+        guard read(fd, &data, data.count) == data.count else { return .unknown }
+        return decode(String(decoding: data, as: UTF8.self), pid: pid, user: getuid(), now: clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+    }
+
+    static func verified(_ states: [Access]) -> Bool {
+        states.count == expected.count && states.contains(.verified) && states.allSatisfy { $0 == .verified || $0 == .unknown }
+    }
+
+    static func registered(_ format: String) -> Bool {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/Library/PrivilegedHelperTools/app.porpoise.native.drives/registration")
+        task.arguments = [format]
+        do {
+            try task.run()
+            task.waitUntilExit()
+            return task.terminationStatus == 0
+        } catch { return false }
+    }
+
+    @MainActor static func permissions() {
+        let prompt = NSAlert()
+        prompt.messageText = "Allow the background service to access USB drives"
+        prompt.informativeText = """
+            In Privacy & Security → Files & Folders, expand drive-service and turn on Removable Volumes. Permission for Porpoise alone does not cover this service.
+
+            If drive-service is missing, Full Disk Access is a broader alternative. It allows access to other protected files too. Choose it only if you agree. Click +, press ⇧⌘G and paste this path, then enable drive-service. After an update, remove and re-add any old entry.
+
+            """
+        let field = NSTextField(labelWithString: servicePath)
+        field.isSelectable = true
+        field.cell?.wraps = true
+        field.lineBreakMode = .byCharWrapping
+        field.maximumNumberOfLines = 3
+        field.frame = NSRect(x: 0, y: 0, width: 380, height: 44)
+        prompt.accessoryView = field
+        prompt.addButton(withTitle: "Open Files & Folders")
+        prompt.addButton(withTitle: "Copy Path & Open Full Disk Access")
+        prompt.addButton(withTitle: "Back")
+        let page: String
+        switch prompt.runModal() {
+        case .alertFirstButtonReturn: page = "Privacy_FilesAndFolders"
+        case .alertSecondButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(servicePath, forType: .string)
+            page = "Privacy_AllFiles"
+        default: return
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + page) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     static let directory = "/Applications/Porpoise Drivers/"
     static let expected = [
         ("NTFS", "Volisle", "top.qisw.volisle.filesystem"),
         ("ext4", "ExtBridge", "de.nexami.ExtBridge.FSModule"),
     ]
 
-    static func running(_ format: String) -> Bool {
+    static func servicePID(_ format: String) -> Int32? {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         task.arguments = ["print", "system/app.porpoise.native.drives." + format.lowercased()]
@@ -22,10 +112,13 @@ struct DriveSetup {
             try task.run()
             let data = try output.fileHandleForReading.readToEnd() ?? Data()
             task.waitUntilExit()
-            return task.terminationStatus == 0
-                && String(decoding: data, as: UTF8.self)
-                    .split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "state = running" }
-        } catch { return false }
+            guard task.terminationStatus == 0 else { return nil }
+            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard lines.contains("state = running"), lines.contains("program = " + servicePath),
+                let pid = lines.first(where: { $0.hasPrefix("pid = ") })
+            else { return nil }
+            return Int32(pid.dropFirst(6))
+        } catch { return nil }
     }
 
     @MainActor static func uninstall() {
@@ -127,18 +220,25 @@ struct DriveSetup {
         let initialize = CommandLine.arguments.count == 1 || CommandLine.arguments.dropFirst().elementsEqual(["--initialize-provider"])
         var initialized = true
         if initialize { initialized = await initializeProvider() }
-        for _ in 0..<12 {
+        while true {
+            let states = expected.map { access($0.0) }
             var ready = true
             var lines: [String] = []
             do {
                 let extensions = try await FSClient.shared.installedExtensions
-                for (format, name, identifier) in expected {
+                for (index, item) in expected.enumerated() {
+                    let (format, name, identifier) = item
                     let matches = extensions.filter { $0.bundleIdentifier == identifier }
                     let path = directory + name + ".app/Contents/Extensions/" + name + "FS.appex"
                     let status: String
                     if matches.isEmpty {
                         // FSKit may omit another developer's module even when
                         // PluginKit lists its exact installed path.
+                        if registered(format) {
+                            let detail = states[index] == .verified ? "Verified by mount" : "Registered. Check File System Extensions."
+                            lines.append("\(format) (\(name)) — \(detail)")
+                            continue
+                        }
                         status =
                             FileManager.default.fileExists(atPath: path)
                             ? "Installed. Check General → Login Items → By Category → File System Extensions."
@@ -158,38 +258,62 @@ struct DriveSetup {
                 ready = false
                 lines = ["Could not read the file system extension settings."]
             }
-            for (format, _, _) in expected where !running(format) {
-                lines.append("\(format) background service unavailable.")
-                ready = false
+            lines.append("")
+            lines.append("Drive-service checks in the last 15 minutes")
+            for (item, state) in zip(expected, states) {
+                lines.append("\(item.0) — \(state.message)")
             }
             if !initialized {
-                lines.append("Could not confirm ext4 initialization. Disconnect drives and reopen Porpoise Drive Setup.")
-            } else if initialize {
-                lines.append("Eject in Finder before disconnecting a drive.")
+                lines.append("Could not confirm ext4 initialization. Disconnect drives and reopen Drive Setup.")
             }
+            let paused = FileManager.default.fileExists(atPath: pause)
+            let confirmed = ready && initialized && !paused && verified(states)
             app.activate(ignoringOtherApps: true)
             let panel = NSAlert()
-            let paused = FileManager.default.fileExists(atPath: pause)
-            panel.messageText = ready ? "Both file system extensions are enabled" : "Set up Porpoise drive support"
             if paused {
                 panel.messageText = "Automatic mounting is paused"
-                lines.append("Reopen Porpoise Drive Setup to resume.")
+                lines.append("Reopen Drive Setup to resume.")
+            } else if states.contains(.denied) {
+                panel.messageText = "Drive access was denied"
+            } else if !ready {
+                panel.messageText = "Check file system extensions"
+            } else if confirmed {
+                let tested = zip(expected, states).compactMap { $1 == .verified ? $0.0 : nil }.joined(separator: " and ")
+                panel.messageText = "\(tested) drive access verified"
+            } else {
+                panel.messageText = "Drive access has not been verified"
             }
-            panel.informativeText =
-                lines.joined(separator: "\n")
-                + "\n\nWhen enabled and unpaused, supported USB drives mount read/write even with Porpoise closed. Both drivers can lose recent saves after a sync error. Keep backups.\n\nAllow removable volume access for drive-service. If macOS only offers Full Disk Access, add /Library/PrivilegedHelperTools/app.porpoise.native.drives/drive-service there. After an upgrade you may need to remove and re-add it."
-            if ready {
+            if !paused && !confirmed {
+                lines.append(
+                    """
+
+                    Enable both file system extensions and choose Drive Access. Connect a spare NTFS or ext4 USB test drive with no important data, then click Check Again, even if Finder shows nothing. Large drives can take several minutes. If access is still denied, eject and disconnect drives and restart your Mac.
+                    """)
+            }
+            lines.append(
+                """
+
+                Supported drives mount read/write even with Porpoise closed. Keep backups. Both drivers can lose recent saves after a sync error. Eject before disconnecting.
+                """)
+            panel.informativeText = lines.joined(separator: "\n")
+            if confirmed {
                 panel.addButton(withTitle: "Done")
+                panel.addButton(withTitle: "Check Again")
                 panel.addButton(withTitle: "Uninstall Porpoise…")
-                if panel.runModal() == .alertSecondButtonReturn { uninstall() }
-                return
+                switch panel.runModal() {
+                case .alertSecondButtonReturn: continue
+                case .alertThirdButtonReturn: uninstall(); return
+                default: return
+                }
             }
-            panel.addButton(withTitle: "Open File System Extensions")
+            panel.addButton(withTitle: "Drive Access…")
             panel.addButton(withTitle: "Check Again")
             panel.addButton(withTitle: "Close")
             panel.addButton(withTitle: "Uninstall Porpoise…")
+            panel.addButton(withTitle: "Open File System Extensions")
             switch panel.runModal() {
-            case .alertFirstButtonReturn:
+            case .alertFirstButtonReturn: permissions()
+            case NSApplication.ModalResponse(rawValue: 1004):
                 #if compiler(>=6.4)
                 if #available(macOS 27, *), FSClient.shared.openFileSystemExtensionsSettings() {
                     break

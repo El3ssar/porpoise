@@ -4,7 +4,24 @@
 #undef main
 #include <assert.h>
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1],"--test-status")) {
+        assert(writeAccess(STDOUT_FILENO,getuid(),accessResult(false,true)));
+        assert(writeAccess(STDOUT_FILENO,getuid(),accessResult(false,false)));
+        assert(writeAccess(STDOUT_FILENO,getuid(),accessResult(true,false)));
+        return 0;
+    }
+    assert(argc == 1);
+    assert(permissionError(EPERM) && permissionError(EACCES));
+    assert(!permissionError(EBUSY) && !permissionError(EIO) && !permissionError(ENXIO));
+    assert(!strcmp(accessResult(true,false),"verified"));
+    assert(!strcmp(accessResult(false,false),"unconfirmed"));
+    assert(!strcmp(accessResult(false,true),"denied"));
+    assert(!strcmp(accessResult(true,true),"denied"));
+    ntfs = true;
+    assert(!strcmp(accessPath(),"/private/var/run/app.porpoise.native.drives.ntfs.access"));
+    ntfs = false;
+    assert(!strcmp(accessPath(),"/private/var/run/app.porpoise.native.drives.ext4.access"));
     struct media m = {1,2,1048576,67108864,71303168,"/dev/disk17s1","/dev/disk17"};
     slots[0] = (struct arrival){m.id,501,10};
     assert(!take(m.parent).expires);

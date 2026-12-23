@@ -328,6 +328,10 @@ jobs:
           clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
             -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
           "$RUNNER_TEMP/usb-policy"
+          swiftc -DACCESS_TEST -parse-as-library -target arm64-apple-macos15.4 \
+            scripts/filesystems/native/DriveSetup.swift Tests/FilesystemEngines/NativeAccessTest.swift \
+            -o "$RUNNER_TEMP/access-policy"
+          "$RUNNER_TEMP/usb-policy" --test-status | "$RUNNER_TEMP/access-policy"
           swiftc -DREGISTRATION_TEST -parse-as-library -target arm64-apple-macos15.4 \
             scripts/filesystems/native/Registration.swift Tests/FilesystemEngines/NativeRegistrationTest.swift \
             -o "$RUNNER_TEMP/registration-policy"
