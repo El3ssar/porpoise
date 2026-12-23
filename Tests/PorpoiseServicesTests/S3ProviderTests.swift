@@ -100,6 +100,17 @@ import Testing
         await #expect(throws: (any Error).self) { try await offThePool { try provider.list(root) } }
     }
 
+    @Test func folderDownloadKeepsBothLeadingMarkSiblings() async throws {
+        let local = try Scratch(), destination = try Scratch()
+        let provider = provider, folder = location.url.appendingPathComponent("folder", isDirectory: true)
+        for (name, value) in [("bom", "plain"), ("\u{FEFF}bom", "marked")] {
+            try await client.upload(local.file(UUID().uuidString, value), key: "folder/" + name)
+        }
+        let got = try await offThePool { try provider.download(folder, into: destination.url) }
+        #expect(try String(contentsOf: got.appendingPathComponent("bom"), encoding: .utf8) == "plain")
+        #expect(try String(contentsOf: got.appendingPathComponent("\u{FEFF}bom"), encoding: .utf8) == "marked")
+    }
+
     @Test func paginatedPrefixesAndStagedDownload() async throws {
         let provider = provider, root = location.url
         let items = try await offThePool { try provider.list(root) }

@@ -209,7 +209,7 @@ import Testing
         let places = forward.firstIndex(of: "PlacesPanel"), path = forward.firstIndex(of: "BreadcrumbView")
         let tabs = forward.firstIndex(of: "TabBarView")
         #expect(places != nil && path != nil && tabs != nil && places! < path! && path! < tabs!, "\(forward)")
-        #expect(forward.last == "ItemListView", "\(forward)")
+        #expect(w.firstResponder === wc.view.list, "\(forward)")
         var backward: [String] = []
         for _ in 0..<stops {
             w.selectPreviousKeyView(nil)

@@ -70,6 +70,7 @@ final class Animator: NSObject {
     nonisolated(unsafe) static var timeScale: Double = 1
 
     private let clock: FrameClock
+    private var generation: UInt64 = 0
     private var completion: (() -> Void)?
 
     /// `name`: what it animates, for `MotionLog`.
@@ -87,6 +88,7 @@ final class Animator: NSObject {
         step: @escaping (Double) -> Void, completion: (() -> Void)? = nil
     ) {
         stop()
+        let run = generation
         self.completion = completion
         // The clock starts with the first frame: work done right after `run` (a new split pane being set up) would
         // otherwise use up part of the animation before anything is drawn, and it would seem to jump.
@@ -99,10 +101,13 @@ final class Animator: NSObject {
                 if ended { return self.finish() }
                 let begin = start ?? now
                 start = begin
-                let p = min(1, (now - begin) / (duration * Animator.timeScale))
+                let reduce = Animator.reducesMotion()
+                let p = reduce ? 1 : min(1, (now - begin) / (duration * Animator.timeScale))
                 step(curve(p))
+                // Layout or a delegate callback inside step can replace this transition.
+                guard run == self.generation else { return false }
                 guard p >= 1 else { return true }
-                if showsEnd {
+                if showsEnd && !reduce {
                     ended = true
                     return true
                 }
@@ -112,7 +117,7 @@ final class Animator: NSObject {
             MotionLog.jump(clock.name)
             self.completion = nil
             step(1)
-            completion?()
+            if run == generation { completion?() }
             return
         }
     }
@@ -138,6 +143,7 @@ final class Animator: NSObject {
 
     /// Ends the animation where it is, without its completion.
     func stop() {
+        generation &+= 1
         clock.stop()
         completion = nil
     }

@@ -7,14 +7,13 @@ import PorpoiseHelperKit
 // MARK: Permission denied → unlock your own items, or authenticate (as Finder does)
 
 extension FileOperationsController {
-    /// `targets` maps denied copy/move/link sources to where the job meant to put them (the job may have
-    /// renamed them, and items from a merge go into subfolders); missing ones go to `folder`.
-    /// `done` gets the items that ended up done: new copies/moves/links, or where trashed and deleted items were.
+    /// Only links, Trash and deletion can retry with authorization. A new copy or move
+    /// must return through the queue for a fresh review as the current user.
     func retryDenied(
         _ kind: FileOperationKind, _ urls: [URL], targets: [URL: URL], to folder: URL?,
         window: AnyObject?, allowAuthorization: Bool = true, done: @escaping ([URL]) -> Void
     ) {
-        guard allowAuthorization else { done([]); return }
+        guard allowAuthorization, kind != .copy, kind != .move else { done([]); return }
         guard kind == .delete || kind == .trash else {
             return finishRetryDenied(kind, urls, remaining: urls, unlocked: [], targets: targets, to: folder, window: window, done: done)
         }
@@ -40,21 +39,6 @@ extension FileOperationsController {
 
         let plan = Self.administratorCommands(kind, remaining, targets: targets, to: folder)
         if !plan.skipped.isEmpty { showErrors(plan.skipped, window: window) }
-        if kind == .copy || kind == .move {
-            guard !plan.commands.isEmpty else { done(unlocked); return }
-            let batch = AdministratorTransferBatch(kind: kind, commands: plan.commands, elevate: Self.elevate)
-            authorize(
-                verb: Self.permissionVerb(kind), items: remaining, commands: plan.commands, kind: kind, window: window,
-                run: { batch.run(viaHelper: $0) }
-            ) { [self] _ in
-                let completed = batch.completion
-                if kind == .copy, !completed.targets.isEmpty { pushUndo(.created(completed.targets)) }
-                if kind == .move, !completed.moves.isEmpty { pushUndo(.moved(completed.moves)) }
-                Self.notifyChanged(remaining + completed.targets)
-                done(unlocked + completed.targets)
-            }
-            return
-        }
         // Trashed items become yours, as part of the same approved action: emptying the Trash won't need the helper.
         authorize(
             verb: Self.permissionVerb(kind), items: remaining, commands: plan.commands, handOver: plan.trashed.map(\.inTrash.path), kind: kind,
@@ -90,7 +74,7 @@ extension FileOperationsController {
                 trashPairs.append((original: u, inTrash: dst))
                 cmds.append(["/bin/mv", "--", u.path, dst.path])
             case .move, .copy, .link:
-                guard let dst = targets[u] ?? folder?.appendingPathComponent(u.lastPathComponent) else { continue }
+                guard let dst = targets[u] ?? folder?.appendingPathComponent(u.exactFileName) else { continue }
                 if FileJob.itemExists(at: dst) {
                     skipped.append(AdministratorTransferBatch.occupied(dst))
                     continue
@@ -156,14 +140,14 @@ extension FileOperationsController {
     /// An unused name in ~/.Trash ("name.ext", "name 2.ext", "name 3.ext"…), also avoiding `reserved`,
     /// which collects the names handed out so far.
     static func freeTrashURL(for url: URL, reserving reserved: inout Set<String>) -> URL {
-        var dst = TrashInfo.folder.appendingPathComponent(url.lastPathComponent)
+        var dst = TrashInfo.folder.appendingPathComponent(url.exactFileName)
         var n = 2
-        let ext = url.pathExtension, base = url.deletingPathExtension().lastPathComponent
-        while reserved.contains(dst.lastPathComponent) || FileJob.itemExists(at: dst) {
+        let ext = url.pathExtension, base = url.deletingPathExtension().exactFileName
+        while reserved.contains(dst.exactFileName) || FileJob.itemExists(at: dst) {
             dst = TrashInfo.folder.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
             n += 1
         }
-        reserved.insert(dst.lastPathComponent)
+        reserved.insert(dst.exactFileName)
         return dst
     }
 
@@ -173,6 +157,21 @@ extension FileOperationsController {
     /// Runs `commands` as administrator and waits: for quick, single-item actions (a new item, a permission change).
     /// File operations use the `done:` form, which works off the main thread.
     public func authorize(verb: String, items: [URL], commands: [[String]], window: AnyObject?) -> Bool {
+        // Quick actions only rename within a directory. New Item also copies its generated
+        // contents into a private sibling before the exclusive rename.
+        for command in commands where command.count > 1 {
+            if command.first == "/bin/mv" {
+                guard command.count == 5, command.prefix(3) == ["/bin/mv", "-n", "--"],
+                    (command[3] as NSString).deletingLastPathComponent == (command[4] as NSString).deletingLastPathComponent
+                else { return false }
+            } else if command.first == "/bin/cp" {
+                guard commands.count == 2, command == commands[0], command.count == 4, command[1] == "--",
+                    (command[2] as NSString).lastPathComponent.hasPrefix("porpoise-new-"),
+                    (command[3] as NSString).lastPathComponent.hasPrefix(".porpoise-new-"),
+                    commands[1].prefix(4) == ["/bin/mv", "-n", "--", command[3]]
+                else { return false }
+            }
+        }
         guard let viaHelper = confirmAuthorization(verb: verb, items: items, commands: commands, window: window) else { return false }
         return report(Self.elevate(commands, viaHelper, []))
     }
@@ -184,7 +183,35 @@ extension FileOperationsController {
         done: @escaping (Bool) -> Void
     ) {
         let elevate = Self.elevate
-        authorize(verb: verb, items: items, commands: commands, kind: kind, window: window, run: { elevate(commands, $0, handOver) }, done: done)
+        let probe = transferProbe
+        authorize(
+            verb: verb, items: items, commands: commands, kind: kind, window: window,
+            run: { viaHelper in
+                if kind == .copy || kind == .move {
+                    // With no operands or ownership changes there is no filesystem transfer.
+                    // Let the backend report its own diagnostic or cancellation in that case.
+                    let tool = kind == .copy ? "/bin/cp" : "/bin/mv"
+                    if handOver.isEmpty && commands.allSatisfy({ $0 == [tool] }) {
+                        return elevate(commands, viaHelper, [])
+                    }
+                    let batch = AdministratorTransferBatch(kind: kind, commands: commands, probe: probe, elevate: elevate)
+                    return batch.runExplicit(viaHelper: viaHelper)
+                }
+                // Trash may require authorization, but shell mv must never fall back to copy/delete.
+                for command in commands where command.first == "/bin/cp" || command.first == "/bin/mv" {
+                    guard kind == .trash, command.count == 4, command.prefix(2) == ["/bin/mv", "--"],
+                        handOver.contains(command[3])
+                    else { return .failed("The administrator transfer could not be verified.") }
+                    let source = URL(fileURLWithPath: command[2])
+                    let trash = URL(fileURLWithPath: command[3]).deletingLastPathComponent()
+                    guard probe.crossVolume(source, trash) == false else {
+                        return .failed(
+                            "Cannot move “\(source.exactFileName)” to the Trash as administrator. "
+                                + "The item and the Trash must be on the same volume. The original was kept.")
+                    }
+                }
+                return elevate(commands, viaHelper, handOver)
+            }, done: done)
     }
 
     private static let authorizationQueue = DispatchQueue(
@@ -233,9 +260,9 @@ extension FileOperationsController {
         // Test instances and standard users never get root through the helper: the standard macOS prompt, after explaining.
         let q = Confirmation(
             message: items.count == 1
-                ? "Porpoise needs your permission to \(verb) “\(items[0].lastPathComponent)”."
+                ? "Porpoise needs your permission to \(verb) “\(items[0].exactFileName)”."
                 : "Porpoise needs your permission to \(verb) \(items.count) items.",
-            detail: (items.count > 1 ? items.prefix(6).map { "“\($0.lastPathComponent)”" }.joined(separator: ", ") + "\n\n" : "")
+            detail: (items.count > 1 ? items.prefix(6).map { "“\($0.exactFileName)”" }.joined(separator: ", ") + "\n\n" : "")
                 + "These items belong to another user or the system. Authenticate as an administrator to continue"
                 + (PrivilegedHelper.isForThisUser ? ", or turn on Porpoise's helper in Porpoise › Permissions… to approve with Touch ID." : "."),
             confirmTitle: "Authenticate")

@@ -110,11 +110,12 @@ enum FileDragSource {
     }
 
     /// Starts the drag from `view`, the items flying back if it's cancelled.
-    static func begin(_ items: [NSDraggingItem], from view: NSView & NSDraggingSource, event: NSEvent) {
+    /// `keepsArrangement`: the pictures keep their places around the pointer (desktop icons), instead of a pile.
+    static func begin(_ items: [NSDraggingItem], from view: NSView & NSDraggingSource, event: NSEvent, keepsArrangement: Bool = false) {
         guard !items.isEmpty else { return }
         let session = view.beginDraggingSession(with: items, event: event, source: view)
         session.animatesToStartingPositionsOnCancelOrFail = true
-        session.draggingFormation = .pile
+        session.draggingFormation = keepsArrangement ? .none : .pile
     }
 
     /// `volumes`: a disk is among the items. It can be copied or linked, never moved (or asked about, which offers

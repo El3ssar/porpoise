@@ -4,6 +4,10 @@ import PorpoiseServices
 
 // The main menu: Dolphin's menu bar with Finder's keys, or Dolphin's own (Ctrl → Cmd) with Settings › Shortcuts › Key set.
 extension AppDelegate {
+    static func openSaveFolderItem() -> NSMenuItem {
+        .make("Copy Folder Path for Open or Save…", #selector(MainWindowController.copyFolderForOpenSave(_:)))
+    }
+
     private func mi(
         _ title: String, _ action: Selector?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command,
         icon: String? = nil, tag: Int = 0
@@ -120,6 +124,7 @@ extension AppDelegate {
         edit.addItem(mi("Copy", #selector(W.copy(_:)), "c", icon: "edit-copy"))
         edit.addItem(mi("Copy Location", #selector(W.copyLocation(_:)), "c", [.command, .option], icon: "link"))
         edit.addItem(mi("Paste", #selector(W.paste(_:)), "v", icon: "edit-paste"))
+        edit.addItem(Self.openSaveFolderItem())
         edit.addItem(mi("Select All", #selector(NSResponder.selectAll(_:)), "a", icon: "edit-select-all"))
         edit.addItem(mi("Deselect All", #selector(W.deselectAll(_:)), "a", [.command, .option], icon: "edit-select"))
         edit.addItem(mi("Invert Selection", #selector(W.invertSelection(_:)), "a", [.command, .option, .shift], icon: "edit-select-invert"))
@@ -227,6 +232,16 @@ extension AppDelegate {
         tools.addItem(mi("Open Terminal", #selector(W.openTerminal(_:)), K.f(4), .shift, icon: "utilities-terminal"))
         tools.addItem(mi("Open Terminal Here", #selector(W.openTerminalHere(_:)), K.f(4), [.shift, .option], icon: "utilities-terminal"))
         tools.addItem(mi("Checksums…", #selector(W.showChecksums(_:)), icon: "documentinfo"))
+        let drives = mi("Show Drives in Menu Bar", #selector(DriveMenu.toggle), icon: "drive-harddisk")
+        drives.target = DriveMenu.shared
+        drives.toolTip = "Manage external drives after closing all browser windows. Quit Porpoise to stop."
+        tools.addItem(drives)
+        tools.addItem(mi("Automatic Drive Mounting…", #selector(W.showDriveMounting(_:)), icon: "drive-harddisk"))
+        #if PORPOISE_TEST_HOOKS
+        if FilesystemImageSession.available {
+            tools.addItem(mi("Mount Image Copy…", #selector(W.mountImageCopy(_:)), icon: "drive-harddisk"))
+        }
+        #endif
         tools.addItem(mi("Disk Usage…", #selector(W.showDiskUsage(_:)), icon: "drive-harddisk"))
         tools.addItem(mi("Find Duplicates…", #selector(W.showDuplicates(_:)), icon: "edit-copy"))
         tools.addItem(mi("Compress", #selector(W.compress(_:)), icon: "archive-insert"))
@@ -237,7 +252,7 @@ extension AppDelegate {
         for tool in Settings.shared.customToolsIfLoaded {
             let item = NSMenuItem(title: tool.name, action: #selector(W.runCustomTool(_:)), keyEquivalent: tool.shortcut.normalized.key)
             item.keyEquivalentModifierMask = tool.shortcut.normalized.modifiers.appKit
-            item.representedObject = tool.id.uuidString
+            item.representedObject = tool
             tools.addItem(item)
         }
         tools.addItem(mi("Configure Custom Tools…", #selector(W.showCustomTools(_:))))
@@ -331,12 +346,27 @@ extension AppDelegate {
     /// The browser window the menu bar acts on: the one in front (the main window), even while another kind of
     /// window (Activity, Get Info, Settings) is key.
     static func menuBrowser(main: NSWindow?, windows: [MainWindowController]) -> MainWindowController? {
-        main?.windowController as? MainWindowController ?? windows.first
+        if main?.windowController is DesktopSurfaceWindowController { return nil }
+        return main?.windowController as? MainWindowController ?? windows.first
     }
 
     /// Fills the dynamic submenus (they need the active window's view state).
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
         if menu.title == "File" { Self.hideOutOfPlaceFileItems(in: menu); return }
+        if let surface = NSApp.mainWindow?.windowController as? DesktopSurfaceWindowController,
+            let desktop = surface.collectionView?.delegate as? DesktopWindowController
+        {
+            let built: NSMenu
+            switch menu.title {
+            case "Sort By": built = FileContextMenu.sortMenu()
+            case "Tags": built = FileContextMenu.tagsMenu(for: desktop.model?.selectedItems ?? [])
+            default: built = NSMenu()
+            }
+            menu.removeAllItems()
+            for item in built.items { built.removeItem(item); menu.addItem(item) }
+            MenuCommandRegistry.shared.apply(to: menu)
+            return
+        }
         guard let wc = Self.menuBrowser(main: NSApp.mainWindow, windows: windows) else { return }
         let built: NSMenu
         switch menu.title {

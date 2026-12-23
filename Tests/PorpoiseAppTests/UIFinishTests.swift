@@ -31,9 +31,9 @@ import Testing
         search.cloudService = nil
         let buttons = search.subviews.compactMap { $0 as? FlatButton }
         let everywhere = try #require(buttons.first { $0.title == "Everywhere" })
-        let contents = try #require(buttons.first { $0.title == "+ Contents" })
-        #expect(everywhere.toolTip?.contains("Spotlight") == true)
-        #expect(contents.toolTip?.contains("Dropbox") == false)
+        let contents = try #require(buttons.first { $0.title == "Contents" })
+        #expect(everywhere.toolTip == "Search your whole home folder")
+        #expect(contents.toolTip == "Find text inside files")
         let mode = FlatButton(icon: nil, title: "Plain Text")
         mode.title = "Regular Expression"
         #expect(mode.accessibilityLabel() == "Regular Expression")

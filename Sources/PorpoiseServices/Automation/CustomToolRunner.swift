@@ -2,6 +2,47 @@ import Foundation
 import PorpoiseCore
 import PorpoiseFileSystem
 
+/// Bind a custom tool to both the selected entries and the paths the command may follow.
+/// Capture before prompting, then verify after approval and on the launch queue.
+public struct CustomToolTargets: Equatable, Sendable {
+    private let tool: CustomTool
+    private let entries: AutomationTransferSnapshot
+    private let resolved: AutomationTransferSnapshot?
+    private let other: AutomationTransferSnapshot?
+
+    public static let stale = CustomToolError.invalid(
+        "An item, folder or pane changed or is no longer available. Review the selection and run the tool again.")
+
+    public static func capture(tool: CustomTool, context: CustomToolContext) throws -> Self {
+        if let message = tool.unavailableReason(in: context) { throw CustomToolError.invalid(message) }
+        let paths = tool.selection == .folder ? [context.folder] : context.items.map(\.url)
+        guard Set(paths).count == paths.count,
+            let entries = AutomationTransferSnapshot.captureNow(sources: paths, destination: context.folder)
+        else { throw stale }
+        // Unlike a file move, a user-supplied program may follow a selected link.
+        let followed = paths.compactMap { path -> URL? in
+            let target = path.resolvingSymlinksInPath()
+            return target.path == path.path ? nil : target
+        }
+        var resolved: AutomationTransferSnapshot?
+        if !followed.isEmpty {
+            resolved = AutomationTransferSnapshot.captureNow(sources: followed, destination: context.folder)
+            guard resolved != nil else { throw stale }
+        }
+        var other: AutomationTransferSnapshot?
+        if tool.arguments.contains("{otherFolder}") {
+            guard let folder = context.otherFolder else { throw stale }
+            other = AutomationTransferSnapshot.captureNow(sources: [folder], destination: folder)
+            guard other != nil else { throw stale }
+        }
+        return Self(tool: tool, entries: entries, resolved: resolved, other: other)
+    }
+
+    fileprivate func validate(tool: CustomTool, context: CustomToolContext) throws {
+        guard try Self.capture(tool: tool, context: context) == self else { throw Self.stale }
+    }
+}
+
 /// Output is session-only, bounded, and never written to diagnostics or operation history.
 @MainActor public final class CustomToolRun: Identifiable {
     public let id = UUID()
@@ -22,6 +63,7 @@ import PorpoiseFileSystem
     fileprivate init(name: String, control: CustomToolProcess) { self.name = name; self.control = control }
     public func cancel() { guard isRunning else { return }; cancelled = true; control.cancel(); CustomToolRunner.notify() }
     fileprivate func updateOutput(_ value: String) { guard isRunning else { return }; output = value; CustomToolRunner.notify() }
+    fileprivate func refuseStaleTargets() { failure = CustomToolTargets.stale.localizedDescription }
     fileprivate func finish(_ result: CustomToolProcess.Result) {
         output = result.output; exitStatus = result.status; terminationSignal = result.signal;
         failure = result.failed ? "Could not start the executable." : nil
@@ -35,29 +77,52 @@ import PorpoiseFileSystem
     public init() {}
     static func notify() { NotificationCenter.default.post(name: changed, object: nil) }
     /// Re-reads the settings by ID: callers cannot smuggle an executable in through a menu or external request.
-    @discardableResult public func start(id: UUID, context: CustomToolContext, value: String? = nil, confirmedLargeSelection: Bool = false)
+    @discardableResult public func start(
+        id: UUID, context: CustomToolContext, value: String? = nil, confirmedLargeSelection: Bool = false,
+        approvedTool: CustomTool? = nil, approvedTargets: CustomToolTargets? = nil,
+        stillCurrent: @MainActor () -> Bool = { true }
+    )
         async throws
         -> CustomToolRun
     {
         guard let tool = Settings.shared.customTools.first(where: { $0.id == id }) else {
             throw CustomToolError.invalid("This tool no longer exists.")
         }
+        guard approvedTool == nil || approvedTool == tool else {
+            throw CustomToolError.invalid("This tool changed. Review the updated command before running it again.")
+        }
         guard tool.selection == .folder || !context.needsConfirmation || confirmedLargeSelection else {
             throw CustomToolError.invalid("Confirm running a tool on more than 100 items first.")
         }
         guard runs.filter(\.isRunning).count < 4 else { throw CustomToolError.invalid("Four tools are running. Wait for one to finish.") }
-        let invocation = try await Task.detached(priority: .userInitiated) { try tool.invocation(in: context, value: value) }.value
+        guard approvedTool == nil || approvedTargets != nil else { throw CustomToolTargets.stale }
+        let (invocation, targets) = try await Task.detached(priority: .userInitiated) {
+            let invocation = try tool.invocation(in: context, value: value)
+            let targets = try CustomToolTargets.capture(tool: tool, context: context)
+            guard approvedTargets == nil || approvedTargets == targets else { throw CustomToolTargets.stale }
+            return (invocation, targets)
+        }.value
         try Task.checkCancellation()
         guard Settings.shared.customTools.first(where: { $0.id == id }) == tool else {
             throw CustomToolError.invalid("This tool changed while preparing it. Run it again to use the updated command.")
         }
         guard runs.filter(\.isRunning).count < 4 else { throw CustomToolError.invalid("Four tools are running. Wait for one to finish.") }
+        guard stillCurrent() else { throw CustomToolTargets.stale }
         let control = CustomToolProcess()
         let run = CustomToolRun(name: tool.name, control: control)
         // Keep at most 100 completed commands; running entries are never evicted.
         if runs.count >= 100 { runs.removeAll { !$0.isRunning } }
         runs.insert(run, at: 0); Self.notify()
         DispatchQueue(label: "porpoise.custom-tool").async {
+            do {
+                try targets.validate(tool: tool, context: context)
+            } catch {
+                Task { @MainActor in
+                    run.refuseStaleTargets()
+                    Self.notify()
+                }
+                return
+            }
             let result = control.execute(invocation) { output in
                 Task { @MainActor in run.updateOutput(output) }
             }

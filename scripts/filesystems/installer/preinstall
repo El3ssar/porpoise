@@ -1,0 +1,16 @@
+#!/bin/sh
+# Independent NTFS and ext4 qualification and a separate release review are required.
+echo "Drive installation held pending independent qualification." >&2
+exit 1
+
+set -eu
+[ "$3" = / ] || exit 1
+# Never stop or replace a driver while a filesystem is mounted or flushing.
+if /bin/launchctl print system/app.porpoise.drives >/dev/null 2>&1; then
+    if /sbin/mount | /usr/bin/grep -q ' on /Volumes/Porpoise-' ||
+        /usr/bin/pgrep -x 'ntfs-3g|fuse2fs' >/dev/null; then
+        echo 'Eject NTFS and ext4 volumes before updating Porpoise.' >&2
+        exit 1
+    fi
+    /bin/launchctl bootout system/app.porpoise.drives
+fi

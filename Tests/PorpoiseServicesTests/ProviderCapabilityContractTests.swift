@@ -184,7 +184,13 @@ import Testing
         let before = try await offThePool { try fixture.list(fixture.root).map(\.name).sorted() }
         try await outage(true)
         if let isOffline = fixture.isOffline {
-            let cached = try await offThePool { try fixture.list(fixture.root).map(\.name).sorted() }
+            let cached: [String]
+            if let refresh = fixture.cachedRefresh {
+                await #expect(throws: URLError.self) { try await offThePool { try fixture.list(fixture.root) } }
+                cached = try await refresh(fixture.root).map(\.name).sorted()
+            } else {
+                cached = try await offThePool { try fixture.list(fixture.root).map(\.name).sorted() }
+            }
             #expect(cached == before)
             #expect(isOffline())
         } else {
@@ -219,6 +225,7 @@ private final class ProviderContractFixture {
     var expire: (() async throws -> Void)?
     var outage: ((Bool) async throws -> Void)?
     var isOffline: (() -> Bool)?
+    var cachedRefresh: ((URL) async throws -> [FileItem])?
 
     init(_ location: ProviderLocation) throws {
         if location == .local || location == .smb {
@@ -365,6 +372,12 @@ private final class ProviderContractFixture {
                 if value { server.killAbruptly(); ssh.retire() } else { try server.start() }
             }
         case .local, .smb: preconditionFailure("handled above")
+        }
+        // Browser refresh may reuse a snapshot. Transfer enumeration must
+        // still fail offline rather than treating stale rows as authoritative.
+        if location == .drive || location == .dropbox {
+            let browser = try #require(provider as? CloudFileProvider)
+            cachedRefresh = { try await browser.refresh($0) }
         }
         list = provider.list
         upload = provider.upload

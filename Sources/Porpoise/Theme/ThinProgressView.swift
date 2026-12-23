@@ -9,7 +9,7 @@ final class ThinProgressView: NSView {
     var isIndeterminate = false {
         didSet {
             guard isIndeterminate != oldValue else { return }
-            fill.layer?.removeAnimation(forKey: Self.band)
+            fill.layer?.removeAllAnimations()
             needsLayout = true
             describe()
         }
@@ -17,6 +17,7 @@ final class ThinProgressView: NSView {
     var isPaused = false {
         didSet {
             guard isPaused != oldValue else { return }
+            describe()
             // Stop both the indefinite band and any in-flight determinate glide immediately.
             fill.layer?.removeAllAnimations()
             needsLayout = true
@@ -57,6 +58,12 @@ final class ThinProgressView: NSView {
         needsLayout = true
     }
 
+    // A redraw alone leaves the repeating Core Animation band running indefinitely.
+    func refreshAppearance() {
+        if Animator.reducesMotion() { fill.layer?.removeAllAnimations() }
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -68,9 +75,9 @@ final class ThinProgressView: NSView {
         if isIndeterminate {
             let band = min(90, width * 0.3)
             fill.frame = CGRect(x: (width - band) / 2, y: 0, width: band, height: thickness)
-            if isPaused || Animator.reducesMotion() {
-                fill.layer?.removeAnimation(forKey: Self.band)
-            } else if fill.layer?.animation(forKey: Self.band) == nil {
+            if isPaused || Animator.reducesMotion() || width <= 0 {
+                fill.layer?.removeAllAnimations()
+            } else if (fill.layer?.animation(forKey: Self.band) as? CABasicAnimation)?.toValue as? CGFloat != width + band / 2 {
                 let animation = CABasicAnimation(keyPath: "position.x")
                 animation.fromValue = -band / 2
                 animation.toValue = width + band / 2
@@ -84,6 +91,7 @@ final class ThinProgressView: NSView {
         fill.layer?.removeAnimation(forKey: Self.band)
         let target = CGRect(x: 0, y: 0, width: width * max(0, min(1, fraction)), height: thickness)
         if isPaused || Animator.reducesMotion() || fill.frame == .zero {
+            fill.layer?.removeAllAnimations()
             fill.frame = target
         } else {
             NSAnimationContext.runAnimationGroup { context in
@@ -97,11 +105,11 @@ final class ThinProgressView: NSView {
     private func describe() {
         if isIndeterminate {
             setAccessibilityValue(nil)
-            setAccessibilityValueDescription("In progress")
+            setAccessibilityValueDescription(isPaused ? "Paused" : "In progress")
         } else {
             let percent = Int((max(0, min(1, fraction)) * 100).rounded())
             setAccessibilityValue(percent)
-            setAccessibilityValueDescription("\(percent) percent")
+            setAccessibilityValueDescription(isPaused ? "Paused, \(percent) percent" : "\(percent) percent")
         }
     }
 }

@@ -100,20 +100,26 @@ extension DriveClient {
         try await tokens.requireWriteScope()
         let fresh = try await file(baseline.id)
         struct Tagged: Decodable { let id: String?; let etag: String?; let headRevisionId: String?; let md5Checksum: String? }
-        let (data, _) = try await mutationResponse(v2FileURL(baseline.id, fields: "etag,headRevisionId"))
+        let (data, _) = try await mutationResponse(v2FileURL(baseline.id, fields: "id,etag,headRevisionId"))
         let tagged = try decode(Tagged.self, data)
-        guard let revision = baseline.headRevisionId, fresh.headRevisionId == revision, tagged.headRevisionId == revision,
-            let etag = tagged.etag, !etag.isEmpty, fresh.operations.canWrite, !fresh.isGoogleDocument
+        guard let revision = baseline.headRevisionId, DriveLink.isValidID(revision), fresh.headRevisionId == revision,
+            tagged.id == baseline.id, tagged.headRevisionId == revision,
+            let etag = tagged.etag, !etag.isEmpty, etag != "*", fresh.operations.canWrite, !fresh.isGoogleDocument
         else { throw DriveMutationError.conflict }
+        let sentHash = try Self.md5(local)
         do {
             let (result, _) = try await mutationResponse(
                 v2FileURL(baseline.id, fields: "id,md5Checksum", upload: true), method: "PUT",
                 headers: ["Content-Type": fresh.mimeType, "If-Match": etag], fileBody: local)
             let sent = try decode(Tagged.self, result)
-            guard sent.id == baseline.id, sent.md5Checksum == (try Self.md5(local)) else { throw DriveError.invalidResponse }
+            guard sent.id == baseline.id, sent.md5Checksum == sentHash else { throw DriveError.invalidResponse }
         } catch DriveError.http(412) { throw DriveMutationError.conflict }
         let file = try await file(baseline.id)
         invalidateMutation(parents: file.parents ?? [])
+        // A second writer may have won between the conditional PUT and this read.
+        guard file.md5Checksum == sentHash, let savedRevision = file.headRevisionId,
+            DriveLink.isValidID(savedRevision)
+        else { throw DriveMutationError.conflict }
         return file
     }
     /// The v2 resource for `id` (or its media upload) beside the v3 base URL.

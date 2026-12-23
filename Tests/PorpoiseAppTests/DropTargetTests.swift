@@ -37,7 +37,9 @@ final class FakeDrag: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(
         options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
         searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-    ) {}
+    ) { pictureChanges += 1 }
+    /// How often a destination changed the drag's pictures (desktop drags hide them while the icons move themselves).
+    var pictureChanges = 0
     var springLoadingHighlight: NSSpringLoadingHighlight { .none }
     func resetSpringLoading() {}
 }

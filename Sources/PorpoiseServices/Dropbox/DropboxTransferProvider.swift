@@ -22,15 +22,19 @@ extension DropboxProvider: CloudTransferProvider {
         return CloudTransferRepresentation(name: file.name)
     }
     private func transferReceipt(_ file: DropboxItem, client: DropboxClient) throws -> CloudTransferReceipt {
-        let receipt = CloudTransferReceipt(
+        var receipt = CloudTransferReceipt(
             url: DropboxLocation(accountID: client.accountID, itemID: file.id, namespaceID: client.namespaceID).url,
             snapshot: CloudTransferSnapshot(item: client.contentSource.remoteItem(file)))
+        receipt.dropboxPath = file.pathDisplay
         try verifyTransfer(receipt); return receipt
     }
     public func verifyTransfer(_ receipt: CloudTransferReceipt) throws {
         let client = try scoped(receipt.url), id = try location(receipt.url).itemID
         let fresh = try CloudAwait.run { try await client.metadata(id) }
-        guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh))) else {
+        guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh))),
+            fresh.name == expected.item.name, fresh.tag == (expected.item.isFolder ? "folder" : "file"),
+            receipt.dropboxPath == nil || (fresh.pathDisplay == receipt.dropboxPath && fresh.pathLower == receipt.dropboxPath?.lowercased())
+        else {
             throw DropboxError.sourceChanged
         }
     }
@@ -42,12 +46,15 @@ extension DropboxProvider: CloudTransferProvider {
     public func uploadTransfer(_ local: URL, in folder: URL, named name: String, replacing: URL?, expectedRevision: String?, operationID: UUID) throws
         -> CloudTransferReceipt
     {
+        if replacing != nil, expectedRevision?.isEmpty != false { throw DropboxError.sourceChanged }
         let client = try scoped(folder), context = transferContext()
         let file = try CloudAwait.run {
             let path = try await DropboxClient.childPath(name: name, parent: self.path(folder))
-            if replacing != nil, expectedRevision == nil { throw DropboxError.sourceChanged }
             return try await client.upload(
                 local, to: path, expectedRevision: replacing == nil ? nil : expectedRevision, operationID: operationID, context: context)
+        }
+        if let replacing {
+            guard try location(replacing).itemID == file.id, try scoped(replacing) === client else { throw DropboxError.sourceChanged }
         }
         return try transferReceipt(file, client: client)
     }
@@ -102,7 +109,8 @@ extension DropboxProvider: CloudTransferProvider {
             }
             record.phase = "prepared"; record.localURL = nil; record.fingerprint = nil; record.downloadRanges = nil; record.offset = 0
             try client.journal.save(record)
-        } else if record.kind == "upload", !["done", "uncertain", "committing"].contains(record.phase) {
+        } else if record.kind == "upload", ["prepared", "appending"].contains(record.phase), let local = record.localURL {
+            try record.validateUpload(local: local, target: record.path, expected: record.revision)
             try CloudAwait.run { try await client.tokens.removeSecret(operation) }
             record.hasSession = false; record.offset = 0; record.proposedOffset = nil; record.phase = "prepared"; try client.journal.save(record)
         }

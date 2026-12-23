@@ -235,7 +235,13 @@ import Testing
         let source = client.contentSource
         #expect(source.ref(for: source.url(for: source.remoteItem(item)))?.item == item.id)
         #expect(source.ref(for: DropboxLocation(accountID: UUID(), itemID: item.id).url) == nil)
-        let store = try await client.offlineCopies()
+        let shared = try await client.offlineCopies()
+        #expect(try await client.offlineCopies() === shared)
+        // Time the preview with a fixed storage budget. The host can already
+        // be below its reserve, which is covered by CloudOfflineStoreTests.
+        let store = try CloudOfflineStore(
+            source: source, directory: server.fixture.scratch.url.appendingPathComponent("Preview"),
+            freeSpace: { (4_000_000_000, 10_000_000_000) })
         let remote = source.remoteItem(item)
         _ = try await store.fetch(remote, keep: true)
         let count = try await server.requests().count
@@ -278,7 +284,7 @@ import Testing
         #expect(try await client.metadata(item.id).contentHash != copy.sentHash)
     }
 
-    @Test func interruptedEditUploadRetainsItsSnapshotAndThenSendsLaterChanges() async throws {
+    @Test(arguments: [false, true]) func interruptedEditRevalidatesTheSnapshotBeforeSaving(changed: Bool) async throws {
         let server = try FakeDropboxServer(); let client = try server.client()
         let session = try await client.edits.begin(client.metadata("id:hello"))
         try Data("first save".utf8).write(to: session.localURL)
@@ -286,17 +292,21 @@ import Testing
             try await client.edits.save(session.id, context: .init(checkpoint: { throw CancellationError() }))
         }
         let interrupted = try #require(await client.edits.session(session.id))
-        #expect(interrupted.uploadOperation != nil)
-        try Data("second save".utf8).write(to: session.localURL, options: .atomic)
-        // Simulate relaunch: the durable operation and its upload inode must both survive.
+        let operation = try #require(interrupted.uploadOperation)
+        let snapshot = try #require(interrupted.uploadIntent?.snapshot)
+        let original = Data("first save".utf8), latest = Data("second save".utf8)
+        if changed { try latest.write(to: session.localURL, options: .atomic) }
+        // An uncommitted snapshot is resumable only while it matches the local edit.
+        // On relaunch a newer edit must never publish the superseded version first.
         let recovered = DropboxEditStore(client: client)
-        let first = try await recovered.save(session.id)
-        if case .unsent = first.state {} else { Issue.record("later edits must remain pending") }
-        #expect(first.sentHash == DropboxContentHash.hash(Data("first save".utf8)))
-        #expect(try await client.metadata(session.file.id).contentHash == first.sentHash)
-        let second = try await recovered.save(session.id)
-        #expect(second.state == .saved && second.sentHash == DropboxContentHash.hash(Data("second save".utf8)))
-        #expect(try await client.metadata(session.file.id).contentHash == second.sentHash)
+        #expect(try Data(contentsOf: snapshot) == original)
+        let saved = try await recovered.save(session.id)
+        #expect(saved.state == .saved && saved.sentHash == DropboxContentHash.hash(changed ? latest : original))
+        #expect(try await client.metadata(session.file.id).contentHash == saved.sentHash)
+        let first = try #require(try client.journal.load(operation))
+        #expect(first.phase == (changed ? "prepared" : "done"))
+        let finishes = try await server.requests().filter { $0["route"] as? String == "files/upload_session/finish" }
+        #expect(finishes.count == 1)
     }
 
     @Test func verifiedOfflinePartialAfterACrashDoesNotDownloadAgain() async throws {
@@ -337,11 +347,49 @@ import Testing
         await #expect(throws: DropboxError.invalidResponse) { try await client.list() }
         try await server.configure(["repeatCursor": false, "backoff": 1])
         try await client.changes.check(); _ = try await client.changes.pollOnce()
-        let start = Date(); _ = try await client.changes.pollOnce()
-        #expect(Date().timeIntervalSince(start) >= 0.9)
+        _ = try await client.changes.pollOnce()
+        // The caller can be descheduled after the first response. Measure
+        // the actual interval between requests on the fixture server.
+        let polls = try await server.requests().filter { $0["route"] as? String == "files/list_folder/longpoll" }
+        let arrivals = polls.compactMap { $0["received"] as? Double }
+        try #require(polls.count == 2 && arrivals.count == 2)
+        #expect(arrivals[1] - arrivals[0] >= 0.9)
         try await server.configure(["denyToken": true])
         let fresh = try server.client()
         await #expect(throws: DropboxError.reconnect) { try await fresh.metadata("id:hello") }
+    }
+
+    @Test func interruptionAfterVerificationDiscardsOnlyNonresumableDownloads() async throws {
+        let server = try FakeDropboxServer()
+        let client = try server.client()
+        try await server.configure(["files": [["id": "id:empty", "path": "/empty", "size": 0]]])
+        let source = client.contentSource
+        let item = source.remoteItem(try await client.metadata("id:empty"))
+        let partial = server.fixture.scratch.url.appendingPathComponent("partial")
+        let sidecar = partial.appendingPathExtension("cloud-operation")
+        // Empty downloads have no network chunks. The second checkpoint always
+        // falls between verification and publication, regardless of packet sizes.
+        let stop = CountStop(limit: 2)
+        await #expect(throws: FileOperationError.self) {
+            try await source.download(item, to: partial, checkpoint: { try stop.check() }, progress: { _, _ in })
+        }
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+        let record = try #require(client.journal.all().first)
+        #expect(record.phase == "cancelled")
+        #expect(!FileManager.default.fileExists(atPath: client.journal.partial(record.operationID).path))
+        let cancel = CountStop(limit: 2)
+        await #expect(throws: CancellationError.self) {
+            try await source.download(
+                item, to: partial,
+                checkpoint: {
+                    do { try cancel.check() } catch { throw CancellationError() }
+                }, progress: { _, _ in })
+        }
+        #expect(FileManager.default.fileExists(atPath: sidecar.path))
+        try await source.download(item, to: partial, progress: { _, _ in })
+        #expect(try Data(contentsOf: partial).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     }
 
     @Test func zeroByteUploadLocalChangesAndSourceDiscardRecovery() async throws {
@@ -358,7 +406,11 @@ import Testing
                     if done >= 8 << 20 { try? Data("edited".utf8).write(to: local) }
                 }))
         }
-        await #expect(throws: DropboxError.sourceChanged) { try await client.upload(local, to: "/changed", operationID: changed) }
+        let requests = try await server.requests().count
+        // A retained operation no longer matches the original fingerprint. Refuse it before any request.
+        await #expect(throws: CloudJournalError.invalidRecord) { try await client.upload(local, to: "/changed", operationID: changed) }
+        #expect(try await server.requests().count == requests)
+        #expect(try Data(contentsOf: local) == Data("edited".utf8))
         try await server.configure(["files": [["id": "id:recover", "path": "/recover", "size": 1 << 20]]])
         let file = try await client.metadata("id:recover"); let source = client.contentSource
         let partial = server.fixture.scratch.url.appendingPathComponent("partial")
@@ -366,7 +418,15 @@ import Testing
         await #expect(throws: FileOperationError.self) {
             try await source.download(source.remoteItem(file), to: partial, checkpoint: { try gate.check() }, progress: { _, _ in })
         }
-        let sidecar = partial.appendingPathExtension("cloud-operation"); #expect(FileManager.default.fileExists(atPath: sidecar.path))
+        let sidecar = partial.appendingPathExtension("cloud-operation")
+        // A non-resumable interruption discards its staging owner automatically.
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+        // Cancellation preserves the owner for explicit discard.
+        await #expect(throws: CancellationError.self) {
+            try await source.download(source.remoteItem(file), to: partial, checkpoint: { throw CancellationError() }, progress: { _, _ in })
+        }
+        #expect(FileManager.default.fileExists(atPath: sidecar.path))
         try await source.discardPartial(at: partial)
         #expect(!FileManager.default.fileExists(atPath: sidecar.path))
         try await source.discardPartial(at: partial)

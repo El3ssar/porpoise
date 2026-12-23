@@ -93,6 +93,7 @@ final class CountingTransferProvider: RemoteProvider, RemoteTransferTargetChecki
     var onUpload: () throws -> Void = {}
     var onUploadSource: (URL) throws -> Void = { _ in }
     var onDownload: () -> Void = {}
+    var onPublished: (URL) -> Void = { _ in }
     init(root: URL) { self.root = root }
     func local(_ url: URL) -> URL { root.appendingPathComponent(url.path) }
     func list(_ folder: URL) throws -> [FileItem] {
@@ -124,7 +125,11 @@ final class CountingTransferProvider: RemoteProvider, RemoteTransferTargetChecki
         try FileManager.default.moveItem(at: local(url), to: local(url).deletingLastPathComponent().appendingPathComponent(name))
     }
     func move(_ urls: [URL], into folder: URL) throws {
-        for url in urls { try FileManager.default.moveItem(at: local(url), to: local(folder).appendingPathComponent(url.lastPathComponent)) }
+        for url in urls {
+            let item = local(folder).appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: local(url), to: item)
+            onPublished(item)
+        }
     }
     func copy(_ urls: [URL], into folder: URL) throws {
         for url in urls { try FileManager.default.copyItem(at: local(url), to: local(folder).appendingPathComponent(url.lastPathComponent)) }

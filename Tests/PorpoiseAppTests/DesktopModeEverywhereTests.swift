@@ -35,9 +35,13 @@ import Testing
         lazy var preferences = DesktopPreferences(
             read: { [unowned self] in domains[$0]?[$1] }, write: { [unowned self] in domains[$0, default: [:]][$1] = $2 })
         func value(_ key: String) -> Any? { domains["com.apple.WindowManager"]?[key] }
-        var hidden: Bool { DesktopSystemSettings.hiddenKeys.allSatisfy { value($0) as? Bool == true } }
+        var hidden: Bool {
+            DesktopSystemSettings.hiddenKeys.allSatisfy { value($0) as? Bool == true }
+                && domains["com.apple.finder"]?["CreateDesktop"] as? Bool == false
+        }
         var untouched: Bool {
             DesktopSystemSettings.hiddenKeys.allSatisfy { value($0) == nil } && value("GloballyEnabled") as? Bool == true
+                && domains["com.apple.finder"]?["CreateDesktop"] == nil
                 && value("EnableStandardClickToShowDesktop") as? Bool == false
         }
     }
@@ -75,7 +79,10 @@ import Testing
 
     @Test func aLaunchWithDesktopModeOffPutsBackWhatACrashedSessionLeftHidden() throws {
         let scratch = try Scratch(), system = FakeSystem()
-        DesktopSystemSettings(preferences: system.preferences, store: Settings.store).apply()
+        // Simulate a previous process. The live test process still owns its own journal.
+        let departed = Int32.max
+        try #require(kill(departed, 0) == -1 && errno == ESRCH)
+        DesktopSystemSettings(preferences: system.preferences, store: Settings.store).apply(owner: departed)
         #expect(system.hidden && Settings.store.object(forKey: DesktopSystemSettings.savedKey) != nil)
         let mode = DesktopModeController(
             environment: { DesktopEnvironment.inspect(system.preferences) },
@@ -96,7 +103,9 @@ import Testing
         defer { mode.stop() }
         mode.setEnabled(true)
         #expect(!mode.isEnabled && mode.environment.conflicts.contains(.unreadable))
-        #expect(system.untouched && Settings.store.object(forKey: DesktopSystemSettings.savedKey) == nil)
+        #expect(DesktopSystemSettings.hiddenKeys.allSatisfy { system.value($0) == nil })
+        #expect(system.domains["com.apple.finder"]?["CreateDesktop"] as? String == "true")
+        #expect(Settings.store.object(forKey: DesktopSystemSettings.savedKey) == nil)
     }
 
     @Test func aPausedDesktopLeavesFindersIconsAsTheUserHadThem() throws {
@@ -111,7 +120,9 @@ import Testing
             makeWindow: { makeDesktop(location: scratch.url) })
         defer { mode.stop() }
         mode.setEnabled(true)
-        #expect(!mode.isEnabled && mode.pausedStatusItem != nil && mode.environment.conflicts == [.widgets, .stageWidgets])
+        #expect(!mode.isEnabled && mode.pausedStatusItem != nil)
+        // The rejected activation must have restored Finder before reporting conflicts.
+        #expect(mode.environment.conflicts == [.finderItems, .finderStageItems, .widgets, .stageWidgets])
         #expect(system.untouched)
     }
 
@@ -161,20 +172,31 @@ import Testing
         let icon = grid.iconRect(0)
         try click(NSPoint(x: icon.midX, y: icon.midY))
         #expect(reveals == 2 && grid.model.selection == [grid.model.rows[0].item.url])
+        // With icons selected, a click on empty space only deselects them: the windows stay where they are.
+        try click(empty)
+        #expect(reveals == 2 && grid.model.selection.isEmpty)
+        // Nothing selected now: the next click reveals or brings back the windows again.
+        try click(empty)
+        #expect(reveals == 3)
+        grid.model.selection = [grid.model.rows[0].item.url]
+        try click(empty)
+        #expect(reveals == 3 && grid.model.selection.isEmpty)
         for modifiers: NSEvent.ModifierFlags in [.command, .shift, .option] { try click(empty, modifiers: modifiers) }
-        #expect(reveals == 2)
+        #expect(reveals == 3)
         // A double-click's second click is not another wallpaper click.
         try click(empty, count: 2)
-        #expect(reveals == 2)
+        #expect(reveals == 3)
         // Selecting with a band is not a click, but a press that barely moves still is.
         grid.mouseDown(with: try mouse(grid, .leftMouseDown, at: empty))
         grid.mouseDragged(with: try mouse(grid, .leftMouseDragged, at: NSPoint(x: icon.midX, y: icon.midY)))
         grid.mouseUp(with: try mouse(grid, .leftMouseUp, at: NSPoint(x: icon.midX, y: icon.midY)))
-        #expect(reveals == 2)
+        #expect(reveals == 3 && !grid.model.selection.isEmpty)
+        try click(empty)  // deselects the band's icons, nothing more
+        #expect(reveals == 3 && grid.model.selection.isEmpty)
         grid.mouseDown(with: try mouse(grid, .leftMouseDown, at: empty))
         grid.mouseDragged(with: try mouse(grid, .leftMouseDragged, at: NSPoint(x: empty.x + 2, y: empty.y + 2)))
         grid.mouseUp(with: try mouse(grid, .leftMouseUp, at: NSPoint(x: empty.x + 2, y: empty.y + 2)))
-        #expect(reveals == 3)
+        #expect(reveals == 4)
     }
 
     @Test func disksComeFirstInTheTopRightCornerAndFollowMountChanges() async throws {
@@ -290,6 +312,145 @@ import Testing
         #expect(writes > afterFirst && !mode.isEnabled && system.untouched)
     }
 
+    @Test func severalIconsMoveTogetherAndKeepTheirArrangement() async throws {
+        let scratch = try Scratch()
+        let names = ["a", "b", "c", "d", "e"]
+        let urls = try names.map { try scratch.file("\($0).txt", $0) }
+        let controller = makeDesktop(location: scratch.url)
+        defer { controller.close() }
+        try #require(await eventually { controller.model?.rows.count == 5 })
+        let grid = try #require(controller.grids.first)
+        grid.window?.contentView?.layoutSubtreeIfNeeded(); grid.relayout()
+        let rows = grid.geometry.rows
+        func slot(_ url: URL) throws -> Int { grid.slots[try #require(grid.model.index(of: url))] }
+        func cell(_ url: URL) throws -> (Int, Int) { let s = try slot(url); return (s / rows, s % rows) }
+        func center(_ slot: Int) -> NSPoint { let f = grid.geometry.frame(for: slot); return NSPoint(x: f.midX, y: f.midY) }
+        // a at column 0 row 0, b at column 1 row 1: a diagonal pair.
+        grid.moveItem(at: try #require(grid.model.index(of: urls[1])), to: center(rows + 1))
+        try #require(try cell(urls[1]) == (1, 1))
+        try #require(try cell(urls[0]) == (0, 0))
+        let previous = DropTargetPolicy.heldModifiers
+        DropTargetPolicy.heldModifiers = { [] }
+        defer { DropTargetPolicy.heldModifiers = previous; DropTargetPolicy.dragEnded(); grid.dragAnchor = nil }
+        // Picked up by b and dropped one column right and one row lower: a follows at the same distance.
+        grid.model.selection = [urls[0], urls[1]]
+        grid.dragAnchor = urls[1]
+        let drag = FakeDrag(
+            [urls[0], urls[1]], mask: [.move, .generic], at: grid.convert(center(2 * rows + 2), to: nil), source: grid)
+        #expect(grid.draggingUpdated(drag) == .move && grid.performDragOperation(drag))
+        grid.relayout()
+        #expect(try cell(urls[0]) == (1, 1) && cell(urls[1]) == (2, 2))
+        // Every icon still has a cell of its own, and no file changed.
+        #expect(Set(grid.slots).count == 5)
+        for (url, name) in zip(urls, names) { #expect(try String(contentsOf: url, encoding: .utf8) == name) }
+        // Picked up by a and dropped where b would leave the bottom: a lands under the pointer, b squashes against the
+        // bottom wall beside it instead of the pair stopping.
+        grid.dragAnchor = urls[0]
+        let edge = FakeDrag(
+            [urls[0], urls[1]], mask: [.move, .generic], at: grid.convert(center(0 * rows + 2), to: nil), source: grid)
+        #expect(grid.performDragOperation(edge))
+        grid.relayout()
+        #expect(try cell(urls[0]) == (0, 2) && cell(urls[1]) == (1, 2))
+        #expect(Set(grid.slots).count == 5)
+    }
+
+    @Test func theIconsThemselvesMoveWhileDraggedAndGoBackIfTheDragLeaves() async throws {
+        let scratch = try Scratch()
+        let a = try scratch.file("a.txt"), b = try scratch.file("b.txt")
+        let folder = try scratch.folder("Folder")
+        let controller = makeDesktop(location: scratch.url)
+        defer { controller.close() }
+        try #require(await eventually { controller.model?.rows.count == 3 })
+        let grid = try #require(controller.grids.first)
+        grid.window?.contentView?.layoutSubtreeIfNeeded(); grid.relayout()
+        let rows = grid.geometry.rows
+        let previous = DropTargetPolicy.heldModifiers
+        DropTargetPolicy.heldModifiers = { [] }
+        defer { DropTargetPolicy.heldModifiers = previous; DropTargetPolicy.dragEnded(); grid.dragAnchor = nil }
+        func index(_ url: URL) throws -> Int { try #require(grid.model.index(of: url)) }
+        func center(_ slot: Int) -> NSPoint { let f = grid.geometry.frame(for: slot); return NSPoint(x: f.midX, y: f.midY) }
+        let before = grid.baseFrames
+        grid.model.selection = [a, b]
+        grid.dragAnchor = a
+        let target = 2 * rows + 1
+        let drag = FakeDrag([a, b], mask: [.move, .generic], at: grid.convert(center(target), to: nil), source: grid)
+        #expect(grid.draggingUpdated(drag) == .move)
+        // The icons are shown where they would land; nothing is saved yet, and the drag's pictures are hidden.
+        #expect(try grid.frames[index(a)] == grid.geometry.frame(for: target))
+        #expect(grid.baseFrames == before && controller.gridPreferences.positions[grid.scope] == nil)
+        #expect(drag.pictureChanges == 1)
+        _ = grid.draggingUpdated(drag)
+        #expect(drag.pictureChanges == 1)  // hidden once per drag, not on every move
+        // Over a folder, the icons go back so the folder can take the drop, and the pictures return.
+        let folderFrame = before[try index(folder)]
+        drag.location = grid.convert(NSPoint(x: folderFrame.midX, y: folderFrame.midY), to: nil)
+        _ = grid.draggingUpdated(drag)
+        #expect(try Array(grid.frames) == before && grid.dropTargetIndex == index(folder))
+        #expect(drag.pictureChanges == 2)
+        // Leaving the desktop puts everything back as it was.
+        drag.location = grid.convert(center(target), to: nil)
+        _ = grid.draggingUpdated(drag)
+        grid.draggingExited(drag)
+        #expect(Array(grid.frames) == before && grid.baseFrames == before)
+        // Dropped: where the icons were shown is where they stay.
+        _ = grid.draggingUpdated(drag)
+        let shown = grid.frames[try index(a)]
+        #expect(grid.performDragOperation(drag))
+        grid.relayout()
+        #expect(try grid.frames[index(a)] == shown && grid.baseFrames[index(a)] == shown)
+        #expect(controller.gridPreferences.positions[grid.scope]?[a.absoluteString] == target)
+    }
+
+    @Test func withSnapToGridOffIconsStayExactlyWhereTheyAreDropped() async throws {
+        let scratch = try Scratch()
+        let a = try scratch.file("a.txt"), b = try scratch.file("b.txt"), c = try scratch.file("c.txt")
+        let controller = makeDesktop(location: scratch.url)
+        defer { controller.close() }
+        try #require(await eventually { controller.model?.rows.count == 3 })
+        let grid = try #require(controller.grids.first)
+        grid.window?.contentView?.layoutSubtreeIfNeeded(); grid.relayout()
+        func index(_ url: URL) throws -> Int { try #require(grid.model.index(of: url)) }
+        let before = grid.baseFrames
+        #expect(controller.snapsToGrid)
+        let menu = controller.desktopMenu(for: nil)
+        let snap = try #require(menu.items.first { $0.title == "Snap to Grid" })
+        #expect(snap.state == .on)
+        menu.performActionForItem(at: try #require(menu.items.firstIndex(of: snap)))
+        // Turning it off moves nothing: every icon keeps its place, now as a free position.
+        #expect(!controller.snapsToGrid && grid.baseFrames == before)
+        #expect(DesktopGridPreferences.load(from: Settings.store).snapToGrid == false)
+        let previous = DropTargetPolicy.heldModifiers
+        DropTargetPolicy.heldModifiers = { [] }
+        defer { DropTargetPolicy.heldModifiers = previous; DropTargetPolicy.dragEnded(); grid.dragAnchor = nil }
+        // a and b dragged together by a, held at its middle, to a spot between cells.
+        grid.model.selection = [a, b]
+        grid.dragAnchor = a
+        let aFrame = before[try index(a)], bFrame = before[try index(b)]
+        grid.mouseDownPoint = NSPoint(x: aFrame.midX, y: aFrame.midY)
+        let spot = NSPoint(x: aFrame.midX - 157, y: aFrame.midY + 43)
+        let drag = FakeDrag([a, b], mask: [.move, .generic], at: grid.convert(spot, to: nil), source: grid)
+        #expect(grid.draggingUpdated(drag) == .move)
+        #expect(try grid.frames[index(a)] == aFrame.offsetBy(dx: -157, dy: 43))
+        #expect(grid.performDragOperation(drag))
+        grid.relayout()
+        #expect(try grid.baseFrames[index(a)] == aFrame.offsetBy(dx: -157, dy: 43))
+        #expect(try grid.baseFrames[index(b)] == bFrame.offsetBy(dx: -157, dy: 43))
+        #expect(try grid.baseFrames[index(c)] == before[try index(c)])
+        // Kept across a relaunch of the desktop.
+        controller.close()
+        let reopened = makeDesktop(location: scratch.url)
+        defer { reopened.close() }
+        try #require(await eventually { reopened.model?.rows.count == 3 })
+        let again = try #require(reopened.grids.first)
+        again.window?.contentView?.layoutSubtreeIfNeeded(); again.relayout()
+        #expect(again.baseFrames[try #require(again.model.index(of: a))] == aFrame.offsetBy(dx: -157, dy: 43))
+        // On again: each icon goes to the nearest free cell, one icon per cell.
+        reopened.setSnapToGrid(true)
+        #expect(reopened.snapsToGrid && Set(again.slots).count == 3)
+        #expect(again.baseFrames.allSatisfy { frame in (0..<again.geometry.capacity).contains { again.geometry.frame(for: $0) == frame } })
+        #expect(DesktopGridPreferences.load(from: Settings.store).freePositions == nil)
+    }
+
     @Test func aDraggedDiskIsCopiedOrLinkedNeverMovedAndStillRearrangesTheDesktop() async throws {
         #expect(FileDragSource.volumes(in: [root]) == .startupDisk)
         #expect(FileDragSource.volumes(in: [URL(fileURLWithPath: NSTemporaryDirectory())]) == FileDragSource.DraggedVolumes.none)
@@ -354,5 +515,31 @@ import Testing
         let items = FileDragSource.items([URL(fileURLWithPath: "/"), scratch.url]) { _ in nil }
         let writers = items.compactMap { $0.item as? FileDragWriter }
         #expect(writers.map { $0.writableTypes(for: pasteboard).contains(FileDragWriter.finderNode) } == [true, false])
+    }
+}
+
+@MainActor @Suite struct TrashEjectBadgeTests {
+    private let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+
+    @Test func theSymbolSitsCentredOnTheTrashInAppKitCoordinates() throws {
+        // The Trash tile as Accessibility reports it: origin at the top left of the main display.
+        let trash = CGRect(x: 1375, y: 890, width: 71, height: 87)
+        let frame = try #require(TrashEjectBadge.badgeFrame(trash: trash, mainHeight: 982, screens: [screen]))
+        #expect(abs(frame.width - 71 * TrashEjectBadge.scale) < 0.001 && frame.width == frame.height)
+        #expect(abs(frame.midX - trash.midX) < 0.001 && abs(frame.midY - (982 - trash.midY)) < 0.001)
+    }
+
+    @Test func aHiddenDockShowsNoSymbol() {
+        // A hidden Dock reports its Trash below the screen's bottom edge.
+        #expect(TrashEjectBadge.badgeFrame(trash: CGRect(x: 1375, y: 987, width: 71, height: 87), mainHeight: 982, screens: [screen]) == nil)
+        #expect(TrashEjectBadge.badgeFrame(trash: .zero, mainHeight: 982, screens: [screen]) == nil)
+    }
+
+    @Test(.isolatedSettings) func withoutTheDockTheDraggedDiskCarriesTheSymbol() {
+        let icon = NSImage(size: NSSize(width: 64, height: 64))
+        let badged = TrashEjectBadge.badged(icon, size: 64)
+        #expect(badged.size == NSSize(width: 64, height: 64))
+        #expect(TrashEjectBadge.image.size.width > 0)
+        #expect(Settings.shared.desktopEjectBadge)
     }
 }

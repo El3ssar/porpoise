@@ -65,11 +65,14 @@ extension ItemListView {
             // ⇧F10, the context-menu key: the current item's menu (the folder's when there's none).
             showKeyboardMenu(); return
         case Key.escape:
+            typeAhead = ""
             if selectionModeActive, let c = delegate as? ViewContainer {
                 c.selectionMode = false
                 return
             }
-            if !model.selection.isEmpty { model.selection = []; needsDisplay = true }
+            // Escape also clears a selection waiting for later search hits.
+            if !model.selection.isEmpty { needsDisplay = true }
+            model.selection = []
             return
         case Key.backspace where mods.isEmpty:
             // ⌫ = Back (Dolphin's Backspace), only while the view has focus.
@@ -213,8 +216,8 @@ extension ItemListView {
             case (_, .down): n = c + 1
             case (_, .home): n = 0
             case (_, .end): n = count - 1
-            case (.icons, .pageUp): n = c - columns * max(1, pageRows / 3)
-            case (.icons, .pageDown): n = c + columns * max(1, pageRows / 3)
+            case (.icons, .pageUp): n = c - columns * pageRows
+            case (.icons, .pageDown): n = c + columns * pageRows
             case (_, .pageUp): n = c - pageRows
             case (_, .pageDown): n = c + pageRows
             }

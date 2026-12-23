@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install Porpoise — Porpoise</title>
-<meta name="description" content="How to install Porpoise and open it the first time: drag it to Applications, then allow it once in System Settings › Privacy & Security.">
+<meta name="description" content="How to install Porpoise and open it the first time: run the package, then allow it once in System Settings › Privacy & Security.">
 <meta property="og:title" content="Install Porpoise">
-<meta property="og:description" content="Drag Porpoise to Applications, then allow it once in System Settings › Privacy & Security.">
+<meta property="og:description" content="Install Porpoise.pkg, then allow it once in System Settings › Privacy & Security.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Porpoise">
 <meta property="og:url" content="https://porpoise.dev/install/">
@@ -37,25 +37,16 @@
   <ol class="guide-steps">
     <li>
       <div>
-        <h2>Drag Porpoise to Applications</h2>
-        <p>Download <a href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.dmg">Porpoise.dmg</a> and open it. In the window that appears, drag <b>Porpoise</b> onto the <b>Applications</b> folder, then eject the disk image.</p>
+        <h2>Install Porpoise.pkg</h2>
+        <p>Eject and disconnect external drives. Download <a href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg">Porpoise.pkg</a> and open it. Approve the installer with an administrator account. If macOS blocks it, follow the steps below for the package.</p>
+        <p>Already installed? Use Porpoise › Check for Updates to get the same package.</p>
       </div>
-      <figure role="img" aria-label="The Porpoise disk image window: the Porpoise icon with an arrow pointing to the Applications folder.">
-        <div class="mac-window" aria-hidden="true">
-          <div class="mac-titlebar"><i></i><i></i><i></i><span>Porpoise</span></div>
-          <div class="dmg">
-            <div class="dmg-item"><img src="../assets/icon.png" alt=""><span>Porpoise</span></div>
-            <svg class="dmg-arrow" viewBox="0 0 80 24"><path d="M4 12h64m-12-9 12 9-12 9"/></svg>
-            <div class="dmg-item"><svg class="folder" viewBox="0 0 64 52"><path d="M4 10a4 4 0 0 1 4-4h16l5 6h27a4 4 0 0 1 4 4v28a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z"/><path class="glyph" d="M24 36 32 20l8 16m-13-5h10"/></svg><span>Applications</span></div>
-          </div>
-        </div>
-      </figure>
     </li>
 
     <li>
       <div>
         <h2>Open it once, then click Done</h2>
-        <p>Open Porpoise from your Applications folder. macOS says it can't verify the app. Click <b>Done</b>, not Move to Trash. This step makes the Open Anyway button appear in System Settings.</p>
+        <p>Open Porpoise.pkg, or Porpoise from Applications if you already ran the installer. macOS says it can't verify the app. Click <b>Done</b>, not Move to Trash. This step makes the Open Anyway button appear in System Settings.</p>
       </div>
       <figure role="img" aria-label="A macOS alert: “Porpoise” Not Opened. Apple could not verify “Porpoise” is free of malware. Buttons: Done, highlighted, and Move to Trash.">
         <div class="mac-alert" aria-hidden="true">
@@ -97,7 +88,7 @@
     <li>
       <div>
         <h2>Confirm with your password</h2>
-        <p>macOS asks once more. Click <b>Open Anyway</b>, then enter your Mac login password or use Touch ID. Porpoise opens.</p>
+        <p>macOS asks once more. Click <b>Open Anyway</b>, then enter your Mac login password or use Touch ID. Continue with installation or launch.</p>
       </div>
       <figure role="img" aria-label="A macOS alert: Open “Porpoise”? Buttons: Open Anyway, highlighted, and Done.">
         <div class="mac-alert" aria-hidden="true">
@@ -112,24 +103,18 @@
 
     <li>
       <div>
-        <h2>That's it</h2>
-        <p>macOS remembers your choice. Porpoise opens normally from now on, and updates installed from inside Porpoise keep working without asking again.</p>
+        <h2>Set up drive support</h2>
+        <p>Enable Volisle and ExtBridge in File System Extensions and follow Porpoise Drive Setup to grant drive access. Reopen setup from Tools › Automatic Drive Mounting. Both drivers can lose recent saves after a sync error. Keep backups and eject drives in Finder.</p>
       </div>
     </li>
   </ol>
-
-  <section class="guide-more" aria-labelledby="terminal">
-    <h2 id="terminal">Prefer Terminal?</h2>
-    <p>Instead of steps 2 to 4, you can remove the download quarantine yourself:</p>
-    <pre><code>xattr -dr com.apple.quarantine /Applications/Porpoise.app</code></pre>
-  </section>
 
   <section class="guide-more" aria-labelledby="why">
     <h2 id="why">Why does macOS ask?</h2>
     <p>macOS opens downloaded apps without asking only if they are signed with a paid Apple Developer ID and checked by Apple. Porpoise is free and has no income, so it isn't. Porpoise is open source: you can read the code and <a href="https://github.com/El3ssar/porpoise#build-from-source">build it yourself</a>, and every release is built by GitHub Actions from the public repository.</p>
   </section>
 
-  <p class="req">Requires macOS 15 Sequoia or later on a Mac with Apple silicon. Questions? <a href="https://github.com/El3ssar/porpoise/issues/new/choose">Open an issue</a>.</p>
+  <p class="req">Requires macOS 15.4 or later on a Mac with Apple silicon. Questions? <a href="https://github.com/El3ssar/porpoise/issues/new/choose">Open an issue</a>.</p>
 </main>
 
 <footer>

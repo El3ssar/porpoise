@@ -7,6 +7,7 @@ final class DuplicateWindow: DiskUtilityWindow {
     private let roots: [URL]
     private var groups: [DuplicateGroup] = []
     private var files: [(group: Int, file: DuplicateFile)] = []
+    private var moving = false
     private var marked: Set<URL> = []
     private let rules = NSPopUpButton()
     private var preferredFolder: URL?
@@ -28,6 +29,7 @@ final class DuplicateWindow: DiskUtilityWindow {
     }
     required init?(coder: NSCoder) { fatalError() }
     private func scan() {
+        guard !moving, !busy else { return }
         let roots = roots; marked = []
         perform(
             { token, report in
@@ -64,11 +66,11 @@ final class DuplicateWindow: DiskUtilityWindow {
         }
         let url = files[row].file.entry.url
         let check = ClosureButton(checkboxWithTitle: "") { [weak self] button in
-            guard let self else { return }
+            guard let self, !self.busy, !self.moving else { return }
             if button.state == .on { self.marked.insert(url) } else { self.marked.remove(url) }
             self.status.stringValue = "Marked for review: \(self.marked.count)"
         }
-        check.state = marked.contains(url) ? .on : .off; check.isEnabled = !busy
+        check.state = marked.contains(url) ? .on : .off; check.isEnabled = !busy && !moving
         check.setAccessibilityLabel("Move \(url.lastPathComponent) to Trash")
         return check
     }
@@ -81,7 +83,7 @@ final class DuplicateWindow: DiskUtilityWindow {
         }
     }
     private func applyRule() {
-        guard !busy else { return }
+        guard !busy, !moving else { return }
         let rule = DuplicateKeepRule.allCases[rules.indexOfSelectedItem]
         if rule == .inFolder && preferredFolder == nil { status.stringValue = "Choose a keep folder first."; return }
         marked = rule.marked(in: groups, preferredFolder: preferredFolder)
@@ -92,15 +94,31 @@ final class DuplicateWindow: DiskUtilityWindow {
         if files.indices.contains(table.selectedRow) { AppDelegate.shared.reveal([files[table.selectedRow].file.entry.url]) }
     }
     private func trash() {
-        guard !busy, !marked.isEmpty else { return }
+        guard !busy, !moving, !marked.isEmpty else { return }
         let groups = groups, marked = marked
         perform(
-            { token, _ in try DuplicateFinder.validate(groups, marked: marked, cancellation: token) },
-            done: { [weak self] urls in
+            { token, _ in try ReviewedTrash.duplicates(groups, marked: marked, cancellation: token) },
+            done: { [weak self] review in
                 guard let self else { return }
-                FileOperationsController.shared.trash(urls, window: self.window)
-                self.marked = []; self.reload()
-                self.status.stringValue = "Trash requested for \(urls.count) copies. Edit → Undo restores them. Scan again to refresh."
+                self.moving = true
+                self.reload()
+                self.status.stringValue = "Checking marked copies and keepers…"
+                FileOperationsController.shared.trashDuplicates(review, window: self.window) { [weak self] moved in
+                    guard let self else { return }
+                    self.moving = false
+                    self.marked.subtract(moved)
+                    let removed = Set(moved)
+                    self.groups = groups.compactMap { group in
+                        var updated = group
+                        updated.files.removeAll { removed.contains($0.entry.url) }
+                        return updated.files.count > 1 ? updated : nil
+                    }
+                    self.files = self.groups.enumerated().flatMap { i, group in group.files.map { (i, $0) } }
+                    self.reload()
+                    self.status.stringValue =
+                        "Confirmed moves to Trash: \(moved.count) of \(review.urls.count)."
+                        + (moved.isEmpty ? "" : " Edit → Undo restores moved copies.")
+                }
             })
     }
 }

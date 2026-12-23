@@ -176,6 +176,8 @@ class Handler(BaseHTTPRequestHandler):
                 stat['commit'] = arg['commit']
             if 'cursor' in arg and isinstance(arg['cursor'], dict):
                 stat['offset'] = arg['cursor']['offset']  # session ID never logged
+            if route == 'files/list_folder/longpoll':
+                stat['received'] = time.monotonic()
             self.server.stats['requests'].append(stat)
             reject = self.server.config.pop('rejectAuthOnce', False)
             forced = self.server.config.get('failRoute') == route
@@ -299,7 +301,10 @@ class Handler(BaseHTTPRequestHandler):
             if commit.get('autorename') is not False or commit.get('strict_conflict') is not True:
                 return self.failure('unsafe_commit')
             if (mode_tag == 'add' and current) or (mode_tag == 'update' and (not current or current.get('rev') != mode['update'])):
-                return self.failure('path/conflict')
+                if not current:
+                    return self.failure('path/not_found')
+                subtype = 'folder' if current.get('.tag') == 'folder' else 'file'
+                return self.failure('path/conflict/' + subtype, path={'.tag': 'conflict', 'conflict': {'.tag': subtype}})
             if set(commit) - {'path', 'mode', 'autorename', 'strict_conflict', 'mute', 'client_modified', 'property_groups'}:
                 return self.failure('unknown_commit_field')
             file = {'id': current['id'] if current else 'id:' + uuid.uuid4().hex, 'path': commit['path'], 'dataBase64': base64.b64encode(session).decode()}

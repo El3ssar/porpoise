@@ -69,6 +69,42 @@ struct TransferExperienceTests {
         #expect(!job.errors.isEmpty || !job.denied.isEmpty)
     }
 
+    @Test(arguments: [false, true]) func failedDisposalPreservesIncomingBytesWhenSourceChanges(removed: Bool) throws {
+        let s = try Scratch("changed-copy-source")
+        let source = try s.file("src/report", "incoming")
+        try s.file("dst/report", "previous")
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: s.path("dst"))
+        job.conflictRule = .replace
+        job.disposeReplacedItem = { _, _ in
+            if removed { try FileManager.default.removeItem(at: source) } else { try Data("edited".utf8).write(to: source) }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        _ = try job.run()
+        #expect(s.read("dst/report") == "previous")
+        let retained = try #require(s.listing("dst").first { $0 != "report" })
+        #expect(s.read("dst/" + retained) == "incoming")
+    }
+
+    @Test func changedDisplacedFileIsNeverSwappedBackOrDeleted() throws {
+        let s = try Scratch("changed-displaced")
+        let source = try s.file("src/report", "incoming")
+        try s.file("dst/report", "previous")
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: s.path("dst"))
+        job.conflictRule = .replace
+        var displaced: URL?
+        job.disposeReplacedItem = { old, _ in
+            displaced = old
+            try Data("changed".utf8).write(to: old, options: .atomic)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        _ = try job.run()
+        let old = try #require(displaced)
+        #expect(try String(contentsOf: old, encoding: .utf8) == "changed")
+        #expect(s.read("dst/report") == "incoming")
+        #expect(s.read("src/report") == "incoming")
+        #expect(!job.errors.isEmpty)
+    }
+
     @Test(arguments: [FileOperationKind.copy, .move])
     func failedRollbackKeepsThePreviousCompleteItem(kind: FileOperationKind) throws {
         let s = try Scratch("rollback-race")

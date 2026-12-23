@@ -14,6 +14,20 @@ public struct CloudProviderDescriptor: Sendable {
     public let brand: String
     public let scheme: String?
     public let available: Bool
+    #if DEBUG
+    nonisolated(unsafe) static var observeBlockedAccess: ((String) -> Void)?
+    #endif
+    public var canConnectInProduction: Bool {
+        available && provider.qualifiedForProduction
+    }
+    public var connectionLimit: String? {
+        if canConnectInProduction { return nil }
+        return provider == .dropbox ? "Dropbox requires an app key in Settings." : "\(title) is unavailable in this build."
+    }
+    public func ifReleased<T>(_ factory: () -> T) -> T? {
+        guard canConnectInProduction else { return nil }
+        return factory()
+    }
     public let signInInstructions: String
     public let roots: [Root]
     public let homeURL: URL
@@ -34,8 +48,7 @@ public struct CloudProviderDescriptor: Sendable {
         switch provider {
         case .googleDrive: return []
         case .dropbox: return [("dropboxAppKey", "Dropbox app key:")]
-        case .oneDrive: return [("oneDriveClientID", "OneDrive application (client) ID:")]
-        case .box: return [("boxClientID", "Box client ID:"), ("boxClientSecret", "Box client secret:")]
+        case .oneDrive, .box: return []
         }
     }
     public func root(_ key: CloudRoot) -> Root { roots.first { $0.key == key } ?? Root(key: key, title: key.title, icon: key.icon, counted: false) }
@@ -50,11 +63,10 @@ public struct CloudProviderDescriptor: Sendable {
         let key = CatalogKey(
             store: ObjectIdentifier(Settings.store), dropbox: Settings.store.string(forKey: "dropboxAppKey"),
             oneDrive: Settings.store.string(forKey: "oneDriveClientID"), box: Settings.store.string(forKey: "boxClientID"),
-            boxSecret: Settings.store.object(forKey: "boxClientSecret") != nil, secretRevision: BoxApplicationSecret.revision,
             testing: Settings.isTesting)
         return catalogLock.withLock {
             if let cachedCatalog, cachedCatalog.key == key { return cachedCatalog.catalog }
-            let catalog = catalog(dropbox: .selected(), oneDrive: .selected(), box: .selected())
+            let catalog = catalog(dropbox: .selected(), oneDrive: .selected())
             cachedCatalog = (key, catalog)
             return catalog
         }
@@ -64,14 +76,13 @@ public struct CloudProviderDescriptor: Sendable {
         var dropbox: String?
         var oneDrive: String?
         var box: String?
-        var boxSecret: Bool
-        var secretRevision: UInt64
         var testing: Bool
     }
     private static let catalogLock = NSLock()
     nonisolated(unsafe) private static var cachedCatalog: (key: CatalogKey, catalog: [CloudProviderDescriptor])?
     public static func catalog(
-        dropbox configuration: DropboxConfiguration, oneDrive: OneDriveConfiguration = .selected(), box: BoxConfiguration = .selected()
+        dropbox configuration: DropboxConfiguration, oneDrive: OneDriveConfiguration = .selected(),
+        box: BoxConfiguration = .init(clientID: "", clientSecret: "")
     ) -> [CloudProviderDescriptor] {
         [
             .init(
@@ -131,5 +142,11 @@ public struct CloudProviderDescriptor: Sendable {
     }
 }
 extension CloudProvider {
+    var qualifiedForProduction: Bool {
+        switch self {
+        case .googleDrive, .dropbox: return true
+        case .box, .oneDrive: return false
+        }
+    }
     public var descriptor: CloudProviderDescriptor { CloudProviderDescriptor.catalog.first { $0.provider == self }! }
 }

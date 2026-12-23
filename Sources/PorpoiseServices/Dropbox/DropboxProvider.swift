@@ -11,6 +11,7 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
     private var active = true
     public init(client: DropboxClient) { self.client = client }
     public func location(_ url: URL) throws -> DropboxLocation {
+        guard client.eligible() else { throw DropboxError.reconnect }
         guard let location = DropboxLocation(url: url), location.accountID == client.accountID else { throw DropboxError.invalidLocation }
         return location
     }
@@ -39,6 +40,7 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
     }
     public func checkForChanges() async throws {
         let clients = lock.withLock { Array(namespaces.values) + [client] }
+        guard client.eligible() else { throw DropboxError.reconnect }
         for client in clients { try await client.changes.check() }
     }
     public func item(_ file: DropboxItem, client: DropboxClient? = nil) -> FileItem {
@@ -69,6 +71,14 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
         guard let location = try? location(folder), let scoped = try? scoped(folder) else { return nil }
         return scoped.metadataCache.snapshot(location.itemID)?.files.map { item($0, client: scoped) }
     }
+    @discardableResult public func refresh(_ folder: URL) async throws -> [FileItem] {
+        do { return try await refresh(folder, onPage: { _, _ in }) } catch {
+            try Task.checkCancellation()
+            guard (try? scoped(folder).isOffline) == true, let rows = cachedListing(folder) else { throw error }
+            return rows
+        }
+    }
+
     public func refresh(_ folder: URL, onPage: @escaping @Sendable ([FileItem], Bool) async -> Void) async throws -> [FileItem] {
         let location = try location(folder); let scoped = try scoped(folder)
         if location.itemID == "collection:shared" {
@@ -76,9 +86,12 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
             let result = files.map { item($0, client: scoped) }; await onPage(result, true); return result
         }
         if location.itemID == "collection:team" {
-            let files = try await client.list(); let result = files.map { item($0) }; await onPage(result, true); return result
+            let files = try await client.list(allowCachedFallback: false); let result = files.map { item($0) }; await onPage(result, true);
+            return result
         }
-        return try await scoped.list(location.itemID) { files, done in await onPage(files.map { self.item($0, client: scoped) }, done) }.map {
+        return try await scoped.list(location.itemID, allowCachedFallback: false) { files, done in
+            await onPage(files.map { self.item($0, client: scoped) }, done)
+        }.map {
             item($0, client: scoped)
         }
     }
@@ -95,7 +108,7 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
         }
     }
     public func rootTitle(_ url: URL) -> String { displayName(for: url) ?? descriptor.title }
-    public func list(_ folder: URL) throws -> [FileItem] { try CloudAwait.run { try await self.refresh(folder) } }
+    public func list(_ folder: URL) throws -> [FileItem] { try CloudAwait.run { try await self.refresh(folder, onPage: { _, _ in }) } }
     public func transferItem(_ url: URL) throws -> FileItem {
         let location = try location(url); let scoped = try scoped(url)
         return try CloudAwait.run { self.item(try await scoped.metadata(location.itemID), client: scoped) }
@@ -103,8 +116,18 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
     public func preview(_ remote: URL, thumbnail: Bool = false) async throws -> URL {
         let location = try location(remote); let scoped = try scoped(remote)
         let file: DropboxItem
-        if let cached = metadata(remote) { file = cached } else { file = try await scoped.metadata(location.itemID) }
+        let known = metadata(remote)
+        if let cached = known { file = cached } else { file = try await scoped.metadata(location.itemID) }
+        guard file.tag == "file" else { throw DropboxError.invalidResponse }
         if thumbnail { return try await scoped.thumbnail(file) }
+        if known != nil {
+            let store = try await scoped.offlineCopies()
+            if await scoped.cachedPreview(file, store: store) == nil {
+                let fresh = try await scoped.metadata(location.itemID)
+                guard fresh.tag == "file" else { throw DropboxError.invalidResponse }
+                return try await scoped.open(fresh, operations: openingOperations)
+            }
+        }
         return try await scoped.open(file, operations: openingOperations)
     }
     public func download(_ remote: URL, into localFolder: URL) throws -> URL {
@@ -137,12 +160,12 @@ public final class DropboxProvider: CloudFileProvider, @unchecked Sendable {
         let parent = try CloudAwait.run { try await self.path(remoteFolder) }
         let context = transferContext()
         if (try? local.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-            let created = try CloudAwait.run { try await scoped.createFolder(name: local.lastPathComponent, parent: parent) }
+            let created = try CloudAwait.run { try await scoped.createFolder(name: local.exactFileName, parent: parent) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: item(created, client: scoped).url)
             }
         } else {
-            let path = try DropboxClient.childPath(name: local.lastPathComponent, parent: parent)
+            let path = try DropboxClient.childPath(name: local.exactFileName, parent: parent)
             _ = try CloudAwait.run { try await scoped.upload(local, to: path, context: context) }
         }
     }

@@ -1,5 +1,14 @@
 import Foundation
 
+struct CloudUploadIntent: Codable, Equatable, Sendable {
+    let editID: UUID
+    let destination: String
+    let expectedRevision: String?
+    let originalID: String
+    let snapshot: URL
+    let hash: String
+}
+
 public enum CloudEditState: Codable, Sendable, Equatable {
     case editing, saving, saved, conflict, unsent(String)
 }
@@ -13,6 +22,8 @@ public struct CloudEditSession<File: Codable & Sendable>: Codable, Sendable, Ide
     public var conflictURL: URL?
     public var sentHash: String
     public var uploadOperation: UUID?
+    var uploadIntent: CloudUploadIntent?
+    var explicitSaveReason: CloudEditEntry.ExplicitSaveReason?
     var sentMD5: String {
         get { sentHash }
         set { sentHash = newValue }
@@ -20,13 +31,17 @@ public struct CloudEditSession<File: Codable & Sendable>: Codable, Sendable, Ide
     public init(id: UUID, localURL: URL, file: File, sentHash: String) {
         self.id = id; self.localURL = localURL; self.file = file; self.sentHash = sentHash
     }
-    private enum CodingKeys: String, CodingKey { case id, localURL, file, state, conflictURL, sentHash, sentMD5, uploadOperation }
+    private enum CodingKeys: String, CodingKey {
+        case id, localURL, file, state, conflictURL, sentHash, sentMD5, uploadOperation, uploadIntent, explicitSaveReason
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id); localURL = try c.decode(URL.self, forKey: .localURL)
         file = try c.decode(File.self, forKey: .file)
         sentHash = try c.decodeIfPresent(String.self, forKey: .sentHash) ?? c.decode(String.self, forKey: .sentMD5)
         conflictURL = try c.decodeIfPresent(URL.self, forKey: .conflictURL)
+        uploadIntent = try c.decodeIfPresent(CloudUploadIntent.self, forKey: .uploadIntent)
+        explicitSaveReason = try c.decodeIfPresent(CloudEditEntry.ExplicitSaveReason.self, forKey: .explicitSaveReason)
         uploadOperation = try c.decodeIfPresent(UUID.self, forKey: .uploadOperation)
         if let legacy = try? c.decode(String.self, forKey: .state) {
             switch legacy {
@@ -43,6 +58,8 @@ public struct CloudEditSession<File: Codable & Sendable>: Codable, Sendable, Ide
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id); try c.encode(localURL, forKey: .localURL); try c.encode(file, forKey: .file)
+        try c.encodeIfPresent(uploadIntent, forKey: .uploadIntent)
+        try c.encodeIfPresent(explicitSaveReason, forKey: .explicitSaveReason)
         try c.encode(state, forKey: .state); try c.encode(sentHash, forKey: .sentHash)
         try c.encodeIfPresent(conflictURL, forKey: .conflictURL); try c.encodeIfPresent(uploadOperation, forKey: .uploadOperation)
     }
@@ -73,8 +90,8 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
     public typealias Session = CloudEditSession<Engine.File>
     public static var changed: Notification.Name { Notification.Name("PorpoiseCloudEditSessionChanged") }
     let engine: Engine
-    private var sessions: [UUID: Session] = [:]
-    private var saving: Set<UUID> = []
+    var sessions: [UUID: Session] = [:]
+    var saving: Set<UUID> = []
     private var openSessions: Set<UUID> = []
     /// Opens in flight by file identity: an overlapping open of the same file shares the one copy.
     private var opening: [String: Task<Session, Error>] = [:]
@@ -107,7 +124,7 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
     }
     public func session(_ id: UUID) -> Session? { sessions[id] }
     public func pending() -> [Session] {
-        sessions.values.filter { dirty($0) }.sorted { $0.id.uuidString < $1.id.uuidString }
+        sessions.values.filter { $0.uploadIntent != nil || dirty($0) }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
     private func dirty(_ session: Session) -> Bool { (try? engine.hash(session.localURL)) != session.sentHash }
     public func holdsCopy(_ id: String) -> Bool {
@@ -163,7 +180,15 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
         let session = Session(id: id, localURL: url, file: fresh, sentHash: try engine.hash(url))
         try update(session); return session
     }
-    public func saveSession(_ id: UUID, copyPath: String? = nil, context: CloudTransferContext = .init()) async throws -> Session {
+    public func saveSession(
+        _ id: UUID, copyPath: String? = nil, context: CloudTransferContext = .init(),
+        automatic: Bool = false
+    ) async throws -> Session {
+        if let dropbox = self as? DropboxEditStore {
+            let saved = try await dropbox.saveDropbox(id, copy: copyPath, context: context, automatic: automatic)
+            guard let result = saved as? Session else { throw engine.unavailable }
+            return result
+        }
         guard var session = sessions[id] else { throw engine.unavailable }
         guard saving.insert(id).inserted else { throw CloudJournalError.busy }
         defer { saving.remove(id) }
@@ -203,6 +228,11 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
         }
     }
     public func replaceSession(_ id: UUID, current: Engine.File? = nil) async throws -> Session {
+        if let dropbox = self as? DropboxEditStore {
+            let saved = try await dropbox.saveDropbox(id, replacing: true, current: current as? DropboxItem)
+            guard let result = saved as? Session else { throw engine.unavailable }
+            return result
+        }
         try engine.checkConnection()
         guard var session = sessions[id], !saving.contains(id) else { throw CloudJournalError.busy }
         if let current {
@@ -214,7 +244,7 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
         session.uploadOperation = nil; try update(session)
         return try await saveSession(id)
     }
-    private func update(_ session: Session) throws {
+    func update(_ session: Session) throws {
         // Protect new identity/ancestry before writing, and keep the old durable identity until commit.
         metadataOwnership?(sessions.values.map(\.file) + [session.file], metadataOwnershipComplete)
         do {

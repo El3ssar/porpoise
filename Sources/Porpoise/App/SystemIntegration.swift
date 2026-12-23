@@ -10,47 +10,102 @@ enum SystemIntegration {
 
     // MARK: Default file browser
 
-    /// Apps' "Reveal in Finder" / "Show in Finder" go to the app named by the global NSFileViewer default.
-    static var fileViewer: String? {
-        CFPreferencesCopyValue("NSFileViewer" as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
-    }
+    @MainActor static let browser: BrowserIntegration = {
+        let key = "browserRoleHistory"
+        let coordinator = BrowserIntegration.Coordinator()
+        let store = BrowserIntegration.Store(
+            read: {
+                guard let raw = Settings.store.object(forKey: key) else { return nil }
+                guard let bytes = raw as? Data else { throw CocoaError(.fileReadCorruptFile) }
+                return bytes
+            }, write: { Settings.store.set($0, forKey: key) }, synchronize: { Settings.store.synchronize() })
+        return BrowserIntegration(
+            store: store, bundleID: bundleID, app: Bundle.main.bundleURL,
+            read: { role in
+                guard !Settings.isTesting else { throw CocoaError(.fileReadUnknown) }
+                if role == .reveal {
+                    guard synchronizeViewer() else { throw CocoaError(.fileReadUnknown) }
+                    guard
+                        let raw = CFPreferencesCopyValue(
+                            "NSFileViewer" as CFString, kCFPreferencesAnyApplication,
+                            kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    else { return .unset }
+                    guard let id = raw as? String, !id.isEmpty else { throw CocoaError(.fileReadUnknown) }
+                    return .app(id, nil)
+                }
+                guard let url = NSWorkspace.shared.urlForApplication(toOpen: role == .folder ? UTType.folder : UTType.volume),
+                    let id = Bundle(url: url)?.bundleIdentifier
+                else { throw CocoaError(.fileReadUnknown) }
+                return .app(id, url)
+            },
+            write: { role, choice in
+                guard !Settings.isTesting else { throw CocoaError(.fileWriteUnknown) }
+                if role == .reveal {
+                    var value: CFString?
+                    if case let .app(id, _) = choice { value = id as CFString }
+                    CFPreferencesSetValue(
+                        "NSFileViewer" as CFString, value, kCFPreferencesAnyApplication,
+                        kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+                    guard synchronizeViewer() else { throw CocoaError(.fileWriteUnknown) }
+                } else {
+                    guard case let .app(id, url?) = choice, Bundle(url: url)?.bundleIdentifier == id
+                    else { throw CocoaError(.fileNoSuchFile) }
+                    let type: UTType = role == .folder ? .folder : .volume
+                    try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+                        NSWorkspace.shared.setDefaultApplication(at: url, toOpen: type) { error in
+                            if let error { reply.resume(throwing: error) } else { reply.resume(returning: ()) }
+                        }
+                    }
+                }
+            },
+            confirm: { role, from, to in
+                let alert = NSAlert()
+                alert.messageText = "Change the " + role.rawValue + " handler?"
+                let warning = coordinator.recovering ? "Ownership is unknown. Recover the previous choice?\n" : ""
+                alert.informativeText = warning + "From " + from.description + "\nTo " + to.description
+                alert.addButton(withTitle: "Change")
+                alert.addButton(withTitle: "Cancel")
+                return alert.runModal() == .alertFirstButtonReturn
+            }, coordinator: coordinator)
+    }()
 
-    static var folderHandler: String? {
-        NSWorkspace.shared.urlForApplication(toOpen: .folder).flatMap { Bundle(url: $0)?.bundleIdentifier }
-    }
-
-    /// Other apps' "Show in Finder" opens Porpoise.
-    static var isDefaultBrowser: Bool { fileViewer == bundleID }
-
-    /// Makes Porpoise (or Finder again) the file viewer other apps reveal files in, and the app that opens disks
-    /// (`open /Volumes/…`, other apps opening a drive); macOS asks the user to confirm that. Opening folders themselves
-    /// is asked for too, where macOS allows it: macOS 26 and later keep folders with Finder and refuse (paramErr),
-    /// which isn't an error for the user, nor is declining macOS's question.
-    static func setDefaultBrowser(_ on: Bool, done: @escaping (Error?) -> Void) {
-        let viewer: CFString? = on ? bundleID as CFString : nil
-        CFPreferencesSetValue("NSFileViewer" as CFString, viewer, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+    private static func synchronizeViewer() -> Bool {
         CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
-        let app = on ? Bundle.main.bundleURL : URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
-        func expected(_ err: Error?) -> Bool {
-            guard let e = err as NSError? else { return true }
-            let code = (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code ?? e.code
-            return code == Int(paramErr) || code == Int(userCanceledErr) || e.code == NSUserCancelledError
-        }
-        NSWorkspace.shared.setDefaultApplication(at: app, toOpen: .folder) { folderErr in
-            NSWorkspace.shared.setDefaultApplication(at: app, toOpen: .volume) { volumeErr in
-                let err = [folderErr, volumeErr].first { !expected($0) } ?? nil
-                DispatchQueue.main.async { done(err) }
+    }
+    @MainActor static var fileViewer: String? {
+        if case let .app(id, _) = browser.current(.reveal) { return id }
+        return nil
+    }
+    @MainActor static var folderHandler: String? {
+        if case let .app(id, _) = browser.current(.folder) { return id }
+        return nil
+    }
+    @MainActor static var isDefaultBrowser: Bool { fileViewer == bundleID }
+    @MainActor static var opensFolders: Bool { browser.current(.folder) == .app(bundleID, Bundle.main.bundleURL) }
+    @MainActor static var opensDisks: Bool { browser.current(.volume) == .app(bundleID, Bundle.main.bundleURL) }
+    @MainActor static func setDefaultBrowser(_ on: Bool, done: @escaping (Error?) -> Void) {
+        setDefaultBrowser(on, using: browser, done: done)
+    }
+
+    @MainActor @discardableResult
+    static func setDefaultBrowser(
+        _ on: Bool, using browser: BrowserIntegration,
+        done: @escaping (Error?) -> Void
+    ) -> Task<Void, Never> {
+        Task {
+            var complete = true
+            for role in BrowserIntegration.Role.allCases {
+                if Task.isCancelled { break }
+                if !on {
+                    guard browser.current(role) != nil, !browser.isBusy else { complete = false; continue }
+                    if !browser.canRestore(role) { continue }
+                }
+                let result = await browser.change(role, enable: on)
+                if result != (on ? .applied : .restored) { complete = false }
             }
+            done(complete && !Task.isCancelled ? nil : CocoaError(.fileWriteUnknown))
         }
     }
-
-    /// Disks (`open /Volumes/…`, other apps opening a drive) open in Porpoise.
-    static var opensDisks: Bool {
-        NSWorkspace.shared.urlForApplication(toOpen: .volume).flatMap { Bundle(url: $0)?.bundleIdentifier } == bundleID
-    }
-
-    /// macOS lets Porpoise open folders from the Dock and the desktop too (not on macOS 26 and later).
-    static var opensFolders: Bool { folderHandler == bundleID }
 
     /// Handles Finder's reveal Apple Events, which NSWorkspace sends to the NSFileViewer app.
     static func installRevealHandlers() {

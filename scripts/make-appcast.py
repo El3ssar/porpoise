@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes Sparkle's update feed (appcast.xml) for one release.
 
-usage: make-appcast.py VERSION DMG DOWNLOAD_URL SIGNATURE [NOTES.md] > appcast.xml
+usage: make-appcast.py VERSION ASSET DOWNLOAD_URL SIGNATURE [NOTES.md] > appcast.xml
 
 The release workflow uploads it with each release; Porpoise reads
 https://github.com/El3ssar/porpoise/releases/latest/download/appcast.xml, so the newest release is the feed.
@@ -53,7 +53,12 @@ def notes_html(md: str) -> str:
 def main() -> None:
     if len(sys.argv) not in (5, 6):
         sys.exit(__doc__)
-    version, dmg, url, signature = sys.argv[1:5]
+    version, asset, url, signature = sys.argv[1:5]
+    name = os.path.basename(asset)
+    if (not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version) or name not in ("Porpoise.pkg", f"Porpoise-{version}.dmg")
+            or not url.endswith(f"/releases/download/v{version}/{name}")):
+        sys.exit("Expected the matching versioned Porpoise download URL")
+    kind = "package" if name.endswith(".pkg") else "application"
     notes = open(sys.argv[5], encoding="utf-8").read() if len(sys.argv) == 6 else ""
     body = notes_html(notes) or f"<p>Porpoise {html.escape(version)}</p>"
     print(f"""<?xml version="1.0" encoding="utf-8"?>
@@ -66,11 +71,11 @@ def main() -> None:
       <pubDate>{formatdate(usegmt=True)}</pubDate>
       <sparkle:version>{html.escape(version)}</sparkle:version>
       <sparkle:shortVersionString>{html.escape(version)}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>15.4</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://github.com/El3ssar/porpoise/releases/tag/v{html.escape(version)}</sparkle:fullReleaseNotesLink>
       <description><![CDATA[{body.replace("]]>", "]]&gt;")}]]></description>
-      <enclosure url="{html.escape(url, quote=True)}" length="{os.path.getsize(dmg)}" type="application/octet-stream"
-                 sparkle:edSignature="{html.escape(signature, quote=True)}"/>
+      <enclosure url="{html.escape(url, quote=True)}" length="{os.path.getsize(asset)}" type="application/octet-stream"
+                 sparkle:installationType="{kind}" sparkle:edSignature="{html.escape(signature, quote=True)}"/>
     </item>
   </channel>
 </rss>""")

@@ -29,7 +29,12 @@ extension MainWindowController {
             }
             panel.onOpenWith = { item, app in
                 let launch: (URL) -> Void = { NSWorkspace.shared.open([$0], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
-                if item.url.isFileURL { launch(item.url) } else { RemoteOpener.open(item, using: launch) }
+                if item.url.isFileURL {
+                    guard FileOperationsController.allowsShareRead(item.url) else { return }
+                    launch(item.url)
+                } else {
+                    RemoteOpener.open(item, using: launch)
+                }
             }
             spacePreview = panel
         }

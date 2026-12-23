@@ -26,7 +26,7 @@ import Testing
         }
         func connect() async throws -> Result<CloudAccount, CloudConnectError> {
             try await awaitCallback { continuation in
-                _ = accounts.connect(.oneDrive, openBrowser: openInFakeBrowser, done: { continuation.resume(returning: $0) })
+                _ = backend.connect(.oneDrive, openBrowser: openInFakeBrowser, done: { continuation.resume(returning: $0) })
             }
         }
         func cleanup() {
@@ -50,7 +50,7 @@ import Testing
         #expect(fixture.accounts.accounts.first { $0.id == account.id }?.status == .ok)
         fixture.store.status.record(id, OneDriveError.reconnect, signInNeeded: true)
         let again: Result<Void, CloudConnectError> = try await awaitCallback { continuation in
-            _ = fixture.accounts.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { continuation.resume(returning: $0) })
+            _ = fixture.backend.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { continuation.resume(returning: $0) })
         }
         #expect((try? again.get()) != nil)
         #expect(fixture.accounts.accounts.first { $0.id == account.id }?.status == .ok)

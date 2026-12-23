@@ -108,23 +108,18 @@ final class ChecksumWindow: DiskUtilityWindow {
         guard let algorithm = algorithms.first, algorithms.count == 1 else {
             status.stringValue = "These checksums use different algorithms. Calculate them with one algorithm before exporting."; return
         }
+        let snapshot = results
         let panel = NSSavePanel(); panel.nameFieldStringValue = "CHECKSUMS." + algorithm.rawValue
         panel.directoryURL = MainWindowController.commonFolder(of: results.map(\.url))
         panel.beginSheetModal(for: window!) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            let base = url.deletingLastPathComponent().resolvingSymlinksInPath().path
-            do {
-                let entries = try self.results.map { value -> ChecksumEntry in
-                    let path = value.url.resolvingSymlinksInPath().path
-                    guard FilePath.contains(path: path, in: base) else {
-                        throw ChecksumManifest.Invalid(line: 0, reason: "save the manifest in a folder containing all selected files")
-                    }
-                    return ChecksumEntry(
-                        path: String(path.dropFirst(base == "/" ? 1 : base.count + 1)), algorithm: value.entry.algorithm, digest: value.entry.digest)
-                }
-                try ChecksumManifest.export(entries).write(to: url, atomically: true, encoding: .utf8)
-                self.status.stringValue = "Exported \(entries.count) checksums to \(url.path)"
-            } catch { self.status.stringValue = error.localizedDescription }
+            self.perform(
+                { token, _ in
+                    try FileChecksums.exportManifest(snapshot.map { ($0.url, $0.entry) }, to: url, cancellation: token)
+                },
+                done: { [weak self] count in
+                    self?.status.stringValue = "Exported \(count) checksums to \(url.path)"
+                })
         }
     }
 }

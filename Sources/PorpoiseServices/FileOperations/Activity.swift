@@ -20,6 +20,7 @@ public final class Activity: Identifiable {
     /// Automation never gets administrator retries, including Activity Retry and journal recovery.
     public internal(set) var allowsAuthorization = true
     var awaitingAutomationApproval = false
+    var automationJournal: JobJournal?
     public internal(set) var incomingItem: FileItem?
     var incomingStartBytes: Int64 = 0
     public var incomingFraction: Double {
@@ -53,6 +54,9 @@ public final class Activity: Identifiable {
     var verificationControl: JobControl?
     var verificationCancelled = false
     var remoteComparisonMethod: TransferCompareMethod = .sizeAndDate
+    var retryUnsafe = false
+    var reviewedTrash = false
+    var originalShares: [ShareBinding]?
     var remoteRemaining: [URL] = []
     var remoteResults: [URL] = []
     var retryTransfer: (() -> Void)?
@@ -115,7 +119,17 @@ public final class Activity: Identifiable {
 
     /// Cloud items have ids in their URLs: their names come from the listing ("Q3", "My Drive").
     public static func name(_ url: URL) -> String {
-        PlacesModel.isCloud(url) ? RemoteFS.displayName(for: url) : url.lastPathComponent
+        PlacesModel.isCloud(url) ? RemoteFS.displayName(for: url) : url.exactFileName
+    }
+
+    /// Local preflight results in source order, retained after the job finishes.
+    public internal(set) var transferNotices: [TransferNotice] = []
+
+    public var transferNoticeText: String? {
+        guard !transferNotices.isEmpty else { return nil }
+        return zip(sources, transferNotices).map { source, notice in
+            sources.count == 1 ? notice.message : "“\(source.path)” — \(notice.message)"
+        }.joined(separator: "\n")
     }
 
     /// A passing condition the transfer is handling by itself ("Slowed down by Google, retrying", "Waiting for
@@ -181,17 +195,24 @@ extension FileOperationsController {
 
     /// Adds `activity` and starts it now, or queues it behind the copies and moves already running.
     func enqueue(_ activity: Activity) {
+        activity.originalShares = activity.originalShares ?? shareBindings(activity.sources + [activity.destination].compactMap { $0 })
         activities.append(activity)
         monitorEnvironment(activity)
-        if let job = activity.job, activity.isQueued || activity.kind == .delete || activity.kind == .trash {
-            // Looking at every source and writing the journal waits for nothing here: it happens on the journal's queue.
+        // A path-only journal cannot replay a reviewed keeper or app ownership check.
+        if let job = activity.job, !activity.reviewedTrash, activity.isQueued || activity.kind == .delete || activity.kind == .trash {
+            // Automation brings its approved evidence. Ordinary jobs collect theirs on the journal queue.
             let (id, kind, sources, destination) = (activity.id, activity.kind, activity.sources, activity.destination)
             let resumePoints = job.resumePoints
             let allowsAuthorization = activity.allowsAuthorization
+            let approved = activity.automationJournal
+            activity.automationJournal = nil
+            let bindings = activity.originalShares ?? []
             let created = Date()
             activity.isJournaled = true
             journals.begin {
-                var journal = JobJournal(id: id, kind: kind, sources: sources, destination: destination)
+                var journal = approved ?? JobJournal(id: id, kind: kind, sources: sources, destination: destination)
+                journal.id = id
+                journal.shares = bindings.isEmpty ? nil : bindings
                 journal.created = created
                 journal.allowsAuthorization = allowsAuthorization ? nil : false
                 // Items resumed from an earlier journal keep their partial copies.
@@ -236,8 +257,9 @@ extension FileOperationsController {
         job.removalCheckpoint = { try stages.checkpoint($0) }
         job.publicationCheckpoint = { try stages.publicationCheckpoint($0) }
         let id = activity.id
+        let journaled = activity.isJournaled
         job.onEvent = { [weak activity] e in
-            store.record(e, id: id)
+            if journaled { store.record(e, id: id) }
             if case .placed(let i, let target) = e { DispatchQueue.main.async { activity?.placed[i] = target } }
         }
     }
@@ -269,9 +291,14 @@ extension FileOperationsController {
         if activity.control.isInterrupted {
             activity.state = .interrupted  // the journal stays, for next time
         } else {
-            if activity.isJournaled { journals.remove(activity.id) }
+            if job?.lostShare == true { activity.retryUnsafe = true }
+            if activity.isJournaled && job?.lostShare != true && (activity.allowsAuthorization || errors.isEmpty) {
+                journals.remove(activity.id)
+            }
             if activity.control.isCancelled {
                 activity.state = .cancelled
+            } else if activity.reviewedTrash && !errors.isEmpty {
+                activity.state = .failed
             } else if !errors.isEmpty && (job?.results.isEmpty ?? activity.remoteResults.isEmpty) && activity.kind != .delete
                 && activity.kind != .trash
             {
@@ -319,7 +346,7 @@ extension FileOperationsController {
                 total.files += r.files
                 total.bytes += r.bytes
                 total.mismatches += r.mismatches.map {
-                    .init(path: copy.lastPathComponent + ($0.path.isEmpty ? "" : "/" + $0.path), reason: $0.reason)
+                    .init(path: copy.exactFileName + ($0.path.isEmpty ? "" : "/" + $0.path), reason: $0.reason)
                 }
             }
             control.finish()
@@ -390,7 +417,12 @@ extension FileOperationsController {
 
     /// Runs the failed items again.
     public func retry(_ activity: Activity, window: AnyObject?) {
-        guard !activity.awaitingAutomationApproval else { return }
+        guard !activity.awaitingAutomationApproval, !activity.retryUnsafe else { return }
+        beforeShareCheck?("retry")
+        let locations = activity.sources + [activity.destination].compactMap { $0 }
+        guard sharesAvailable(activity.originalShares ?? [], locations),
+            sharesAvailable(shareBindings(locations), locations)
+        else { return }
         if activity.verificationCancelled {
             verify(activity)
             activityDidChange()

@@ -10,6 +10,9 @@ public enum BoxApplicationSecret {
         defaults: UserDefaults = Settings.store,
         credentials: any CloudCredentialStore = CredentialStores.cloud(providerID: "box-application")
     ) throws -> String? {
+        #if DEBUG
+        CloudProviderDescriptor.observeBlockedAccess?("boxRead")
+        #endif
         let client = (defaults.string(forKey: "boxClientID") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !client.isEmpty else { return nil }
         if let legacy = defaults.string(forKey: "boxClientSecret") {
@@ -24,6 +27,9 @@ public enum BoxApplicationSecret {
         _ value: String, defaults: UserDefaults = Settings.store,
         credentials: any CloudCredentialStore = CredentialStores.cloud(providerID: "box-application")
     ) throws {
+        #if DEBUG
+        CloudProviderDescriptor.observeBlockedAccess?("boxSave")
+        #endif
         let client = (defaults.string(forKey: "boxClientID") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !client.isEmpty else { throw CloudOAuthError.configuration }
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)

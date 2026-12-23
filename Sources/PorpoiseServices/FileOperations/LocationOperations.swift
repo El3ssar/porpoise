@@ -77,8 +77,8 @@ public struct LocationOperations {
             let new = try FileActions.rename(url, to: name)
             return (new, new == url ? nil : .renamed(from: url, to: new))
         case .remote(let provider):
-            guard name != url.lastPathComponent else { return (url, nil) }
-            try check(name, in: url.deletingLastPathComponent(), renaming: url.lastPathComponent)
+            guard name != url.exactFileName else { return (url, nil) }
+            try check(name, in: url.deletingLastPathComponent(), renaming: url.exactFileName)
             try provider.rename(url, to: name)
             let new = url.deletingLastPathComponent().appendingPathComponent(name)
             return (new, .remote(RemoteChange(.renamed(from: url, to: new), label: "Rename")))
@@ -89,10 +89,10 @@ public struct LocationOperations {
     @discardableResult public func makeFolder(_ url: URL) throws -> UndoRecord {
         switch backend {
         case .local:
-            _ = try FileActions.makeFolder(named: url.lastPathComponent, in: url.deletingLastPathComponent())
+            _ = try FileActions.makeFolder(named: url.exactFileName, in: url.deletingLastPathComponent())
             return .created([url])
         case .remote(let provider):
-            try check(url.lastPathComponent, in: url.deletingLastPathComponent())
+            try check(url.exactFileName, in: url.deletingLastPathComponent())
             try provider.createFolder(url)
             return .remote(RemoteChange(.created(url, folder: true), label: "New Folder"))
         }
@@ -102,9 +102,9 @@ public struct LocationOperations {
     @discardableResult public func makeFile(_ url: URL, contents: Data = Data()) throws -> UndoRecord {
         switch backend {
         case .local:
-            return .created([try FileActions.makeFile(named: url.lastPathComponent, in: url.deletingLastPathComponent(), contents: contents)])
+            return .created([try FileActions.makeFile(named: url.exactFileName, in: url.deletingLastPathComponent(), contents: contents)])
         case .remote(let provider):
-            try check(url.lastPathComponent, in: url.deletingLastPathComponent())
+            try check(url.exactFileName, in: url.deletingLastPathComponent())
             try provider.createFile(url, contents: contents)
             return .remote(RemoteChange(.created(url, folder: false), label: "New File", initialContents: contents.isEmpty ? nil : contents))
         }
@@ -119,15 +119,15 @@ public struct LocationOperations {
         let operations = LocationOperations(provider: provider)
         switch change.kind {
         case .renamed(let from, let to):
-            _ = try operations.rename(to, to: from.lastPathComponent)
+            _ = try operations.rename(to, to: from.exactFileName)
         case .created(let url, let folder):
             if folder {
                 do { try provider.removeEmptyFolder(url) } catch {
-                    if (try? provider.list(url))?.isEmpty == false { throw LocationOperationError.notEmpty(url.lastPathComponent) }
+                    if (try? provider.list(url))?.isEmpty == false { throw LocationOperationError.notEmpty(url.exactFileName) }
                     throw error
                 }
             } else {
-                let item = try provider.list(url.deletingLastPathComponent()).first { $0.name == url.lastPathComponent }
+                let item = try provider.list(url.deletingLastPathComponent()).first { $0.name == url.exactFileName }
                 guard let item else { return }  // already gone
                 guard let conditional = provider as? RemoteTransferConditionalRemoval else {
                     throw RemoteError.unsupported(
@@ -138,12 +138,12 @@ public struct LocationOperations {
                 // invalidates removal. Never fall back to an ordinary delete after checking its size.
                 let receipt = try conditional.captureTransferRemoval(url)
                 let expected = change.initialContents ?? Data()
-                guard item.size == Int64(expected.count) else { throw LocationOperationError.notEmpty(url.lastPathComponent) }
+                guard item.size == Int64(expected.count) else { throw LocationOperationError.notEmpty(url.exactFileName) }
                 let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("porpoise-new-item-" + UUID().uuidString)
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
                 defer { try? FileManager.default.removeItem(at: scratch) }
                 let local = try provider.download(url, into: scratch)
-                guard try Data(contentsOf: local) == expected else { throw LocationOperationError.notEmpty(url.lastPathComponent) }
+                guard try Data(contentsOf: local) == expected else { throw LocationOperationError.notEmpty(url.exactFileName) }
                 try receipt.removeSource()
             }
         case .removed(let url, let folder):

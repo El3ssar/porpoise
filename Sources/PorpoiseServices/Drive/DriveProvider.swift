@@ -60,9 +60,17 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
         }
     }
 
-    /// Delivers the first page immediately; only complete listings become reusable snapshots.
+    @discardableResult public func refresh(_ folder: URL) async throws -> [FileItem] {
+        do { return try await refresh(folder, onPage: { _, _ in }) } catch {
+            try Task.checkCancellation()
+            guard client?.isOffline == true, let rows = cachedListing(folder) else { throw error }
+            return rows
+        }
+    }
+
+    /// Delivers the first page immediately. Only complete listings become reusable snapshots.
     @discardableResult public func refresh(
-        _ folder: URL, onPage: @escaping @Sendable ([FileItem], Bool) async -> Void = { _, _ in }
+        _ folder: URL, onPage: @escaping @Sendable ([FileItem], Bool) async -> Void
     ) async throws -> [FileItem] {
         let location = try location(folder)
         guard let client else { throw DriveError.reconnect }
@@ -76,14 +84,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
         var token: String?
         var seen: Set<String> = []
         repeat {
-            let page: DrivePage
-            do { page = try await client.listPage(location, pageToken: token) } catch {
-                if client.isOffline, let cached = cachedListing(folder) {
-                    await onPage(cached, true)
-                    return cached
-                }
-                throw error
-            }
+            let page = try await client.listPage(location, pageToken: token)
             files += try await resolved(page.files, client: client)
             try Task.checkCancellation()
             token = page.nextPageToken
@@ -133,7 +134,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
     public func rootTitle(_ url: URL) -> String { displayName(for: url) ?? accountName }
 
     public func list(_ folder: URL) throws -> [FileItem] {
-        try Self.wait { try await self.refresh(folder) }
+        try Self.wait { try await self.refresh(folder, onPage: { _, _ in }) }
     }
 
     public func preview(_ remote: URL, thumbnail: Bool = false) async throws -> URL {
@@ -156,7 +157,8 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
             Task { _ = try? await client.file(file.id, resourceKey: file.resourceKey) }
         }
         return try await CloudRemoteOpen.prepare(file.fileItem(accountID: accountID), cached: cached, operations: openingOperations) { context in
-            try await client.preview(file, context: context)
+            let fresh = try await client.file(id, resourceKey: location.resourceKey)
+            return try await client.preview(fresh, context: context)
         }
     }
 
@@ -281,7 +283,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
             // Match other folder-upload adapters: follow directory links, but never recurse into an ancestor.
             guard ancestors.insert(path).inserted else { return }
             defer { ancestors.remove(path) }
-            let folder = try Self.wait { try await self.createFolder(named: local.lastPathComponent, in: remoteFolder) }
+            let folder = try Self.wait { try await self.createFolder(named: local.exactFileName, in: remoteFolder) }
             for child in try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil) {
                 try upload(child, into: folder.url, ancestors: &ancestors)
             }
@@ -298,7 +300,7 @@ public final class DriveProvider: RemoteProvider, @unchecked Sendable {
         }
     }
     public func makeFolder(_ remote: URL) throws {
-        _ = try Self.wait { try await self.createFolder(named: remote.lastPathComponent, in: remote.deletingLastPathComponent()) }
+        _ = try Self.wait { try await self.createFolder(named: remote.exactFileName, in: remote.deletingLastPathComponent()) }
     }
     public func removeEmptyFolder(_ remote: URL) throws {
         guard try list(remote).isEmpty else { throw DriveMutationError.conflict }

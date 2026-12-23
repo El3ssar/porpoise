@@ -56,9 +56,9 @@ final class OnboardingWindowController: SecondaryWindowController {
     // Permission page parts that change live.
     private let statusIcon = NSImageView()
     private let statusText = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private var displayedGrant: Access?
 
-    static let size = NSSize(width: 600, height: 440)
+    static let size = NSSize(width: 600, height: 556)
     /// Every page's content starts here (from the top), so nothing jumps between steps.
     static let contentTop: CGFloat = 44
     /// The pager dots: 20 over the 32-pt buttons, which sit 24 over the bottom edge.
@@ -161,6 +161,7 @@ final class OnboardingWindowController: SecondaryWindowController {
 
     func go(to s: Step) {
         step = s
+        displayedGrant = nil
         pages.subviews.forEach { $0.removeFromSuperview() }
         timer?.invalidate()
         timer = nil
@@ -205,11 +206,10 @@ final class OnboardingWindowController: SecondaryWindowController {
             icon,
             label("Welcome to Porpoise", size: Tokens.FontSize.largeTitle, weight: .semibold),
             label(
-                "A fast file manager for your Mac: split view, tabs, a terminal that follows your folder, and your servers "
-                    + "and cloud drives next to your disks.",
+                "Browse two folders side by side, open a terminal here, or connect a server or cloud drive.",
                 size: Tokens.FontSize.body, color: .secondaryLabelColor),
             label(
-                "One permission helps from the start. Anything else, Porpoise asks for the first time you need it.",
+                "Choose your shortcuts and file browser. You can change these later in Settings.",
                 size: Tokens.FontSize.body, color: .secondaryLabelColor),
             choices(),
         ])
@@ -232,17 +232,26 @@ final class OnboardingWindowController: SecondaryWindowController {
         keySetHint.font = .systemFont(ofSize: Tokens.FontSize.callout)
         keySetHint.textColor = .secondaryLabelColor
         updateKeySetHint()
+        let browser = FormBuilder()
+        Self.defaultFileBrowser(browser, integration: SystemIntegration.browser)
+        browser.stack.removeFromSuperview()
+        browser.stack.edgeInsets = .init(top: 0, left: 0, bottom: 0, right: 0)
+        browser.stack.widthAnchor.constraint(equalToConstant: Self.column).isActive = true
         defaultBrowser.target = self
         defaultBrowser.action = #selector(defaultBrowserChanged(_:))
         defaultBrowser.state = Self.isDefaultBrowser() ? .on : .off
         let keys = NSStackView(views: [caption, keySet])
         keys.spacing = Tokens.Space.s
-        let stack = NSStackView(views: [keys, keySetHint, defaultBrowser])
+        let stack = NSStackView(views: [keys, keySetHint, browser.stack])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = Tokens.Space.s
         stack.setCustomSpacing(Tokens.Space.l, after: keySetHint)
         return stack
+    }
+
+    static func defaultFileBrowser(_ form: FormBuilder, integration: BrowserIntegration) {
+        SettingsPages.defaultFileBrowser(form, integration: integration)
     }
 
     private func updateKeySetHint() {
@@ -267,11 +276,12 @@ final class OnboardingWindowController: SecondaryWindowController {
 
     /// Full Disk Access: what it's for, how to allow it (collapsed to one line once it's on), and its live status.
     private func buildFullDisk() {
-        let granted = Self.fullDiskGranted()
+        let access = Self.diskAccess()
+        let granted = access == .ready
         var views: [NSView] = [
-            label("Allow Full Disk Access", size: Tokens.FontSize.title, weight: .semibold),
+            label(granted ? "Full Disk Access" : "Choose what Porpoise can access", size: Tokens.FontSize.title, weight: .semibold),
             label(
-                "macOS keeps some folders private (the Trash, Library, other apps' files) until you allow Porpoise once.",
+                "Full Disk Access lets Porpoise read protected folders, including other apps’ data. You can use Porpoise without it.",
                 size: Tokens.FontSize.body, color: .secondaryLabelColor),
         ]
         if !granted {
@@ -280,13 +290,15 @@ final class OnboardingWindowController: SecondaryWindowController {
             steps.alignment = .leading
             steps.spacing = Tokens.Space.m
             let texts = [
-                "Click **Open System Settings**. It opens the Full Disk Access list.",
-                "Switch on **Porpoise**. If it isn't listed, drag this icon into the list:",
-                "Come back here. Porpoise notices on its own.",
+                "Click **Open System Settings** to see the Full Disk Access list.",
+                access == .off
+                    ? "Switch on **Porpoise**. If it’s missing, drag this icon to the list."
+                    : "Check that **Porpoise Helper** is switched on.",
+                "Return to Porpoise to check access.",
             ]
             for (i, text) in texts.enumerated() {
                 let row = stepRow(i + 1, text)
-                if i == 1 {
+                if i == 1 && access == .off {
                     let tile = AppDragTile()
                     tile.widthAnchor.constraint(equalToConstant: 32).isActive = true
                     tile.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -297,11 +309,9 @@ final class OnboardingWindowController: SecondaryWindowController {
             steps.widthAnchor.constraint(equalToConstant: Self.column).isActive = true
             views.append(steps)
         }
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
+        displayedGrant = access
         statusText.font = .systemFont(ofSize: Tokens.FontSize.body, weight: .medium)
-        let status = NSStackView(views: [spinner, statusIcon, statusText])
+        let status = NSStackView(views: [statusIcon, statusText])
         status.spacing = Tokens.Space.s
         views.append(status)
         views.append(
@@ -313,7 +323,7 @@ final class OnboardingWindowController: SecondaryWindowController {
         secondary.title = granted ? "" : "Not Now"
         primary.title = granted ? "Start Using Porpoise" : "Open System Settings"
         if !granted { timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkAccess() } }
-        checkAccess(rebuild: false)
+        showAccess(access)
     }
 
     private func stepRow(_ n: Int, _ markdown: String) -> NSStackView {
@@ -340,25 +350,30 @@ final class OnboardingWindowController: SecondaryWindowController {
     // MARK: Actions
 
     /// Porpoise's own switch, and the helper's when it's installed (it does the work on system-owned items).
-    static var fullDiskGranted: () -> Bool = {
-        PrivacyAccess.hasFullDiskAccess && (!PrivilegedHelper.isEnabled || PrivilegedHelper.hasFullDiskAccess == true)
+    enum Access { case off, helperOff, helperUnknown, ready }
+    static var diskAccess: () -> Access = {
+        guard PrivacyAccess.hasFullDiskAccess else { return .off }
+        guard PrivilegedHelper.isEnabled else { return .ready }
+        guard let helper = PrivilegedHelper.hasFullDiskAccess else { return .helperUnknown }
+        return helper ? .ready : .helperOff
     }
 
-    private func checkAccess(rebuild: Bool = true) {
-        guard step == .fullDisk else { return }
-        let ok = Self.fullDiskGranted()
-        // Just switched on: the instructions collapse to the one green line.
-        if ok, rebuild, timer != nil {
-            go(to: .fullDisk)
-            NSApp.activate()
-            window?.makeKeyAndOrderFront(nil)
-            return
+    func checkAccess() {
+        guard step == .fullDisk, let displayedGrant, displayedGrant != Self.diskAccess() else { return }
+        // Refresh in place without taking focus away from System Settings.
+        go(to: .fullDisk)
+    }
+
+    private func showAccess(_ access: Access) {
+        let ok = access == .ready
+        statusIcon.image = NSImage(systemSymbolName: ok ? "checkmark.circle.fill" : "info.circle", accessibilityDescription: nil)
+        statusIcon.contentTintColor = ok ? Theme.success : .secondaryLabelColor
+        switch access {
+        case .ready: statusText.stringValue = "Full Disk Access is on."
+        case .off: statusText.stringValue = "Full Disk Access is off."
+        case .helperOff: statusText.stringValue = "Porpoise has access. Porpoise Helper is off."
+        case .helperUnknown: statusText.stringValue = "Porpoise has access. Helper access is unknown."
         }
-        spinner.isHidden = ok
-        statusIcon.isHidden = !ok
-        statusIcon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
-        statusIcon.contentTintColor = Theme.success
-        statusText.stringValue = ok ? "Full Disk Access is on." : "Waiting for Full Disk Access…"
         statusText.textColor = ok ? Theme.success : .secondaryLabelColor
     }
 
@@ -367,7 +382,9 @@ final class OnboardingWindowController: SecondaryWindowController {
         case .welcome: go(to: .fullDisk)
         case .fullDisk:
             // Make sure "Porpoise Helper" is in the list too, when it's installed.
-            if Self.fullDiskGranted() { finish() } else { HelperSetup.openFullDiskAccess() }
+            let access = Self.diskAccess()
+            guard displayedGrant == access else { go(to: .fullDisk); return }
+            if access == .ready { finish() } else { HelperSetup.openFullDiskAccess() }
         }
     }
 
@@ -383,7 +400,7 @@ final class OnboardingWindowController: SecondaryWindowController {
         finished = true
         timer?.invalidate()
         timer = nil
-        spinner.stopAnimation(nil)
+        displayedGrant = nil
         Settings.store.set(true, forKey: Self.doneKey)
         if let w = window, !closing {
             if let parent = w.sheetParent { parent.endSheet(w) } else { w.close() }

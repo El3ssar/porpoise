@@ -93,6 +93,16 @@ import Testing
         #expect(call.args.last == "ftp://h.invalid:2121/a%20b/")
     }
 
+    @Test func uploadKeepsLeadingBOMDistinctFromPlainSibling() throws {
+        let local = try Scratch()
+        try local.file("bom", "other")
+        let chosen = try local.file("\u{FEFF}bom", "chosen")
+        try curl.reply("")
+        try provider("ftp://h.invalid/").upload(chosen, into: URL(string: "ftp://h.invalid/in/")!)
+        let call = try #require(curl.calls.first)
+        #expect(call.args.suffix(3) == ["-T", chosen.path, "ftp://h.invalid/in/%EF%BB%BFbom"])
+    }
+
     @Test func uploadedNamesAreNotCurlPatterns() throws {
         let local = try Scratch()
         let file = try local.file("report[1] {a,b}.txt", "x")

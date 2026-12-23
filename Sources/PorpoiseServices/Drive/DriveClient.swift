@@ -166,6 +166,29 @@ public final class DriveClient: @unchecked Sendable {
         return result
     }
 
+    /// The revision and checksum must describe the same response, even when
+    /// another request publishes a newer cache entry while this GET is in flight.
+    public func sharingMetadata(_ id: String, resourceKey: String? = nil) async throws -> (file: DriveFile, sha256Checksum: String) {
+        struct Digest: Decodable { let sha256Checksum: String }
+        guard DriveLink.isValidID(id) else { throw DriveError.invalidLocation }
+        let data = try await request(
+            "files/\(id)",
+            query: [
+                URLQueryItem(name: "fields", value: Self.fields + ",sha256Checksum"),
+                URLQueryItem(name: "supportsAllDrives", value: "true"),
+            ], resource: (id, resourceKey))
+        let file = try decode(DriveFile.self, data)
+        let hash = try decode(Digest.self, data).sha256Checksum
+        guard file.id == id, file.trashed == false, file.capabilities?.canDownload == true,
+            !file.mimeType.isEmpty, !file.isFolder, !file.isShortcut, !file.isGoogleDocument,
+            hash.utf8.count == 64, hash.allSatisfy({ $0.isHexDigit })
+        else { throw DriveError.invalidResponse }
+        if let key = file.resourceKey {
+            guard DriveLink.isValidID(key), resourceKey == nil || resourceKey == key else { throw DriveError.invalidResponse }
+        }
+        return (file, hash.lowercased())
+    }
+
     public func file(_ id: String, resourceKey: String? = nil, includeTrashed: Bool = false) async throws -> DriveFile {
         guard DriveLink.isValidID(id) else { throw DriveError.invalidLocation }
         let resourceKey = resourceKey ?? metadataCache.resourceKey(id)

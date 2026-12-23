@@ -24,6 +24,7 @@ public enum CleanupCategory: String, CaseIterable, Sendable {
 public struct CleanupMatch: Equatable, Sendable {
     public var application: CleanupApplication
     public var reason: String
+    public var hasIdentifier = true
 }
 
 public enum AppCleanupRules {
@@ -84,7 +85,7 @@ public enum AppCleanupRules {
             if let app = selectedIDs[id] { return CleanupMatch(application: app, reason: "Bundle identifier: \(app.bundleID)") }
             // Containers require bundle metadata rather than friendly folder names.
             guard category != .containers, let app = selectedNames[id] else { return nil }
-            return CleanupMatch(application: app, reason: "Exact application name: \(app.name)")
+            return CleanupMatch(application: app, reason: "Exact application name: \(app.name)", hasIdentifier: false)
         }
     }
 }

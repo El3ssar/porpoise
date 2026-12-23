@@ -26,6 +26,12 @@ import Testing
         })
         let response = await app.handle(.init(action: .selection))
         #expect(response.error == nil && response.paths == [firstFile.path])
+        first.view.model.selection = [firstFile, scratch.path("left/missing.txt")]
+        #expect(await app.selectionContext() == nil)
+        let incomplete = await app.handle(.init(action: .selection))
+        #expect(incomplete.error != nil && incomplete.paths.isEmpty)
+        let transfer = await app.handle(.init(action: .move, destination: right.path, useSelection: true))
+        #expect(transfer.error != nil && transfer.state == nil)
     }
 
     @Test func opensTabsSplitsAndRevealsLiteralSelection() async throws {

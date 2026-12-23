@@ -77,7 +77,7 @@ import Testing
     private final class FakePreferences {
         var domains: [String: [String: Any]]
         var writes: [(String, Any?)] = []
-        var syncs = 0
+        var syncs = 0, finderRelaunches = 0
         init(_ windowManager: [String: Any], finder: [String: Any] = [:]) {
             domains = ["com.apple.WindowManager": windowManager, "com.apple.finder": finder]
         }
@@ -90,8 +90,10 @@ import Testing
             synchronize: { [unowned self] in
                 syncs += 1
                 return true
-            })
+            },
+            relaunchFinder: { [unowned self] in finderRelaunches += 1 })
         func value(_ key: String) -> Any? { domains["com.apple.WindowManager"]?[key] }
+        var finderDesktop: Any? { domains["com.apple.finder"]?["CreateDesktop"] }
     }
 
     private func isolatedStore() throws -> UserDefaults {
@@ -110,9 +112,14 @@ import Testing
         #expect(DesktopEnvironment.inspect(fake.preferences).isReady)
         // Stage Manager is never touched; a key already hidden isn't recorded or rewritten.
         #expect(fake.value("GloballyEnabled") as? Bool == true)
-        #expect(Set(fake.writes.map(\.0)) == ["StandardHideDesktopIcons", "StandardHideWidgets", "StageManagerHideWidgets"])
-        #expect(Set(settings.saved.keys) == ["StandardHideDesktopIcons", "StandardHideWidgets", "StageManagerHideWidgets"])
+        let written: Set<String> = ["CreateDesktop", "StandardHideDesktopIcons", "StandardHideWidgets", "StageManagerHideWidgets"]
+        #expect(Set(fake.writes.map(\.0)) == written && Set(settings.saved.keys) == written)
+        // Finder's desktop is off (macOS shows hidden desktop items whenever the desktop is revealed), after one restart.
+        #expect(fake.finderDesktop as? Bool == false && fake.finderRelaunches == 1)
+        settings.apply()
+        #expect(fake.finderRelaunches == 1)  // already off: Finder isn't restarted again on every recheck
         settings.restore()
+        #expect(fake.finderDesktop == nil && fake.finderRelaunches == 2)
         #expect(fake.value("StandardHideDesktopIcons") as? Bool == false)
         #expect(fake.value("HideDesktop") as? Bool == true)
         // Keys that weren't set before are removed again, so macOS uses its own defaults.
@@ -128,12 +135,16 @@ import Testing
         let next = DesktopSystemSettings(preferences: fake.preferences, store: store)
         next.apply()
         #expect((next.saved["StandardHideDesktopIcons"]?["value"] as? Bool) == false)
-        // Something else showed the items again meanwhile: hidden again, still with the user's first value recorded.
+        // A later external choice must survive reapplication, even if it matches the first original.
         fake.domains["com.apple.WindowManager"]?["StandardHideDesktopIcons"] = false
+        fake.writes = []
         next.apply()
-        #expect(fake.value("StandardHideDesktopIcons") as? Bool == true)
+        #expect(fake.value("StandardHideDesktopIcons") as? Bool == false)
+        #expect(!fake.writes.contains { $0.0 == "StandardHideDesktopIcons" })
         next.restore()
         #expect(fake.value("StandardHideDesktopIcons") as? Bool == false)
+        #expect(!fake.writes.contains { $0.0 == "StandardHideDesktopIcons" })
+        #expect(next.saved.isEmpty)
     }
 
     @Test func restoringLeavesAValueTheUserChangedThemselves() throws {
@@ -151,11 +162,23 @@ import Testing
         #expect(fake.writes.isEmpty)
     }
 
+    @Test func findersDesktopTurnedBackOnByTheUserIsLeftOnAndNotRestartedAgain() throws {
+        let fake = FakePreferences([:], finder: ["CreateDesktop": true])
+        let settings = DesktopSystemSettings(preferences: fake.preferences, store: try isolatedStore())
+        settings.apply()
+        #expect(fake.finderDesktop as? Bool == false && fake.finderRelaunches == 1)
+        fake.domains["com.apple.finder"]?["CreateDesktop"] = true  // the user turned it back on (defaults write)
+        settings.restore()
+        #expect(fake.finderDesktop as? Bool == true && fake.finderRelaunches == 1)
+    }
+
     @Test func withFindersDesktopOffOnlyTheWidgetsAreHidden() throws {
+        // The user had Finder's desktop off already: nothing of Finder's changes and Finder never restarts.
         let fake = FakePreferences([:], finder: ["CreateDesktop": false])
         let settings = DesktopSystemSettings(preferences: fake.preferences, store: try isolatedStore())
         settings.apply()
         #expect(Set(fake.writes.map(\.0)) == ["StandardHideWidgets", "StageManagerHideWidgets"])
+        #expect(fake.finderRelaunches == 0)
         #expect(DesktopEnvironment.inspect(fake.preferences).isReady)
     }
 
@@ -163,14 +186,32 @@ import Testing
         let fake = FakePreferences(["StandardHideDesktopIcons": false])
         let store = try isolatedStore()
         let settings = DesktopSystemSettings(preferences: fake.preferences, store: store)
+        func recordedActivation() throws -> UUID {
+            let raw = try #require(store.string(forKey: DesktopSystemSettings.activationKey))
+            return try #require(UUID(uuidString: raw))
+        }
         settings.apply(owner: 100)
+        let retired = try recordedActivation()
         // Porpoise crashed and was relaunched (pid 200) before its old watcher got to restore.
         settings.apply(owner: 200)
-        settings.restore(onlyFor: 100)
-        #expect(fake.value("StandardHideDesktopIcons") as? Bool == true && !settings.saved.isEmpty)
-        settings.restore(onlyFor: 200)
+        let current = try recordedActivation()
+        #expect(current != retired)
+        let restarts = fake.finderRelaunches
+        fake.writes = []
+        let rejected: [(Int32?, UUID?)] = [
+            (100, nil), (200, nil), (nil, current), (100, retired), (100, current), (200, retired),
+        ]
+        for (pid, activation) in rejected {
+            settings.restore(onlyFor: pid, activation: activation)
+            #expect(fake.value("StandardHideDesktopIcons") as? Bool == true && !settings.saved.isEmpty)
+            #expect(fake.writes.isEmpty && fake.finderRelaunches == restarts)
+            #expect(store.integer(forKey: DesktopSystemSettings.ownerKey) == 200)
+            #expect(try recordedActivation() == current)
+        }
+        settings.restore(onlyFor: 200, activation: current)
         #expect(fake.value("StandardHideDesktopIcons") as? Bool == false && settings.saved.isEmpty)
         #expect(store.object(forKey: DesktopSystemSettings.ownerKey) == nil)
+        #expect(store.object(forKey: DesktopSystemSettings.activationKey) == nil)
     }
 
     @Test func genericTestsGetNoSystemPreferencesToChange() {

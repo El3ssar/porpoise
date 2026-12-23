@@ -22,11 +22,11 @@ Installing Porpoise $VERSION
    Apple's paid developer program, so the first time macOS says it can't verify the app. To allow it:
      - open System Settings > Privacy & Security,
      - scroll down to "Porpoise was blocked..." and click "Open Anyway", then confirm.
-   You only do this once. Each step, with pictures: https://porpoise.dev/install/
-   (Or, in Terminal: xattr -dr com.apple.quarantine /Applications/Porpoise.app)
+   Each step, with pictures: https://porpoise.dev/install/
 
-3. Porpoise then asks for Full Disk Access, so it can show every folder (the Trash, Library...) like Finder.
-   Follow its welcome window; it takes a few seconds.
+3. If Porpoise offers the bundled installer, eject and disconnect external drives, then choose
+   Open Installer. Authorize the installation and follow Porpoise Drive Setup to enable NTFS and ext4.
+   Reconnect drives after setup. Keep backups. Recent saves may be lost after a driver sync error.
 
 Source code, help and updates: https://github.com/El3ssar/porpoise
 Porpoise is free software (GPL-3.0-or-later). If you like it, you can support it from the Help menu.

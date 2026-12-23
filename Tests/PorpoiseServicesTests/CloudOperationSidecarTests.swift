@@ -5,6 +5,17 @@ import Testing
 @testable import PorpoiseServices
 
 struct CloudOperationSidecarTests {
+    @Test func staleCleanupCannotRemoveANewOwner() throws {
+        let scratch = try Scratch()
+        let partial = scratch.url.appendingPathComponent("partial")
+        let owner = CloudOperationSidecar(partial: partial, account: "fixture", legacy: partial.appendingPathExtension("legacy"))
+        let first = try owner.operation()
+        try owner.remove(expected: first)
+        let second = try owner.operation()
+        #expect(throws: CloudContentError.changed) { try owner.remove(expected: first) }
+        #expect(try owner.existing() == second)
+    }
+
     @Test func directoryEnumerationCanResolveTheStagingRootAlias() throws {
         let scratch = try Scratch(), fm = FileManager.default
         let root = scratch.url.appendingPathComponent("staging"), alias = scratch.url.appendingPathComponent("alias")

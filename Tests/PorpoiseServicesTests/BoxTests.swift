@@ -587,7 +587,7 @@ import Testing
         #expect(catalog(.init(clientID: "id", clientSecret: "secret"))?.available == true)
         #expect(catalog(.init(clientID: "id", clientSecret: " "))?.available == false)
         #expect(catalog(.init(clientID: "id", clientSecret: "s"))?.scheme == "box")
-        #expect(CloudProvider.box.descriptor.configurations.map(\.key) == ["boxClientID", "boxClientSecret"])
+        #expect(CloudProvider.box.descriptor.configurations.isEmpty && !CloudProvider.box.descriptor.canConnectInProduction)
     }
 }
 

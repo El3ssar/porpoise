@@ -12,7 +12,8 @@ final class InformationPanel: NSView, ThumbnailOwner {
     let codePreview = CodePreviewView(frame: .zero)
     private var codeCleanup: URL?
     private let previewSpinner = NSProgressIndicator()
-    private let previewStatus = NSTextField(wrappingLabelWithString: "")
+    private var shareEpoch: UInt64?
+    let previewStatus = NSTextField(wrappingLabelWithString: "")
     private var playbackSession: CloudPlaybackSession?
     private var drivePreview: Task<Void, Never>?
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
@@ -305,7 +306,10 @@ final class InformationPanel: NSView, ThumbnailOwner {
             let i = c.model.index(of: u), c.model.rows.indices.contains(i)
         else { return }
         let listed = c.model.rows[i].item
-        guard listed.size != stamp.size || listed.modificationDate != stamp.date else { return }
+        guard let epoch = FileOperationsController.shareReadGeneration(u) else { return showOfflineShare() }
+        let reconnected = epoch != shareEpoch
+        shareEpoch = epoch
+        guard reconnected || listed.size != stamp.size || listed.modificationDate != stamp.date else { return }
         update(shownURLs)
     }
 
@@ -316,20 +320,35 @@ final class InformationPanel: NSView, ThumbnailOwner {
         let urls: [URL]
         if let h = hoveredURL { urls = [h] } else if !c.model.selection.isEmpty { urls = c.model.selectedItems.map(\.url) } else { urls = [c.url] }
         hoverWork?.cancel()
-        guard urls != shownURLs else { return }
+        let epoch = urls.first.flatMap { FileOperationsController.shareReadGeneration($0) }
+        guard urls != shownURLs || shareEpoch != epoch || epoch == nil else { return }
+        if !urls.allSatisfy({ FileOperationsController.allowsShareRead($0) }) {
+            showOfflineShare()
+            return
+        }
         // Moving across rows: only the row the pointer rests on is read (each reads the disk and Spotlight).
         guard hoveredURL != nil else {
+            shareEpoch = epoch
             shownURLs = urls
             update(urls)
             return
         }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.shownURLs != urls else { return }
+            guard let self, self.hoveredURL == urls.first else { return }
+            self.shareEpoch = epoch
             self.shownURLs = urls
             self.update(urls)
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDelay, execute: work)
+    }
+
+    private func showOfflineShare() {
+        clearContent()
+        shareEpoch = nil
+        previewStatus.isHidden = false
+        previewStatus.stringValue = "This share is offline."
+        needsLayout = true
     }
 
     private var hoverWork: DispatchWorkItem?
@@ -350,6 +369,9 @@ final class InformationPanel: NSView, ThumbnailOwner {
     }
 
     private func update(_ urls: [URL]) {
+        guard let epoch = shareEpoch, urls.first.map({ FileOperationsController.shareReadGeneration($0) == epoch }) ?? true,
+            urls.dropFirst().allSatisfy({ FileOperationsController.allowsShareRead($0) })
+        else { return showOfflineShare() }
         if urls != scrollSelection {
             scrollSelection = urls
             detailsScroll.contentView.scroll(to: .zero)
@@ -382,9 +404,12 @@ final class InformationPanel: NSView, ThumbnailOwner {
         detailGeneration &+= 1
         let generation = detailGeneration
         let work = DispatchWorkItem { [weak self] in
-            let read = Self.readDetails(of: u, spotlight: cached)
+            let read = FileOperationsController.shareReadGeneration(u) == epoch ? Self.readDetails(of: u, spotlight: cached) : nil
             DispatchQueue.main.async {
                 guard let self, self.shownURLs == urls, self.detailGeneration == generation else { return }
+                guard FileOperationsController.shareReadGeneration(u) == self.shareEpoch, self.shareEpoch != nil else {
+                    return self.showOfflineShare()
+                }
                 guard let read else { return self.clear() }
                 self.metadataCache[read.spotlightKey] = read.spotlight
                 if self.metadataCache.count >= Self.metadataCacheLimit { self.metadataCache.removeAll() }
@@ -449,14 +474,22 @@ final class InformationPanel: NSView, ThumbnailOwner {
 
     /// Reads it (nil: the item is gone). `spotlight`: details already read, by item and date.
     nonisolated static func readDetails(of u: URL, spotlight cache: [String: [(String, String)]]) -> Details? {
+        guard let epoch = FileOperationsController.shareReadGeneration(u),
+            FileOperationsController.allowsShareRead(u, kind: "details")
+        else { return nil }
         // A new URL: one already asked keeps the resource values it read then (a grown file would show its old size).
         guard let item = FileItem.load(URL(fileURLWithPath: u.path, isDirectory: u.hasDirectoryPath)) else { return nil }
-        let key = item.url.path + "|" + String(item.modificationDate?.timeIntervalSinceReferenceDate ?? 0)
+        let key = String(epoch) + "|" + item.url.path + "|" + String(item.modificationDate?.timeIntervalSinceReferenceDate ?? 0)
+        guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
+        let count = item.isBrowsableFolder ? DirectoryLister.childCount(u, includeHidden: false) : nil
+        guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
+        let permissions = AccessSummary.text(forFileAt: u.path)
+        guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
+        let tags = (try? u.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
+        guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
         return Details(
             item: item,
-            childCount: item.isBrowsableFolder ? DirectoryLister.childCount(u, includeHidden: false) : nil,
-            permissions: AccessSummary.text(forFileAt: u.path),
-            tags: (try? u.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? [],
+            childCount: count, permissions: permissions, tags: tags,
             spotlight: cache[key] ?? spotlightMetadata(item),
             spotlightKey: key)
     }
@@ -563,6 +596,9 @@ final class InformationPanel: NSView, ThumbnailOwner {
     private func showCodePreview(_ item: FileItem) {
         codePreview.onCompletion = { [weak self] success in
             guard !success, let self, self.shownURLs == [item.url] else { return }
+            guard let epoch = self.shareEpoch, FileOperationsController.shareReadGeneration(item.url) == epoch else {
+                return self.showOfflineShare()
+            }
             self.clearCodePreview()
             self.showPreview(of: item, allowsCode: false)
         }
@@ -760,8 +796,12 @@ final class InformationPanel: NSView, ThumbnailOwner {
                 return
             }
             VideoPreview.shared.playableURL(for: url, owner: owner) { [weak self] playable in
-                guard let self, self.shownURLs == [url], let playable else { return }
-                self.startPlayer(with: playable)
+                guard let self, self.shownURLs == [url] else { return }
+                guard let epoch = self.shareEpoch, FileOperationsController.shareReadGeneration(url) == epoch else {
+                    return self.showOfflineShare()
+                }
+                guard let playable else { return }
+                if VideoPreview.shared.mediaEffects == nil { self.startPlayer(with: playable) }
             }
         }
         playerWork = work

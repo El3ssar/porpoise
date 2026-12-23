@@ -1,0 +1,395 @@
+name: Filesystem preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/filesystem-preflight.yml'
+      - 'Tests/FilesystemEngines/**'
+      - 'scripts/filesystems/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Fresh hosted VMs only. No checkout credentials, caches, physical drives or privilege changes.
+# These check reference behavior independently. They do not qualify a Mac driver.
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Generated NTFS fixtures and synthetic transcripts
+        run: python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
+      - name: Check an unmounted ext4 reference file
+        run: python3 -B Tests/FilesystemEngines/reference_guest.py
+  ext4-journal-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [restricted, default, seeded]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Evaluate journal replay on newly generated ordinary files
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/filesystems/cache
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 60 https://codeload.github.com/gkostka/lwext4/tar.gz/b2d8fe025940cf4091fc40334aedd64d56034cdc \
+            -o build/filesystems/cache/lwext4.tgz
+          python3 -B Tests/FilesystemEngines/lwext4_trial.py --profile "$PROFILE"
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check NTFS streams and names on ephemeral runner storage
+        run: python -B Tests/FilesystemEngines/reference_guest.py
+  mac-callbacks:
+    runs-on: macos-26
+    outputs:
+      digest: ${{ steps.engines.outputs.ext4_digest }}
+      ntfs_digest: ${{ steps.engines.outputs.ntfs_digest }}
+      ntfs_image: ${{ steps.engines.outputs.ntfs_image }}
+      image: ${{ steps.engines.outputs.image }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check offline policy and production admission holds
+        run: |
+          scripts/filesystems/test-virtual.sh --offline
+          python3 -B Tests/FilesystemEngines/check_ntfs_mount.py
+      - name: Exercise pinned engines through callbacks on ordinary temporary files
+        id: engines
+        env:
+          PORPOISE_CI_HANDOFF: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$EUID" -ne 0
+          # Probe executables link the test callbacks instead of the mount transport.
+          # The driver binaries are built but never launched or installed.
+          scripts/filesystems/build.sh
+          echo "ntfs_image=ntfs-callback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "image=ext4-callback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "Detached callback checks only. No mount or cross-guest qualification."
+      - name: Transfer only the synthetic ext4 image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.engines.outputs.image }}
+          path: ${{ runner.temp }}/handoff/callback.ext4
+          if-no-files-found: error
+          retention-days: 1
+      - name: Transfer only the synthetic NTFS image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.engines.outputs.ntfs_image }}
+          path: ${{ runner.temp }}/handoff/callback.ntfs
+          if-no-files-found: error
+          retention-days: 1
+  linux-mac-image:
+    needs: mac-callbacks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-callbacks.outputs.image }}
+          path: ${{ runner.temp }}/handoff
+      - name: Check the Mac image independently on Linux
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-callbacks.outputs.digest }}
+        run: python3 -B Tests/FilesystemEngines/verify_ext4_handoff.py
+  windows-mac-image:
+    needs: mac-callbacks
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-callbacks.outputs.ntfs_image }}
+          path: ${{ runner.temp }}/handoff
+      - name: Check the Mac image independently on Windows with a separate NTFS reader
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-callbacks.outputs.ntfs_digest }}
+        run: python -B Tests/FilesystemEngines/verify_ntfs_handoff.py
+  mac-guest-mount:
+    outputs:
+      ntfs_digest: ${{ steps.ntfs.outputs.digest }}
+      ext4_digest: ${{ steps.ext4.outputs.digest }}
+      image: ${{ steps.images.outputs.name }}
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Confirm disposable Apple virtual machine
+        run: |
+          cd Tests/FilesystemEngines
+          python3 -B -c 'from guest_mount import guest; guest()'
+      - name: Build uninstalled engines and test event service
+        run: |
+          scripts/filesystems/build.sh
+          swiftc -parse-as-library -typecheck Tests/FilesystemEngines/GuestUSB.swift
+          scripts/filesystems/build-service.sh
+          clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_arrival.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-arrival
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_lock_probe.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-lock-probe
+          build/filesystems/guest-lock-probe
+      - name: NTFS simulated arrival and real macOS mount
+        id: ntfs
+        run: python3 -B Tests/FilesystemEngines/guest_mount.py ntfs
+      - name: ext4 simulated and Disk Arbitration arrivals with real macOS mounts
+        id: ext4
+        run: python3 -B Tests/FilesystemEngines/guest_mount.py ext4
+      - id: images
+        run: echo "name=mounted-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Transfer the two generated images after clean eject
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.images.outputs.name }}
+          path: |
+            ${{ runner.temp }}/mounted/guest.ntfs
+            ${{ runner.temp }}/mounted/guest.ext4
+          if-no-files-found: error
+          retention-days: 1
+  linux-mounted-image:
+    needs: mac-guest-mount
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-guest-mount.outputs.image }}
+          path: ${{ runner.temp }}/mounted
+      - name: Check the ejected Mac image independently on Linux
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-guest-mount.outputs.ext4_digest }}
+        run: python3 -B Tests/FilesystemEngines/verify_ext4_handoff.py mounted
+  windows-mounted-image:
+    needs: mac-guest-mount
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-guest-mount.outputs.image }}
+          path: ${{ runner.temp }}/mounted
+      - name: Check the ejected Mac image independently on Windows with a separate NTFS reader
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-guest-mount.outputs.ntfs_digest }}
+        run: python -B Tests/FilesystemEngines/verify_ntfs_handoff.py mounted
+  windows-seed:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/porpoise-workflows' && github.actor == github.repository_owner
+    outputs:
+      digest: ${{ steps.seed.outputs.digest }}
+      image: ${{ steps.seed.outputs.name }}
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Create blank virtual NTFS and verify read-only baseline
+        id: seed
+        env:
+          FIXTURE_MODE: generate
+        run: |
+          python -B Tests/FilesystemEngines/native_ntfs.py seed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "name=seed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.seed.outputs.name }}
+          path: ${{ runner.temp }}/seed/seed.ntfs
+          if-no-files-found: error
+          retention-days: 1
+  mac-windows-ntfs:
+    needs: windows-seed
+    outputs:
+      ntfs_digest: ${{ steps.ntfs.outputs.digest }}
+      memory_digest: ${{ steps.memory.outputs.digest }}
+      image: ${{ steps.ntfs.outputs.name }}
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Confirm disposable Apple virtual machine
+        run: |
+          cd Tests/FilesystemEngines
+          python3 -B -c 'from guest_mount import guest; guest()'
+      - name: Build uninstalled engines and test event service
+        run: |
+          scripts/filesystems/build.sh
+          scripts/filesystems/build-service.sh
+          clang -O2 -Wall -Werror -DDRIVE_GUEST_TEST Tests/FilesystemEngines/events.c -framework DiskArbitration -framework CoreFoundation -o build/filesystems/guest-events
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_arrival.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-arrival
+          clang -O2 -Wall -Werror -Wno-unused-function Tests/FilesystemEngines/guest_lock_probe.c -framework DiskArbitration -framework CoreFoundation -framework IOKit -o build/filesystems/guest-lock-probe
+          build/filesystems/guest-lock-probe
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows-seed.outputs.image }}
+          path: ${{ runner.temp }}/seed
+      - name: Exercise NTFS block operations in memory without a mount
+        id: memory
+        env:
+          SEED_DIGEST: ${{ needs.windows-seed.outputs.digest }}
+        run: python3 -B Tests/FilesystemEngines/memory_ntfs.py
+      - name: Mount the Windows image on simulated and Disk Arbitration arrivals
+        id: ntfs
+        env:
+          SEED_DIGEST: ${{ needs.windows-seed.outputs.digest }}
+        run: |
+          python3 -B Tests/FilesystemEngines/guest_mount.py windows
+          echo "name=returned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.ntfs.outputs.name }}
+          path: |
+            ${{ runner.temp }}/mounted/guest.ntfs
+            ${{ runner.temp }}/mounted/memory.ntfs
+          if-no-files-found: error
+          retention-days: 1
+  windows-native-ntfs:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/porpoise-workflows' && github.actor == github.repository_owner
+    needs: mac-windows-ntfs
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-windows-ntfs.outputs.image }}
+          path: ${{ runner.temp }}/mounted
+      - name: Native Windows read and integrity check on read-only virtual media
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-windows-ntfs.outputs.ntfs_digest }}
+        run: python -B Tests/FilesystemEngines/native_ntfs.py
+      - name: Independently read and check the detached in-memory result
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-windows-ntfs.outputs.memory_digest }}
+        run: python -B Tests/FilesystemEngines/native_ntfs.py memory
+  mac-provider-images:
+    needs: windows-seed
+    outputs:
+      provider_ext4: ${{ steps.providers.outputs.ext4_name }}
+      provider_ntfs: ${{ steps.providers.outputs.ntfs_name }}
+      ext4_digest: ${{ steps.providers.outputs.ext4 }}
+      provider_ntfs_digest: ${{ steps.providers.outputs.ntfs }}
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Confirm disposable Apple virtual machine
+        run: |
+          cd Tests/FilesystemEngines
+          python3 -B -c 'from guest_mount import guest; guest()'
+      - name: Build uninstalled fixture tools from pinned sources
+        run: |
+          scripts/filesystems/build.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows-seed.outputs.image }}
+          path: ${{ runner.temp }}/seed
+      - name: Check native USB policy and setup without running a service
+        run: |
+          python3 -B Tests/FilesystemEngines/native_removal_test.py
+          clang -Wall -Wextra -Werror -O2 Tests/FilesystemEngines/native_service_test.c \
+            -framework DiskArbitration -framework IOKit -framework CoreFoundation -o "$RUNNER_TEMP/usb-policy"
+          "$RUNNER_TEMP/usb-policy"
+          swiftc -DREGISTRATION_TEST -parse-as-library -target arm64-apple-macos15.4 \
+            scripts/filesystems/native/Registration.swift Tests/FilesystemEngines/NativeRegistrationTest.swift \
+            -o "$RUNNER_TEMP/registration-policy"
+          "$RUNNER_TEMP/registration-policy"
+          for source in scripts/filesystems/native/*.swift; do
+            swiftc -parse-as-library -typecheck -target arm64-apple-macos15.4 "$source"
+          done
+      - name: Exercise candidate source code on separate unmounted images
+        id: providers
+        shell: bash
+        env:
+          SEED_DIGEST: ${{ needs.windows-seed.outputs.digest }}
+        run: |
+          set -euo pipefail
+          bash Tests/FilesystemEngines/FSKitLab/Ext4.command --check-parser
+          (cd "$(mktemp -d)" && bash "$GITHUB_WORKSPACE/Tests/FilesystemEngines/FSKitLab/usb-disc.sh")
+          (cd "$(mktemp -d)" && bash "$GITHUB_WORKSPACE/Tests/FilesystemEngines/FSKitLab/usb-client-test.sh")
+          python3 -B Tests/FilesystemEngines/provider_handoff.py
+          echo "ext4_name=ext4-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "ntfs_name=ntfs-source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.providers.outputs.ext4_name }}
+          path: ${{ runner.temp }}/provider/callback.ext4
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.providers.outputs.ntfs_name }}
+          path: ${{ runner.temp }}/provider/callback.ntfs
+          if-no-files-found: error
+          retention-days: 1
+  linux-provider-image:
+    needs: mac-provider-images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-provider-images.outputs.provider_ext4 }}
+          path: ${{ runner.temp }}/handoff
+      - name: Check the ExtBridge callback image independently on Linux
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-provider-images.outputs.ext4_digest }}
+        run: python3 -B Tests/FilesystemEngines/verify_ext4_handoff.py
+  windows-provider-image:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/porpoise-workflows' && github.actor == github.repository_owner
+    needs: mac-provider-images
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.mac-provider-images.outputs.provider_ntfs }}
+          path: ${{ runner.temp }}/provider
+      - name: Verify the Volisle callback image with Windows and read-only CHKDSK
+        env:
+          IMAGE_DIGEST: ${{ needs.mac-provider-images.outputs.provider_ntfs_digest }}
+        run: python -B Tests/FilesystemEngines/native_ntfs.py provider

@@ -5,6 +5,9 @@ import PorpoiseCore
 public protocol CloudFileProvider: RemoteProvider, Sendable {
     var descriptor: CloudProviderDescriptor { get }
     func cachedListing(_ folder: URL) -> [FileItem]?
+    /// Browsing may return a previously cached listing while offline.
+    @discardableResult func refresh(_ folder: URL) async throws -> [FileItem]
+    /// Streaming callers paint the cache separately and need the actual refresh outcome.
     func refresh(_ folder: URL, onPage: @escaping @Sendable ([FileItem], Bool) async -> Void) async throws -> [FileItem]
     func prefetch(_ folders: [URL]) async
     func displayName(for url: URL) -> String?

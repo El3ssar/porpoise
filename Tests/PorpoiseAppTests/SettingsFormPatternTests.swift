@@ -11,6 +11,29 @@ import Testing
 
     private static func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap { views(in: $0) } }
 
+    @Test(.isolatedSettings) func ejectBadgeRequiresAnEnabledPreferenceBeforeRequestingAccess() throws {
+        let form = FormBuilder()
+        var granted = false
+        var requests = 0
+        Settings.shared.desktopEjectBadge = false
+        SettingsPages.ejectBadgeStatus(form, canFollow: { granted }) {
+            requests += 1
+            granted = true
+        }
+        let views = Self.views(in: form.view)
+        let button = try #require(views.compactMap { $0 as? NSButton }.first)
+        let message = try #require(views.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("Off.") })
+        #expect(!button.isEnabled)
+        Settings.shared.desktopEjectBadge = true
+        form.refresh()
+        #expect(button.isEnabled && message.stringValue.contains("Accessibility"))
+        button.performClick(nil)
+        #expect(requests == 1 && !button.isEnabled && button.title == "Allowed")
+        Settings.shared.desktopEjectBadge = false
+        form.refresh()
+        #expect(message.stringValue.hasPrefix("Off.") && !button.isEnabled)
+    }
+
     private func scrolls(_ controller: SettingsWindowController) throws -> [(String, NSScrollView)] {
         let tabs = try #require(controller.window?.contentViewController as? NSTabViewController)
         return try tabs.tabViewItems.map { item in

@@ -99,7 +99,8 @@ import Testing
                 try Data("\(i)".utf8).write(to: staging.appendingPathComponent(n))
                 try Data("extra".utf8).write(to: staging.appendingPathComponent("not asked for"))
             }
-            #expect(got.lastPathComponent == n)
+            #expect(got.exactFileName == n)
+            #expect(got.path == into.path + "/" + n)
             #expect(String(decoding: try Data(contentsOf: got), as: UTF8.self) == "\(i)")
         }
         #expect(!scratch.listing("downloads").contains { $0.hasPrefix(".porpoise-download-") || $0 == "not asked for" })

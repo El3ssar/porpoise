@@ -62,17 +62,34 @@ import Testing
         #expect(Escaping.servedFile(for: "/K/.%CC%81hidden", root: root.resolvingSymlinksInPath(), secret: "K") == nil)
     }
 
+    @Test func leadingBOMDoesNotSelectThePlainSibling() throws {
+        let marked = "\u{FEFF}bom"
+        let source = try scratch.file("src/" + marked, "marked")
+        let plain = try scratch.file("src/bom", "plain")
+        #expect(!FilePath.sameItem(source, plain))
+        #expect(URL(string: "ftp://h.invalid/in/%EF%BB%BFbom")?.exactFileName == marked)
+        #expect(URL(string: "ftp://h.invalid/in/%ef%bb%bfbom/")?.exactFileName == marked)
+        let dst = try scratch.folder("destination")
+        let job = FileJob(kind: .copy, sources: [source, plain], destinationFolder: dst)
+        _ = try job.run()
+        #expect(job.errors.isEmpty)
+        #expect(try nameBytes(in: dst) == Set([bytes(marked), bytes("bom")]))
+        #expect(contents(dst.appendingPathComponent(marked)) == "marked")
+        #expect(contents(dst.appendingPathComponent("bom")) == "plain")
+    }
+
     @Test func listingAndLoadingKeepNamesExactly() throws {
         let dir = try scratch.populate("list")
         let items = try DirectoryLister.list(dir)
         #expect(items.count == names.count)
         #expect(Set(items.map { bytes($0.name) }) == (try nameBytes(in: dir)))
-        #expect(Set(items.map { bytes($0.url.lastPathComponent) }) == (try nameBytes(in: dir)))
+        #expect(Set(items.map { bytes($0.url.exactFileName) }) == (try nameBytes(in: dir)))
         for (i, n) in names.enumerated() {
             let url = dir.appendingPathComponent(n)
             let item = try #require(FileItem.load(url), "\(n.debugDescription)")
             #expect(item.name == n, "\(n.debugDescription) → \(item.name.debugDescription)")
-            #expect(item.url.lastPathComponent == n)
+            #expect(item.url.exactFileName == n)
+            #expect(item.url.path == dir.path + "/" + n)
             #expect(!item.isDirectory && !item.isSymlink && item.size == Int64("\(i)".utf8.count))
             #expect(item.isHidden == (n.unicodeScalars.first == "."))
             #expect(contents(item.url) == "\(i)")
@@ -106,7 +123,8 @@ import Testing
         _ = try copy.run()
         #expect(copy.errors.isEmpty, "\(copy.errors)")
         #expect(try nameBytes(in: dst) == nameBytes(in: src))
-        #expect(copy.results.map(\.lastPathComponent) == names)
+        #expect(copy.results.map(\.exactFileName) == names)
+        #expect(copy.results.map(\.path) == names.map { dst.path + "/" + $0 })
 
         let move = FileJob(kind: .move, sources: names.map { dst.appendingPathComponent($0) }, destinationFolder: moved)
         let undo = try #require(try move.run())
@@ -124,10 +142,10 @@ import Testing
             let other = n.utf8.count < 255 ? "x" + n : "x" + n.dropFirst()
             let a = dst.appendingPathComponent(n)
             let b = try FileActions.rename(a, to: other)
-            #expect(b.lastPathComponent == other)
+            #expect(b.exactFileName == other)
             #expect(contents(b) == "\(i)")
             let back = try FileActions.rename(b, to: n)
-            #expect(back.lastPathComponent == n)
+            #expect(back.exactFileName == n)
         }
         #expect(try nameBytes(in: dst) == nameBytes(in: src))
     }
@@ -164,8 +182,8 @@ import Testing
         #expect(job.errors.allSatisfy { $0.contains("File name too long") }, "\(job.errors)")
         #expect(job.errors.count + job.results.count == names.count)
         for r in job.results {
-            #expect(FileActions.isValidName(r.lastPathComponent))
-            #expect(r.lastPathComponent.contains(" copy"))
+            #expect(FileActions.isValidName(r.exactFileName))
+            #expect(r.exactFileName.contains(" copy"))
             #expect(FileJob.itemExists(at: r))
         }
         #expect(try nameBytes(in: dir).count == names.count + job.results.count)
@@ -236,7 +254,7 @@ import Testing
             if n.unicodeScalars.first == "." || n.unicodeScalars.contains("\\") {
                 #expect(got == nil, "\(n.debugDescription)")
             } else {
-                #expect(got?.lastPathComponent == n, "\(n.debugDescription)")
+                #expect(got?.exactFileName == n, "\(n.debugDescription)")
             }
         }
     }

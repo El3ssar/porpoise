@@ -72,10 +72,22 @@ public struct FinderQuickActions: Sendable {
         return nil
     }
 
+    func isInstalledLocation(_ workflow: URL) -> Bool {
+        guard workflow.isFileURL else { return false }
+        // A Services URL created before the directory exists can lack the trailing
+        // slash that deletingLastPathComponent returns for the same directory.
+        func directory(_ url: URL) -> URL {
+            let normalized = url.standardizedFileURL
+            return normalized.hasDirectoryPath ? normalized : normalized.appendingPathComponent("", isDirectory: true)
+        }
+        let parent = directory(workflow.deletingLastPathComponent())
+        return directories.contains { $0.isFileURL && directory($0) == parent }
+    }
+
     public func run(_ action: FinderQuickAction, on items: [FileItem]) async throws {
         if let reason = Self.unavailableReason(for: items) { throw QuickActionError(reason) }
         // Read the installed workflow again. The menu can remain open while the user changes the workflow.
-        guard directories.contains(where: { $0.standardizedFileURL == action.url.deletingLastPathComponent().standardizedFileURL }),
+        guard isInstalledLocation(action.url),
             let current = read(action.url, states: contextMenuStates ?? Self.storedContextMenuStates()),
             current.accepts(Set(items.map { $0.contentType ?? UTType.data.identifier }))
         else { throw QuickActionError("This Quick Action is no longer available for these items.") }

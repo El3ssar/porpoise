@@ -12,7 +12,7 @@ private struct CloudEditBinding {
     var open: (CloudTransferContext) async throws -> CloudEditEntry
     var pending: () async -> [CloudEditEntry]
     var session: (UUID) async -> CloudEditEntry?
-    var save: (UUID) async throws -> Void
+    var save: (UUID, Bool) async throws -> Void
     var copy: (UUID) async throws -> Void
     var replace: (UUID) async throws -> Void
     var release: (UUID) async -> Void
@@ -32,7 +32,8 @@ private struct CloudEditBinding {
             CloudEditEntry(
                 id: session.id, account: account, fileID: store.engine.identity(session.file), name: name(session.file),
                 localURL: session.localURL, conflictURL: session.conflictURL, mark: CloudEditCoordinator.mark(session.state),
-                location: location(session.file), provider: provider, revision: store.engine.revision(session.file))
+                location: location(session.file), provider: provider, revision: store.engine.revision(session.file),
+                explicitSaveReason: session.explicitSaveReason)
         }
         cached = {
             guard let file, let session = await store.cachedSession(file) else { return nil }
@@ -44,8 +45,9 @@ private struct CloudEditBinding {
         }
         pending = { await store.pending().map(entry) }
         session = { id in await store.session(id).map(entry) }
-        save = { id in _ = try await store.saveSession(id) }
+        save = { id, automatic in _ = try await store.saveSession(id, automatic: automatic) }
         copy = { id in
+            if let edits = store as? DropboxEditStore { try await edits.checkCopy(id) }
             guard let session = await store.session(id) else { throw store.engine.unavailable }
             _ = try await store.saveSession(id, copyPath: copyPath(session.file))
         }
@@ -77,6 +79,32 @@ public final class CloudEditCoordinator {
     private var saving: Set<UUID> = []
     private var saveAgain: Set<UUID> = []
     private var observer: NSObjectProtocol?
+    private var recovering = 0
+    private var recoveryWaiters: [CheckedContinuation<Void, Never>] = []
+    var observedWatcherSave: ((UUID) -> Void)?
+    @MainActor func waitForRecovery() async {
+        while recovering > 0 || !saving.isEmpty {
+            await withCheckedContinuation { recoveryWaiters.append($0) }
+        }
+    }
+    private func drainRecovery() {
+        guard recovering == 0, saving.isEmpty else { return }
+        let waiters = recoveryWaiters
+        recoveryWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+    func hold(_ client: DropboxClient, completion: @escaping @MainActor (Bool) -> Void) {
+        recovering += 1
+        Task { @MainActor in
+            defer { recovering -= 1; drainRecovery() }
+            do {
+                for id in try await client.edits.holdPending() {
+                    set(id) { if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged } }
+                }
+                completion(true)
+            } catch { completion(false) }
+        }
+    }
     public init() {
         observer = NotificationCenter.default.addObserver(forName: CloudAccounts.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -250,9 +278,14 @@ public final class CloudEditCoordinator {
     }
     private func watch(_ id: UUID) {
         guard let entry = entries.first(where: { $0.id == id }) else { return }
-        watchers[id] = SaveWatcher(entry.localURL, delay: saveDelay, queue: .main) { [weak self] in self?.save(id) }
+        watchers[id] = SaveWatcher(entry.localURL, delay: saveDelay, queue: .main) { [weak self] in
+            self?.observedWatcherSave?(id)
+            self?.save(id, automatic: true)
+        }
     }
-    public func save(_ id: UUID) {
+    public func save(_ id: UUID) { save(id, automatic: false) }
+    private func save(_ id: UUID, automatic: Bool) {
+        if automatic, entries.first(where: { $0.id == id })?.explicitSaveReason != nil { return }
         guard let entry = entries.first(where: { $0.id == id }), let binding = bindings[id], entry.mark != .conflict,
             FileManager.default.fileExists(atPath: entry.localURL.path)
         else { return }
@@ -260,9 +293,10 @@ public final class CloudEditCoordinator {
         set(id) { $0.mark = .saving }
         Task { @MainActor [weak self] in
             var failure: Error?
-            do { try await binding.save(id) } catch { failure = error }
+            do { try await binding.save(id, automatic) } catch { failure = error }
             let session = await binding.session(id)
             guard let self else { return }
+            defer { self.drainRecovery() }
             self.saving.remove(id)
             if let session, session.mark == .conflict {
                 self.set(id) {
@@ -275,16 +309,17 @@ public final class CloudEditCoordinator {
                 self.set(id) { $0.mark = .unsent(why) }
                 self.post("Couldn’t save “\(entry.name)” to \(entry.provider.title) yet. Your changes are kept on this Mac.", false)
             } else if let session, case .unsent = session.mark {
-                self.set(id) { $0.mark = session.mark }; self.saveAgain.insert(id)
+                self.set(id) { $0 = session }
+                if session.explicitSaveReason == nil { self.saveAgain.insert(id) }
             } else {
                 self.set(id) {
                     $0.mark = .saved; $0.lastSaved = Date()
-                    if let session { $0.name = session.name; $0.revision = session.revision }
+                    if let session { $0 = session; $0.lastSaved = Date() }
                 }
                 self.post("Saved “\(entry.name)” to \(entry.provider.title).", false)
                 FileOperationsController.notifyChanged([entry.location]); self.backToEditing(id)
             }
-            if self.saveAgain.remove(id) != nil { self.save(id) }
+            if self.saveAgain.remove(id) != nil { self.save(id, automatic: true) }
         }
     }
     private func backToEditing(_ id: UUID) {
@@ -295,7 +330,7 @@ public final class CloudEditCoordinator {
     }
     public func retryUnsent() {
         for entry in entries where !saving.contains(entry.id) {
-            if case .unsent = entry.mark, bindings[entry.id]?.offline() == false { save(entry.id) }
+            if case .unsent = entry.mark, bindings[entry.id]?.offline() == false { save(entry.id, automatic: true) }
         }
     }
     public func keepBoth(_ id: UUID) { resolve(id, "Kept both versions of", copy: true) }
@@ -311,16 +346,18 @@ public final class CloudEditCoordinator {
                 if copy { try await binding.copy(id) } else { try await binding.replace(id) }
                 let session = await binding.session(id)
                 guard let self else { return }
+                defer { self.drainRecovery() }
                 self.saving.remove(id)
                 self.set(id) {
                     $0.mark = session?.mark ?? .saved; $0.conflictURL = nil; $0.lastSaved = Date()
-                    if let session { $0.fileID = session.fileID; $0.name = session.name; $0.revision = session.revision }
+                    if let session { $0 = session; $0.lastSaved = Date() }
                 }
                 self.post("\(message) “\(entry.name)” in \(entry.provider.title).", false)
                 FileOperationsController.notifyChanged([entry.location]); self.backToEditing(id)
-                if self.saveAgain.remove(id) != nil { self.save(id) }
+                if self.saveAgain.remove(id) != nil { self.save(id, automatic: true) }
             } catch {
                 guard let self else { return }
+                defer { self.drainRecovery() }
                 self.saving.remove(id); self.set(id) { $0.mark = entry.mark }
                 self.post("Couldn’t do that with “\(entry.name)”: \(error.localizedDescription) Your changes are still kept.", true)
             }
@@ -363,9 +400,11 @@ public final class CloudEditCoordinator {
         }
     }
     private func restore(_ binding: CloudEditBinding) {
+        recovering += 1
         Task { @MainActor [weak self] in
             let pending = await binding.pending()
             guard let self else { return }
+            defer { self.recovering -= 1; self.drainRecovery() }
             for var entry in pending where !self.contains(entry.id) {
                 if entry.mark != .conflict { entry.mark = .unsent("Saved before Porpoise quit, not in \(entry.provider.title) yet.") }
                 self.add(entry, binding: binding); self.watch(entry.id)

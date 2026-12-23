@@ -46,7 +46,7 @@ import PorpoiseCore
 
     private static func openOnMain(_ item: FileItem, using launch: ((URL) -> Void)?) {
         let launch = launch ?? openFile
-        guard let p = RemoteFS.provider(for: item.url), RemoteParsing.isSafeName(item.url.lastPathComponent) else { return }
+        guard let p = RemoteFS.provider(for: item.url), RemoteParsing.isSafeName(item.url.exactFileName) else { return }
         if item.url.scheme == "archive" {
             Task { @MainActor in
                 do {
@@ -105,7 +105,7 @@ import PorpoiseCore
             }
             return
         }
-        let folder = cacheFolder(for: item.url).appendingPathComponent(item.url.lastPathComponent).appendingPathComponent(UUID().uuidString)
+        let folder = cacheFolder(for: item.url).appendingPathComponent(item.url.exactFileName).appendingPathComponent(UUID().uuidString)
         StatusCenter.post("Downloading “\(item.name)”…")
         DispatchQueue.global(qos: .userInitiated).async {
             do {

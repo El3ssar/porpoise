@@ -7,6 +7,22 @@ import Testing
 @testable import PorpoiseServices
 
 struct FileComparisonCopiesTests {
+    @Test func changedRegistrationDiscardsComparison() throws {
+        let scratch = try Scratch()
+        let left = URL(string: "sftp://\(UUID().uuidString).invalid/left.txt")!
+        let right = URL(string: "sftp://\(UUID().uuidString).invalid/right.txt")!
+        let first = ComparisonProvider(), second = ComparisonProvider()
+        RemoteFS.use(first, for: left)
+        RemoteFS.use(second, for: right)
+        defer { RemoteFS.use(nil, for: left); RemoteFS.use(nil, for: right) }
+        second.onDownload = {
+            RemoteFS.use(ComparisonProvider(), for: left)
+            RemoteFS.use(first, for: left)
+        }
+        #expect(throws: CocoaError.self) { try FileComparisonCopies(left: left, right: right, cacheParent: scratch.url) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).isEmpty)
+    }
+
     @Test func remoteSnapshotsAreIsolatedAndNeverUpload() throws {
         let scratch = try Scratch(), folder = scratch.url
         let remote = URL(string: "sftp://\(UUID().uuidString).invalid/report.txt")!, provider = ComparisonProvider()
@@ -32,7 +48,9 @@ struct FileComparisonCopiesTests {
 
 private final class ComparisonProvider: RemoteProvider {
     var uploads = 0
+    var onDownload: (() -> Void)?
     func download(_ remote: URL, into localFolder: URL) throws -> URL {
+        onDownload?()
         let url = localFolder.appendingPathComponent(remote.lastPathComponent)
         try "remote contents".write(to: url, atomically: true, encoding: .utf8); return url
     }

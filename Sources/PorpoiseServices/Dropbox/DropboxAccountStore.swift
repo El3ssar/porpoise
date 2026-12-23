@@ -4,6 +4,24 @@ import PorpoiseCore
 /// Engine-only account lifecycle. UI registration/Connect sheet availability is a separate integration step.
 @MainActor public final class DropboxAccountStore {
     public static let shared = DropboxAccountStore(directory: defaultDirectory)
+
+    // A launch without a registration must not open the account store. Remember
+    // which saved accounts need local recovery before their next registration.
+    private static let pendingHoldsKey = "dropboxPendingEditHolds"
+    public static func noteMissingRegistration() {
+        let defaults = Settings.store
+        let records = CloudAccountRecords<DropboxAccount>(defaults: defaults, key: "dropboxAccounts", clientField: "appKey")
+        let ids = records.load().map { $0.account.id.uuidString }
+        if !ids.isEmpty { defaults.set(ids, forKey: pendingHoldsKey) }
+    }
+    func needsHold(_ id: UUID) -> Bool {
+        defaults.stringArray(forKey: Self.pendingHoldsKey)?.contains(id.uuidString) == true
+    }
+    func setHold(_ id: UUID, _ pending: Bool) {
+        var ids = Set(defaults.stringArray(forKey: Self.pendingHoldsKey) ?? [])
+        if pending { ids.insert(id.uuidString) } else { ids.remove(id.uuidString) }
+        if ids.isEmpty { defaults.removeObject(forKey: Self.pendingHoldsKey) } else { defaults.set(Array(ids), forKey: Self.pendingHoldsKey) }
+    }
     static var defaultDirectory: URL {
         if CredentialStores.isIsolated, !Settings.isTesting {
             let suite = TestEnvironment.defaultsSuite.value() ?? "tests"
@@ -50,9 +68,15 @@ import PorpoiseCore
     }
     private func install(_ account: DropboxAccount, configuration: DropboxConfiguration, session: CloudOAuthSession? = nil) {
         let tokens = session ?? DropboxTokens.session(configuration: configuration, accountID: account.id, credentials: credentials, http: http)
+        let fixed = self.configuration
         let client = DropboxClient(
             accountID: account.id, configuration: configuration, tokens: tokens,
-            namespaceID: account.rootNamespaceID, directory: directory.appendingPathComponent(account.id.uuidString), http: http)
+            namespaceID: account.rootNamespaceID, directory: directory.appendingPathComponent(account.id.uuidString),
+            http: http,
+            eligible: { [defaults] in
+                let current = fixed ?? .selected(defaults: defaults)
+                return current.isConfigured && current.appKey == configuration.appKey
+            })
         client.onReachability = { [weak self] error in
             Task { @MainActor in self?.status.record(account.id, error, signInNeeded: (error as? DropboxError) == .reconnect) }
         }
@@ -62,10 +86,12 @@ import PorpoiseCore
     public func client(for id: UUID) -> DropboxClient? { clients[id] }
     public func connect(expected: DropboxAccount? = nil, openBrowser: @escaping @MainActor (URL) -> Void) async throws -> DropboxAccount {
         let configuration = config(appKey: expected.flatMap { account in saved.first { $0.account.id == account.id }?.clientID })
+        guard configuration.isConfigured, configuration.appKey == config().appKey else { throw DropboxError.reconnect }
         return try await signIn.run(listener: { try configuration.makeLoopbackListener() }, email: \.email) { listener in
             let transaction = try DropboxOAuthTransaction(configuration: configuration, redirectURL: listener.redirectURL)
             openBrowser(transaction.authorizationURL)
             let callback = try await listener.callback()
+            guard config().appKey == configuration.appKey else { throw DropboxError.reconnect }
             let token = try await transaction.exchange(callback, http: http)
             try Task.checkCancellation()
             // Use the short-lived access token to identify the account before persisting any refresh credential.
@@ -89,6 +115,7 @@ import PorpoiseCore
                 id: expected?.id ?? UUID(), accountID: profile.account_id, email: profile.email,
                 displayName: profile.name.display_name, rootNamespaceID: profile.root_info.root_namespace_id,
                 homeNamespaceID: profile.root_info.home_namespace_id)
+            guard config().appKey == configuration.appKey else { throw DropboxError.reconnect }
             guard try token.refresh_token?.isEmpty == false || credentials.read(clientID: configuration.appKey, accountID: account.id) != nil else {
                 throw DropboxError.reconnect
             }

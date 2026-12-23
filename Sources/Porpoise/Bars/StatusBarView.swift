@@ -13,7 +13,15 @@ final class StatusBarView: NSView {
     var freeSpaceText = "" { didSet { if freeSpaceText != oldValue { needsLayout = true; canvas.needsDisplay = true } } }
     var usedFraction: Double = 0 { didSet { if usedFraction != oldValue { canvas.needsDisplay = true } } }
     /// Continuous zoom level (0…16) shown by the slider.
-    var zoomLevel: Double = 4 { didSet { if abs(slider.doubleValue - zoomLevel) > 0.001 { slider.doubleValue = zoomLevel } } }
+    var zoomLevel: Double = 4 {
+        didSet {
+            if abs(slider.doubleValue - zoomLevel) > 0.001 || describedSize != Self.points(at: zoomLevel) {
+                slider.doubleValue = zoomLevel
+            }
+            describeZoom()
+        }
+    }
+    private var describedSize: Int?
     var onZoom: ((Double) -> Void)?
     var onZoomCommit: (() -> Void)?
     var onDiskClick: (() -> Void)?
@@ -28,6 +36,7 @@ final class StatusBarView: NSView {
     private let slider = NSSlider(value: 4, minValue: 0, maxValue: 16, target: nil, action: nil)
     private let small = ZoomGlyph(large: false)
     private let large = ZoomGlyph(large: true)
+    private let storage = StatusBarButton(label: "Open Storage")
     private let spinner = NSProgressIndicator()
     /// Text and the disk bar are drawn here, above the material.
     private let canvas = StatusCanvas()
@@ -51,6 +60,10 @@ final class StatusBarView: NSView {
         Theme.whenChanged(hairline) { [weak hairline] in hairline?.layer?.backgroundColor = Theme.hairline.cgColor }
         slider.controlSize = .mini
         slider.setAccessibilityLabel("Icon Size")
+        describeZoom()
+        small.toolTip = "Smaller Icons"
+        large.toolTip = "Larger Icons"
+        storage.toolTip = "Open Storage"
         slider.isContinuous = true
         slider.target = self
         slider.action = #selector(sliderMoved)
@@ -59,10 +72,12 @@ final class StatusBarView: NSView {
         spinner.isDisplayedWhenStopped = false
         small.onClick = { [weak self] in self?.stepZoom(-1) }
         large.onClick = { [weak self] in self?.stepZoom(1) }
+        storage.onClick = { [weak self] in self?.onDiskClick?() }
+        storage.isHidden = true
         canvas.owner = self
         // Clicks on the bar reach it (disk bar → Storage settings) rather than dragging the window.
         material.movesWindow = false
-        for v in [material, canvas, hairline, spinner, small, slider, large] as [NSView] { addSubview(v) }
+        for v in [material, canvas, hairline, spinner, small, slider, large, storage] as [NSView] { addSubview(v) }
         setAccessibilityRole(.staticText)
         updateChrome()
     }
@@ -88,15 +103,28 @@ final class StatusBarView: NSView {
         if progress != nil { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
     }
 
+    private static func points(at level: Double) -> Int {
+        Int(ZoomLevels.size(forContinuousLevel: level).rounded())
+    }
+
+    private func describeZoom() {
+        let size = Self.points(at: slider.doubleValue)
+        guard describedSize != size else { return }
+        describedSize = size
+        slider.toolTip = "Icon size: \(size) pt"
+        slider.setAccessibilityValueDescription("\(size) points")
+    }
+
     @objc private func sliderMoved() {
+        describeZoom()
         onZoom?(slider.doubleValue)
-        slider.toolTip = "Icon size: \(Int(ZoomLevels.size(forContinuousLevel: slider.doubleValue))) pt"
         if let e = NSApp.currentEvent, e.type == .leftMouseUp { onZoomCommit?() }
     }
 
     private func stepZoom(_ d: Int) {
         let s = ZoomLevels.step(from: ZoomLevels.size(forContinuousLevel: slider.doubleValue), by: d)
         slider.doubleValue = ZoomLevels.continuousLevel(for: s)
+        describeZoom()
         onZoom?(slider.doubleValue)
         onZoomCommit?()
     }
@@ -114,13 +142,23 @@ final class StatusBarView: NSView {
 
     private var textAttrs: [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byClipping
-        return [.font: Self.messageFont, .foregroundColor: Theme.windowText.withAlphaComponent(0.88), .paragraphStyle: p]
+        return [
+            .font: Self.messageFont, .foregroundColor: Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.88), .paragraphStyle: p,
+        ]
     }
 
     /// Width the floating small bar needs.
     var smallWidth: CGFloat {
         let w = (displayText as NSString).size(withAttributes: [.font: Self.messageFont]).width + 18
-        return progress != nil ? max(w, 180) : w
+        return progress != nil ? max(w + Self.spinnerInset - Self.smallInset, 180) : w
+    }
+
+    private static let smallInset: CGFloat = 8
+    private static let spinnerInset: CGFloat = 32
+
+    var smallMessageRect: CGRect {
+        let start = progress == nil ? Self.smallInset : Self.spinnerInset
+        return CGRect(x: start, y: 0, width: max(0, bounds.width - start - Self.smallInset), height: bounds.height)
     }
 
     private func update() {
@@ -147,7 +185,7 @@ final class StatusBarView: NSView {
         let textMin = 12 + Self.minTextWidth + 16
         let sliderW = wantsSlider ? Self.sliderGroupWidth : 0
         let diskW =
-            freeSpaceText.isEmpty || !showsControls
+            mode != .fullWidth || freeSpaceText.isEmpty || !showsControls
             ? 0
             : (freeSpaceText as NSString).size(withAttributes: [.font: Self.diskFont]).width + 8 + Self.diskBarWidth + 18
         let showsDisk = diskW > 0 && textMin + sliderW + diskW <= right
@@ -161,6 +199,11 @@ final class StatusBarView: NSView {
             right = diskRect.minX - 18
         } else {
             diskRect = .zero
+        }
+        storage.isHidden = !showsDisk
+        if showsDisk {
+            storage.frame = diskRect.insetBy(dx: 0, dy: 3)
+            storage.setAccessibilityValue(freeSpaceText)
         }
         if showsSlider {
             large.frame = CGRect(x: right - 16, y: cy - 8, width: 16, height: 16)
@@ -186,15 +229,17 @@ final class StatusBarView: NSView {
             let p = NSBezierPath(roundedRect: box, xRadius: Theme.frameRadius, yRadius: Theme.frameRadius)
             Theme.windowBackground.setFill(); p.fill()
             Theme.frame.setStroke(); p.lineWidth = 1; p.stroke()
-            let message = fittedMessage(width: r.width - 16, font: Self.messageFont)
+            let area = smallMessageRect
+            guard area.width > 0 else { return }
+            let message = fittedMessage(width: area.width, font: Self.messageFont)
             let s = (message as NSString).size(withAttributes: [.font: Self.messageFont])
             (message as NSString).draw(
-                in: CGRect(x: 8, y: (r.height - s.height) / 2, width: r.width - 16, height: s.height + 2),
+                in: CGRect(x: area.minX, y: (r.height - s.height) / 2, width: area.width, height: s.height + 2),
                 withAttributes: [.font: Self.messageFont, .foregroundColor: Theme.windowText])
             return
         }
         let attrs = textAttrs
-        let tx: CGFloat = progress != nil ? 32 : 12
+        let tx: CGFloat = progress != nil ? Self.spinnerInset : 12
         let message = fittedMessage(width: max(0, leftContentEnd - tx), font: Self.messageFont)
         let s = (message as NSString).size(withAttributes: attrs)
         (message as NSString).draw(
@@ -211,17 +256,14 @@ final class StatusBarView: NSView {
 
     /// "786 GiB free" + a capacity bar showing used space.
     private func drawDisk() {
-        let attrs: [NSAttributedString.Key: Any] = [.font: Self.diskFont, .foregroundColor: Theme.windowTextInactive.withAlphaComponent(0.85)]
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: Self.diskFont, .foregroundColor: Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.72),
+        ]
         let ts = (freeSpaceText as NSString).size(withAttributes: attrs)
         let cy = bounds.height / 2
         (freeSpaceText as NSString).draw(at: CGPoint(x: diskRect.minX, y: cy - ts.height / 2), withAttributes: attrs)
         let bar = CGRect(x: diskRect.maxX - Self.diskBarWidth, y: cy - 3, width: Self.diskBarWidth, height: 6)
         CapacityBar.draw(fraction: usedFraction, in: bar, look: .raised)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        if diskRect.contains(p) { onDiskClick?() }
     }
 
     override var mouseDownCanMoveWindow: Bool { false }

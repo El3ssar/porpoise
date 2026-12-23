@@ -62,6 +62,24 @@ import Testing
         #expect(wc.navigator.content === wc.folders && wc.placesScroll.window == nil)
     }
 
+    @Test func theWholeTallerSwitchAcceptsMouseClicks() throws {
+        let s = try Scratch()
+        let (wc, window) = try browser(s)
+        defer { window.close() }
+        let picker = wc.navigator.picker
+        let cell = try #require(picker.cell)
+        for y in [picker.bounds.minY + 1, picker.bounds.midY, picker.bounds.maxY - 1] {
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: picker.convert(NSPoint(x: picker.bounds.midX, y: y), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            #expect(cell.hitTest(for: event, in: picker.bounds, of: picker).contains(.trackableArea))
+            picker.isEnabled = false
+            #expect(cell.hitTest(for: event, in: picker.bounds, of: picker).isEmpty)
+            picker.isEnabled = true
+        }
+    }
+
     /// F9 and F7 as real key events through the window's dispatch (the menu item bound to each key runs): the
     /// hidden tab's key shows it in place, the shown tab's key hides the sidebar, and it comes back on the tab asked for.
     @Test(arguments: [ShortcutKeySet.mac, .dolphin]) func functionKeysPickTheTab(_ keySet: ShortcutKeySet) throws {

@@ -2,11 +2,26 @@ import AppKit
 import PorpoiseCore
 import PorpoiseServices
 
+@MainActor protocol EditActivityCommands: AnyObject {
+    var entries: [CloudEditEntry] { get }
+    func save(_ id: UUID)
+    func keepBoth(_ id: UUID)
+    func openBoth(_ id: UUID)
+    func replaceWithMine(_ id: UUID)
+    func dismiss(_ id: UUID)
+}
+
+extension CloudEditCoordinator: EditActivityCommands {}
+
 final class EditActivityRowView: NSView {
+    private let editing: any EditActivityCommands
+    private let showFolder: (URL) -> Void
+    var editID: UUID? { entry?.id }
+    private let account = NSTextField(wrappingLabelWithString: "")
     static let conflictHeight: CGFloat = 92
     /// Rows with a choice to make: the explanation on two lines, the buttons under it.
     static func isTall(_ mark: CloudEditMark) -> Bool { mark == .conflict }
-    private let title = NSTextField(labelWithString: "")
+    private let title = NSTextField(wrappingLabelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let icon = NSImageView()
     private let badge = NSImageView()
@@ -19,14 +34,25 @@ final class EditActivityRowView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(alternate: Bool) {
+    init(
+        alternate: Bool, editing: any EditActivityCommands = CloudEditing.shared,
+        showFolder: @escaping (URL) -> Void = { (NSApp.delegate as? AppDelegate)?.newWindow(at: $0) }
+    ) {
+        self.editing = editing
+        self.showFolder = showFolder
         self.alternate = alternate
         super.init(frame: .zero)
         title.font = .systemFont(ofSize: Tokens.FontSize.body)
-        title.lineBreakMode = .byTruncatingMiddle
+        account.font = .systemFont(ofSize: Tokens.FontSize.small)
+        account.textColor = .secondaryLabelColor
         detail.font = .systemFont(ofSize: Tokens.FontSize.small)
-        detail.maximumNumberOfLines = 2
-        detail.lineBreakMode = .byTruncatingTail
+        for label in [title, account, detail] {
+            label.lineBreakMode = .byWordWrapping
+            label.maximumNumberOfLines = 0
+            label.usesSingleLineMode = false
+            label.cell?.wraps = true
+            label.cell?.truncatesLastVisibleLine = false
+        }
         icon.imageScaling = .scaleProportionallyDown
         buttons.spacing = Tokens.Space.s
         close.isBordered = false
@@ -35,7 +61,7 @@ final class EditActivityRowView: NSView {
         close.contentTintColor = Theme.windowTextInactive
         close.target = self
         close.action = #selector(dismiss)
-        for v in [icon, badge, title, detail, buttons, close] as [NSView] { addSubview(v) }
+        for v in [icon, badge, title, account, detail, buttons, close] as [NSView] { addSubview(v) }
         Theme.whenChanged(self) { [weak self] in
             guard let self, let entry = self.entry else { return }
             self.update(entry)
@@ -49,20 +75,27 @@ final class EditActivityRowView: NSView {
         icon.frame = CGRect(x: 16, y: 10, width: 32, height: 32)
         badge.frame = CGRect(x: 36, y: 28, width: 16, height: 16)
         close.frame = CGRect(x: bounds.width - 34, y: 14, width: 22, height: 22)
-        let right = close.isHidden ? bounds.width - 12 : close.frame.minX - 8
-        let conflict = entry.map { Self.isTall($0.mark) } ?? false
-        title.frame = CGRect(x: 60, y: 9, width: max(0, right - 60), height: 17)
-        detail.frame = CGRect(x: 60, y: 27, width: max(0, (conflict ? bounds.width - 12 : right) - 60), height: conflict ? 30 : 15)
-        let size = buttons.fittingSize
-        buttons.frame =
-            conflict
-            ? CGRect(x: 60, y: 58, width: size.width, height: 26)
-            : CGRect(x: right - size.width, y: 13, width: size.width, height: 26)
-        if !conflict, !buttons.arrangedSubviews.isEmpty {
-            title.frame.size.width = max(0, buttons.frame.minX - 8 - 60)
-            detail.frame.size.width = title.frame.width
-        }
+        _ = arrange(width: bounds.width, apply: true)
     }
+
+    private func arrange(width: CGFloat, apply: Bool) -> CGFloat {
+        let available = max(40, width - (close.isHidden ? 72 : 102))
+        var y: CGFloat = 9
+        for label in [title, account, detail] {
+            let needed = label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: available, height: 10000)) ?? .zero
+            let height = max(18, ceil(needed.height) + 3)
+            if apply { label.frame = CGRect(x: 60, y: y, width: available, height: height) }
+            y += height + 3
+        }
+        let size = buttons.fittingSize
+        let height = max(26, ceil(size.height))
+        if apply {
+            buttons.frame = CGRect(x: max(8, min(60, width - size.width - 12)), y: y + 3, width: size.width, height: height)
+        }
+        return y + height + 13
+    }
+
+    func height(for width: CGFloat) -> CGFloat { arrange(width: width, apply: false) }
 
     override func draw(_ dirtyRect: NSRect) {
         ActivityRowStyle.background(alternate: alternate).setFill()
@@ -74,6 +107,14 @@ final class EditActivityRowView: NSView {
         entry = e
         title.attributedStringValue = ActivityRowStyle.title(e.title)
         title.toolTip = e.title
+        let match = CloudAccounts.shared.accounts.first { candidate in
+            guard candidate.provider == e.provider else { return false }
+            if UUID(uuidString: candidate.id) == e.account { return true }
+            let parts = candidate.id.split(separator: ":", maxSplits: 2)
+            return e.provider == .dropbox && parts.count == 3 && parts[0] == "dropbox"
+                && UUID(uuidString: String(parts[1])) == e.account
+        }
+        account.stringValue = match.map { "\(e.provider.title) · \($0.email)" } ?? e.provider.title
         detail.stringValue = e.detail
         detail.textColor = e.mark.needsAttention ? Theme.transferDanger : e.mark == .saved ? Theme.transferPositive : Theme.viewTextInactive
         let tint: NSColor = e.mark.needsAttention ? Theme.transferDanger : e.mark == .saved ? Theme.transferPositive : Theme.activeText
@@ -104,19 +145,18 @@ final class EditActivityRowView: NSView {
 
     private func run(_ action: EditActivityAction) {
         guard let e = entry else { return }
-        let editing = CloudEditing.shared
         switch action {
         case .keepBoth: editing.keepBoth(e.id)
         case .openBoth: editing.openBoth(e.id)
         case .replace: editing.replaceWithMine(e.id)
         case .send: editing.save(e.id)
-        case .show: (NSApp.delegate as? AppDelegate)?.newWindow(at: e.folder)
+        case .show: showFolder(e.folder)
         }
     }
 
     @objc private func dismiss() {
         guard let e = entry else { return }
-        CloudEditing.shared.dismiss(e.id)
+        editing.dismiss(e.id)
     }
 }
 

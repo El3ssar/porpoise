@@ -63,7 +63,7 @@ final class ArchiveProvider: RemoteProvider, Sendable {
         guard !location.path.isEmpty else { throw RemoteError.unsupported("Choose an entry to extract from the archive.") }
         let control = Shell.currentTransferControl
         let checkpoint: () throws -> Void = { try control?.check() }
-        return try index(checkpoint: checkpoint).extract(location.path, into: localFolder, name: remote.lastPathComponent, checkpoint: checkpoint)
+        return try index(checkpoint: checkpoint).extract(location.path, into: localFolder, name: remote.exactFileName, checkpoint: checkpoint)
     }
     /// Opening is a fresh copy, so a changed archive never reopens stale bytes from a remote edit session.
     func localCopy(_ remote: URL, context: CloudTransferContext, policy: TransferPolicy) async throws -> URL {
@@ -99,7 +99,7 @@ final class ArchiveProvider: RemoteProvider, Sendable {
     func rename(_ remote: URL, to newName: String) throws { try readOnly() }
     func move(_ remote: [URL], into folder: URL) throws { try readOnly() }
     func copy(_ remote: [URL], into folder: URL) throws { try readOnly() }
-    func rootTitle(_ url: URL) -> String { archive.lastPathComponent }
+    func rootTitle(_ url: URL) -> String { archive.exactFileName }
 }
 
 /// Providers are kept by RemoteFS for session URLs. Keep at most two large indexes alive across providers;

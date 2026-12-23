@@ -20,7 +20,12 @@ final class ProviderSource: LocationContentSource {
                 let result = try provider.listWithNotice(folder)
                 listing.items = result.items
                 listing.error = result.notice.map(LocationLoadError.provider)
-            } catch { listing.error = .provider(error.localizedDescription) }
+            } catch {
+                // A failed refresh has no authoritative replacement for the visible rows.
+                let failure = LocationListing(part: .end, error: .provider(error.localizedDescription))
+                DispatchQueue.main.async { deliver(failure) }
+                return
+            }
             var kids: [URL: [FileItem]] = [:]
             for e in expanded { kids[e] = (try? provider.list(e)) ?? [] }
             listing.children = kids

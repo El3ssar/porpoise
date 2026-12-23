@@ -56,9 +56,22 @@ public final class S3Client: @unchecked Sendable {
     let legacyJournal: CloudJournal<S3Operation>?
     let multipartCopyThreshold: Int64
     let copyPartSize: Int64
-    public init(
+    public convenience init(
         location: S3Location, directory: URL? = nil, transport: CloudHTTPTransport = .init(),
         multipartCopyThreshold: Int64 = 5 * 1024 * 1024 * 1024, copyPartSize: Int64 = 512 << 20
+    ) {
+        self.init(
+            location: location, directory: directory, transport: transport,
+            multipartCopyThreshold: multipartCopyThreshold, copyPartSize: copyPartSize
+        ) { request in
+            try S3Signer.sign(request, keys: S3Credentials.read(accountID: location.accountID), region: location.region)
+        }
+    }
+
+    init(
+        location: S3Location, directory: URL?, transport: CloudHTTPTransport,
+        multipartCopyThreshold: Int64, copyPartSize: Int64 = 512 << 20,
+        authorize: @escaping @Sendable (URLRequest) throws -> URLRequest
     ) {
         self.multipartCopyThreshold = max(1, multipartCopyThreshold); self.copyPartSize = max(5 << 20, copyPartSize)
         self.location = location
@@ -82,9 +95,7 @@ public final class S3Client: @unchecked Sendable {
                 if idempotent, [429, 500, 502, 503, 504].contains(response.statusCode) { return .retry(error) }
                 return .fail(error)
             },
-            authorize: { request in
-                try S3Signer.sign(request, keys: S3Credentials.read(accountID: location.accountID), region: location.region)
-            })
+            authorize: authorize)
     }
     func request(_ method: String, key: String, query: [String: String] = [:], headers: [String: String] = [:], body: Data? = nil) throws
         -> URLRequest
@@ -106,12 +117,18 @@ public final class S3Client: @unchecked Sendable {
         try await authorized.send(request(method, key: key, query: query, headers: headers, body: body), idempotent: idempotent)
     }
     func list(prefix: String, recursive: Bool = false) async throws -> [S3Object] {
+        try await Self.readListing(prefix: prefix, recursive: recursive) { query in
+            try await self.send("GET", key: "", query: query).0
+        }
+    }
+
+    static func readListing(prefix: String, recursive: Bool, fetch: ([String: String]) async throws -> Data) async throws -> [S3Object] {
         var result: [S3Object] = []
         try await CloudPager.each(repeated: S3Error.invalidResponse) { (token: String?) in
             var query = ["list-type": "2", "prefix": prefix, "encoding-type": "url"]
             if !recursive { query["delimiter"] = "/" }
             if let token { query["continuation-token"] = token }
-            let xml = try S3XML.parse(await self.send("GET", key: "", query: query).0)
+            let xml = try S3XML.parse(await fetch(query))
             guard xml.first("Code") == nil, let truncated = xml.first("IsTruncated"), ["true", "false"].contains(truncated) else {
                 throw S3Error.invalidResponse
             }

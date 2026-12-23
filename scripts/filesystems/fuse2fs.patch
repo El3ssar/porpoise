@@ -1,0 +1,143 @@
+--- a/misc/fuse2fs.c
++++ b/misc/fuse2fs.c
+@@ -350,0 +351 @@
++	int sync_failed;
+@@ -737,11 +738,15 @@ op_destroy
+-		fs->super->s_state |= EXT2_VALID_FS;
+-		if (fs->super->s_error_count)
+-			fs->super->s_state |= EXT2_ERROR_FS;
+-		ext2fs_mark_super_dirty(fs);
+-		err = ext2fs_set_gdt_csum(fs);
+-		if (err)
+-			translate_error(fs, 0, err);
+-
+-		err = ext2fs_flush2(fs, 0);
+-		if (err)
+-			translate_error(fs, 0, err);
++		/* Persist pending metadata before marking a clean shutdown. */
++		if (ff->sync_failed || fs->super->s_error_count ||
++		    ext2fs_set_gdt_csum(fs) || ext2fs_flush2(fs, 0)) {
++			ff->sync_failed = 1;
++			return;
++		}
++		fs->super->s_state |= EXT2_VALID_FS;
++		ext2fs_mark_super_dirty(fs);
++		err = ext2fs_flush2(fs, 0);
++		if (err) {
++			ff->sync_failed = 1;
++			fs->super->s_state &= ~EXT2_VALID_FS;
++			ext2fs_mark_super_dirty(fs);
++			translate_error(fs, 0, err);
++		}
+@@ -777,2 +782,4 @@ op_init
+-		if (err)
+-			translate_error(fs, 0, err);
++		if (err) {
++			fprintf(stderr, "Unable to persist ext4 active state.\n");
++			_exit(1);
++		}
+@@ -942,0 +943 @@ op_mknod
++	if (ff->ro) return -EROFS;
+@@ -1074,0 +1076 @@ op_mkdir
++	if (ff->ro) return -EROFS;
+@@ -1332,0 +1335 @@ op_unlink
++	if (ff->ro) return -EROFS;
+@@ -1442,0 +1446 @@ op_rmdir
++	if (ff->ro) return -EROFS;
+@@ -1461,0 +1466 @@ op_symlink
++	if (ff->ro) return -EROFS;
+@@ -1590,0 +1596 @@ op_rename
++	if (ff->ro) return -EROFS;
+@@ -1814,0 +1821 @@ op_link
++	if (ff->ro) return -EROFS;
+@@ -1920,0 +1928 @@ op_chmod
++	if (ff->ro) return -EROFS;
+@@ -1983,0 +1992 @@ op_chown
++	if (ff->ro) return -EROFS;
+@@ -2057,0 +2067 @@ op_truncate
++	if (ff->ro) return -EROFS;
+@@ -2193,0 +2204 @@ op_open
++	if (ff->ro && ((fp->flags & O_ACCMODE) != O_RDONLY || (fp->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
+@@ -2271,0 +2283 @@ op_write
++	if (ff->ro) return -EROFS;
+@@ -2325,0 +2338,2 @@ op_write
++	if (ret && (got || ret == -EIO || ret == EIO))
++		ff->sync_failed = 1;
+@@ -2327 +2339 @@ op_write
+-	return got ? (int) got : ret;
++	return ret ? (ret > 0 ? -ret : ret) : (int)got;
+@@ -2350,0 +2363 @@ op_release
++	if (ret) ff->sync_failed = 1;
+@@ -2373,2 +2384,3 @@ op_fsync
+-	FUSE2FS_CHECK_MAGIC(fs, fh, FUSE2FS_FILE_MAGIC);
+-	dbg_printf("%s: ino=%d\n", __func__, fh->ino);
++	/* NFS COMMIT has no file handle. Flush the entire volume. */
++	if (fh)
++		FUSE2FS_CHECK_MAGIC(fs, fh, FUSE2FS_FILE_MAGIC);
+@@ -2377 +2389,3 @@ op_fsync
+-	if (fs_writeable(fs) && fh->open_flags & EXT2_FILE_WRITE) {
++	if (ff->sync_failed || (!ff->ro && !fs_writeable(fs))) {
++		ret = -EIO;
++	} else if (fs_writeable(fs) && (!fh || (fh->open_flags & EXT2_FILE_WRITE))) {
+@@ -2380 +2392 @@ op_fsync
+-			ret = translate_error(fs, fh->ino, err);
++			ret = translate_error(fs, fh ? fh->ino : 0, err);
+@@ -2381,0 +2397 @@ op_fsync
++	if (ret) ff->sync_failed = 1;
+@@ -2460,2 +2472,3 @@
+-		       size_t len)
+-{
++		       size_t len, uint32_t position)
++{
++	if (position) return -ENOTSUP;
+@@ -2642,2 +2655,3 @@
+-		       size_t len, int flags EXT2FS_ATTR((unused)))
+-{
++		       size_t len, int flags EXT2FS_ATTR((unused)), uint32_t position)
++{
++	if (position) return -ENOTSUP;
+@@ -2655,0 +2670 @@ op_setxattr
++	if (ff->ro) return -EROFS;
+@@ -2729,0 +2745 @@ op_removexattr
++	if (ff->ro) return -EROFS;
+@@ -2861,0 +2878 @@ op_access
++	if (ff->ro && (mask & W_OK)) return -EROFS;
+@@ -2893,0 +2911 @@ op_create
++	if (ff->ro) return -EROFS;
+@@ -3019,0 +3038 @@ op_ftruncate
++	if (ff->ro) return -EROFS;
+@@ -3097,0 +3117 @@ op_utimens
++	if (ff->ro) return -EROFS;
+@@ -3346 +3366 @@ op_ioctl
+-		ret = ioctl_setflags(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_setflags(fs, fh, data);
+@@ -3352 +3372 @@ op_ioctl
+-		ret = ioctl_setversion(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_setversion(fs, fh, data);
+@@ -3357 +3377 @@ op_ioctl
+-		ret = ioctl_fitrim(fs, fh, data);
++		ret = ff->ro ? -EROFS : ioctl_fitrim(fs, fh, data);
+@@ -3866 +3886,6 @@
+-	if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
++	if (!fctx.ro && (ext2fs_has_feature_journal_needs_recovery(global_fs->super) ||
++            !(global_fs->super->s_state & EXT2_VALID_FS) || global_fs->super->s_last_orphan)) {
++                fprintf(stderr, "Refusing an unclean volume or pending journal replay.\n");
++                goto out;
++        }
++        if (ext2fs_has_feature_journal_needs_recovery(global_fs->super)) {
+@@ -3957 +3982,2 @@
+-	fuse_main(args.argc, args.argv, &fs_ops, &fctx);
++	ret = fuse_main(args.argc, args.argv, &fs_ops, &fctx);
++	if (fctx.sync_failed) ret = 1;
+@@ -3959,2 +3983,0 @@
+-
+-	ret = 0;
+@@ -3964 +3987 @@
+-		if (err)
++		if (err) {
+@@ -3965,0 +3990,2 @@
++			ret = 1;
++		}
+@@ -3975 +4002 @@ __translate_error
+-	int ret = err;
++	int ret = (err > 0 && err < EXT2_ET_BASE) ? -err : err;

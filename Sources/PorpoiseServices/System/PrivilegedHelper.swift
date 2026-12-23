@@ -62,10 +62,18 @@ public enum PrivilegedHelper {
     public static var hasFullDiskAccess: Bool? {
         // Listed by its bundle identifier, or by its path when macOS records it as a program.
         let service = "kTCCServiceSystemPolicyAllFiles"
-        let value =
-            PrivacyAccess.tccAuthValue(service: service, client: PorpoiseHelperInfo.helperIdentifier)
-            ?? PrivacyAccess.tccAuthValue(service: service, client: PorpoiseHelperInfo.installedTool)
-        return value.map { $0 >= 2 } ?? (PrivacyAccess.hasFullDiskAccess ? false : nil)
+        do {
+            for client in [PorpoiseHelperInfo.helperIdentifier, PorpoiseHelperInfo.installedTool] {
+                if let value = try PrivacyAccess.readAuthorization(service: service, client: client) {
+                    switch value {
+                    case 0, 1: return false
+                    case 2: return true
+                    default: return nil
+                    }
+                }
+            }
+            return false
+        } catch { return nil }
     }
 
     /// Asks the helper itself (which also lists it under Full Disk Access if it isn't yet).

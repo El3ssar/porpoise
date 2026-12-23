@@ -20,11 +20,15 @@ class MachOChecks(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.bundle = Path(self.directory.name) / 'Porpoise.app'
         self.images = {}
+        for name in checker.REQUIRED_EXECUTABLES[1:]:
+            self.image(name, True)
 
     def image(self, name, executable=False, minimum=(15, 0), dependencies=(), rpaths=()):
         path = self.bundle / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(bytes.fromhex('cffaedfe'))
+        if executable:
+            path.chmod(0o755)
         self.images[path.resolve()] = checker.Image(executable, minimum, list(dependencies), list(rpaths))
         return path
 
@@ -78,6 +82,65 @@ class MachOChecks(unittest.TestCase):
         self.assertTrue(any('exceeds 15.0' in error for error in errors))
         self.assertTrue(any('escapes bundle' in error for error in errors))
 
+    def test_directory_links_must_be_contained_and_resolvable(self):
+        self.image('Contents/MacOS/Porpoise', True)
+        framework = self.bundle / 'Contents/Frameworks/Example.framework/Versions'
+        (framework / 'A').mkdir(parents=True)
+        (framework / 'Current').symlink_to('A')
+        self.assertEqual(self.check(), [])
+        (self.bundle / 'external').symlink_to('..')
+        (self.bundle / 'broken').symlink_to('missing')
+        (self.bundle / 'cycle').symlink_to('cycle')
+        errors = self.check()
+        for name in ['external', 'broken', 'cycle']:
+            self.assertTrue(any('/' + name + ':' in error for error in errors), name)
+
+    def test_unqualified_drive_components_stay_out_of_release_bundle(self):
+        self.image('Contents/MacOS/Porpoise', True)
+        helpers = self.bundle / 'Contents/Helpers'
+        helpers.mkdir(exist_ok=True)
+        for name in ['NTFS-3G', 'fuse2fs', 'drive-service', 'drive-control', 'ext4-control', 'app.porpoise.drives.plist']:
+            with self.subTest(name=name):
+                item = helpers / name
+                item.write_bytes(b'fixture')
+                self.assertTrue(any('unqualified drive' in error for error in self.check()))
+                item.unlink()
+
+    def test_all_shipped_programs_must_be_executable_images(self):
+        self.image('Contents/MacOS/Porpoise', True)
+        for name in checker.REQUIRED_EXECUTABLES:
+            path = self.bundle / name
+            with self.subTest(name=name):
+                path.unlink()
+                self.assertTrue(any(name in error for error in self.check()))
+                self.image(name, False)
+                path.chmod(0o755)
+                self.assertTrue(any(name in error for error in self.check()))
+                self.image(name, True)
+                path.chmod(0o644)
+                self.assertTrue(any(name in error for error in self.check()))
+                path.chmod(0o755)
+        self.assertEqual(self.check(), [])
+
+    def test_swift_rpath_does_not_supply_missing_bundled_framework(self):
+        self.image('Contents/MacOS/Porpoise', True,
+                   dependencies=['@rpath/libswiftCore.dylib', '@rpath/Sparkle.framework/Versions/B/Sparkle'],
+                   rpaths=['/usr/lib/swift', '@executable_path/../Frameworks'])
+        errors = self.check()
+        self.assertEqual(len(errors), 1)
+        self.assertIn('Sparkle.framework', errors[0])
+        self.image('Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle')
+        self.assertEqual(self.check(), [])
+
+    def test_absolute_build_paths_do_not_prove_relocatability(self):
+        self.image('Contents/MacOS/Porpoise', True, dependencies=['@rpath/Support.dylib'],
+                   rpaths=[str(self.bundle / 'Contents/Frameworks')])
+        target = self.image('Contents/Frameworks/Support.dylib')
+        (self.bundle / 'absolute').symlink_to(target)
+        errors = self.check()
+        self.assertTrue(any('absolute bundle symlink' in error for error in errors))
+        self.assertTrue(any('unresolved bundled dependency' in error for error in errors))
+
     def test_parse_old_and_new_load_commands_without_dylib_id_self_dependency(self):
         for command in ['LC_BUILD_VERSION\n platform 1\n minos 15.0', 'LC_VERSION_MIN_MACOSX\n version 11.0']:
             image = checker.parse_image('MH_MAGIC_64 ARM64 EXECUTE',
@@ -96,7 +159,8 @@ class MachOChecks(unittest.TestCase):
                 checker.inspect(Path('fixture'))
 
     def test_no_mach_o_is_not_a_pass(self):
-        self.bundle.mkdir()
+        for path in self.images:
+            path.unlink()
         self.assertTrue(any('no readable Mach-O' in error for error in self.check()))
 
 

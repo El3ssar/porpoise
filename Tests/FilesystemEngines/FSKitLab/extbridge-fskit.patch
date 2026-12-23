@@ -1,0 +1,128 @@
+--- macos/Extension/FileSystem.swift
++++ macos/Extension/FileSystem.swift
+@@ -120 +120 @@
+-        volume?.shutdown()
++        let error = volume?.shutdown()
+@@ -122 +122 @@
+-        reply(nil)
++        reply(error)
+@@ -149,2 +149 @@
+-        v.withCore(body)
+-        return true
++        return v.withCore(body)
+--- macos/Extension/Volume.swift
++++ macos/Extension/Volume.swift
+@@ -64,0 +65,3 @@
++    // Serialize the timer, checks and teardown. Keep the first device error
++    // through FSKit's nonthrowing unmount and a later deactivate/unload.
++    private let lifecycle = NSLock()
+@@ -65,0 +69,9 @@
++    private var failure: Int32 = 0
++
++    private func remember(_ status: Int32) {
++        if failure == 0 { failure = status }
++    }
++
++    private func outcome() -> Error? {
++        failure == 0 ? nil : posix(failure)
++    }
+@@ -102 +114,7 @@
+-    func withCore(_ body: (OpaquePointer) -> Void) { body(fs) }
++    func withCore(_ body: (OpaquePointer) -> Void) -> Bool {
++        lifecycle.lock()
++        defer { lifecycle.unlock() }
++        guard !closed else { return false }
++        body(fs)
++        return true
++    }
+@@ -279,2 +297 @@
+-        shutdown()
+-        reply(nil)
++        reply(shutdown())
+@@ -283,0 +301,7 @@
++        lifecycle.lock()
++        guard !closed, failure == 0 else {
++            let error = outcome() ?? posix(-EIO)
++            lifecycle.unlock()
++            reply(error)
++            return
++        }
+@@ -286 +310,3 @@
+-        l2mLog.info("mounted \(self.bsdName, privacy: .public) \(self.isReadOnly ? "read-only" : "read-write", privacy: .public)")
++        let readOnlyAtMount = isReadOnly
++        lifecycle.unlock()
++        l2mLog.info("mounted \(self.bsdName, privacy: .public) \(readOnlyAtMount ? "read-only" : "read-write", privacy: .public)")
+@@ -290,0 +317,6 @@
++        lifecycle.lock()
++        guard !closed else {
++            lifecycle.unlock()
++            reply()
++            return
++        }
+@@ -293,0 +326 @@
++        remember(k)
+@@ -295,0 +329 @@
++        remember(r)
+@@ -299,0 +334 @@
++        lifecycle.unlock()
+@@ -305,2 +340,5 @@
+-        let r = l2m_sync(fs)
+-        reply(r == 0 ? nil : posix(r))
++        lifecycle.lock()
++        if !closed { remember(l2m_sync(fs)) }
++        let result = outcome()
++        lifecycle.unlock()
++        reply(result)
+@@ -310,2 +348,4 @@
+-    func shutdown() {
+-        guard !closed else { return }
++    func shutdown() -> Error? {
++        lifecycle.lock()
++        defer { lifecycle.unlock() }
++        guard !closed else { return outcome() }
+@@ -315,0 +356 @@
++        remember(r)
+@@ -317,0 +359 @@
++        return outcome()
+@@ -325 +367,4 @@
+-            guard let self, !self.closed else { return }
++            guard let self else { return }
++            self.lifecycle.lock()
++            defer { self.lifecycle.unlock() }
++            guard !self.closed, self.timer != nil else { return }
+@@ -328 +373 @@
+-            _ = l2m_sync_if_older(self.fs, 5000)
++            self.remember(l2m_sync_if_older(self.fs, 5000))
+@@ -418,2 +463,5 @@
+-        L2MShared.writeJSON(ctx.result, to: url)
+-        DispatchQueue.global(qos: .utility).async { [self] in
++        background.async { [self] in
++            lifecycle.lock()
++            defer { lifecycle.unlock() }
++            guard !closed else { verifying = false; return }
++            L2MShared.writeJSON(ctx.result, to: url)
+@@ -546,0 +595,6 @@
++        lifecycle.lock()
++        guard !closed else {
++            lifecycle.unlock()
++            reply(posix(-EIO))
++            return
++        }
+@@ -547,0 +602 @@
++        remember(k)
+@@ -550,0 +606,2 @@
++        remember(r)
++        lifecycle.unlock()
+@@ -554 +611 @@
+-        reply(r == 0 ? nil : posix(r))
++        reply(k != 0 ? posix(k) : (r == 0 ? nil : posix(r)))
+@@ -561,0 +619,6 @@
++        lifecycle.lock()
++        guard !closed else {
++            lifecycle.unlock()
++            reply(posix(-EIO))
++            return
++        }
+@@ -562,0 +626,2 @@
++        remember(r)
++        lifecycle.unlock()

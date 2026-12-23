@@ -3,10 +3,69 @@ import PorpoiseCore
 import PorpoiseServices
 import SwiftTerm
 
+/// SwiftTerm forwards keyboard, IME and paste bytes to its view delegate. Parser
+/// replies (e.g. device attributes) use the separate TerminalDelegate entry point.
+final class FollowingTerminalView: LocalProcessTerminalView {
+    var onInput: (() -> Void)?
+    private var sendingDirectory = false
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if !sendingDirectory && !data.isEmpty { onInput?() }
+        super.send(source: source, data: data)
+    }
+
+    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        super.send(source: self, data: data)
+    }
+
+    func sendDirectory(_ command: String) {
+        sendingDirectory = true
+        defer { sendingDirectory = false }
+        send(txt: command)
+    }
+}
+
+/// No shell input is retained. Even Return can mean a continuation or a here-document,
+/// so only the user at an empty prompt (or a new session) can resume automatic input.
+struct TerminalFollowState {
+    private(set) var target: URL?
+    private(set) var paused = false
+    private(set) var local = false
+
+    mutating func navigate(_ url: URL, enabled: Bool) {
+        local = url.isFileURL
+        target = local && enabled && !paused ? url : nil
+    }
+
+    mutating func cancel() { target = nil }
+
+    mutating func receivedInput() {
+        paused = true
+        cancel()
+    }
+
+    mutating func resume() { paused = false }
+
+    func command(for shell: String, enabled: Bool) -> String? {
+        guard enabled, !paused, let path = target?.path, path.hasPrefix("/"),
+            !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        else { return nil }
+        // Quoting rules differ across interpreters. Never send shell code to an unknown program.
+        switch shell {
+        case "zsh", "bash", "sh", "dash", "ksh":
+            return " cd \(RemoteParsing.quote(path))\r"
+        case "fish":
+            let escaped = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+            return " cd '\(escaped)'\r"
+        default: return nil
+        }
+    }
+}
+
 /// Dolphin's Terminal panel (F4): an embedded terminal that follows the view's folder, and moves the
 /// view when the shell changes directory. Uses SwiftTerm instead of the Konsole KPart.
 final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
-    private(set) lazy var terminalView: LocalProcessTerminalView = makeTerminal()
+    private(set) lazy var terminalView: FollowingTerminalView = makeTerminal()
     /// Called when the shell's working directory changes (view follows the terminal).
     var onDirectoryChange: ((URL) -> Void)?
 
@@ -16,10 +75,8 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
     private var pollTimer: Timer?
     /// Folder the view and terminal last agreed on.
     private var lastSyncedDir: String?
-    /// Folder to `cd` to once the panel is in a window.
-    private var pendingCd: URL?
-    /// Folder the terminal should be in; synced as soon as the shell is idle (prompt helpers like git may run briefly).
-    private var wanted: URL?
+    private var followState = TerminalFollowState()
+    private var wanted: URL? { followState.target }
     /// `wanted` with symlinks resolved: the shell's folder is read from the process, which reports real paths
     /// (/tmp/x is /private/tmp/x), so comparisons use these.
     private var wantedReal: String?
@@ -58,6 +115,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
             self?.hairline.layer?.backgroundColor = Theme.frame.cgColor
         }
         addSubview(hairline)
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: Settings.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -74,17 +132,19 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         super.viewDidMoveToWindow()
         // Poll only while the panel is shown (hidden panels are removed from the window).
         if window == nil {
+            cancelFollow()
             stopPolling()
             return
         }
         if started { startPolling() }
-        if let p = pendingCd { pendingCd = nil; follow(p) }
+        if let p = wanted { follow(p) }
     }
 
     // MARK: Terminal setup
 
-    private func makeTerminal() -> LocalProcessTerminalView {
-        let t = LocalProcessTerminalView(frame: bounds)
+    private func makeTerminal() -> FollowingTerminalView {
+        let t = FollowingTerminalView(frame: bounds)
+        t.onInput = { [weak self] in self?.pauseFollow() }
         t.autoresizingMask = [.width, .height]
         t.processDelegate = self
         t.font = Theme.terminalFont()
@@ -125,12 +185,37 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         m.addItem(.separator())
         let follow = NSMenuItem(title: "Follow Directory Switch", action: #selector(toggleFollow(_:)), keyEquivalent: "")
         follow.target = self
+        let resume = NSMenuItem(title: "Resume Folder Changes at an Empty Prompt", action: #selector(resumeFollow), keyEquivalent: "")
+        resume.target = self
+        resume.toolTip = "Typing pauses automatic cd to protect your input. Resume only when the shell is ready and the command line is empty."
+        m.addItem(resume)
         m.addItem(follow)
         m.delegate = self
         return m
     }
 
     @objc private func toggleFollow(_ s: NSMenuItem) { Settings.shared.terminalFollowsDirectory.toggle() }
+
+    @objc private func settingsChanged(_ note: Notification) {
+        guard note.object == nil || note.object as? String == "termFollow" else { return }
+        if !Settings.shared.terminalFollowsDirectory { cancelFollow() }
+    }
+
+    private func cancelFollow() {
+        followState.cancel()
+        wantedReal = nil
+        lastSentTarget = nil
+    }
+
+    private func pauseFollow() {
+        cancelFollow()
+        followState.receivedInput()
+    }
+
+    @objc private func resumeFollow() {
+        guard !terminalView.hasMarkedText(), !hasRunningProgram else { return }
+        followState.resume()  // Only future navigation may send a command.
+    }
 
     /// Starts the user's login shell in `dir`. The terminal shows at once, without a startup clear.
     private func startIfNeeded(at dir: URL) {
@@ -157,7 +242,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
             executable: shell, args: args, environment: env.map { "\($0.key)=\($0.value)" },
             execName: "-" + (shell as NSString).lastPathComponent, currentDirectory: dir.path)
         lastSyncedDir = Self.realPath(dir.path)
-        wanted = dir
+        guard wanted != nil else { startPolling(); return }
         wantedReal = Self.realPath(dir.path)
         followed = (dir, wantedReal ?? dir.path)
         syncDeadline = Date().addingTimeInterval(Timing.startupSyncWindow)
@@ -169,46 +254,45 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
     /// `cd` into the view's folder when the shell is idle (Dolphin's sendCdToTerminal). Starts the shell on first use.
     func follow(_ url: URL) {
         guard !isShutDown else { return }
-        guard url.isFileURL else {
-            // A remote or virtual location (sftp, Network, Recent): the shell starts at home instead of staying blank.
-            if window != nil, !started { startIfNeeded(at: FileManager.default.homeDirectoryForCurrentUser) }
+        cancelFollow()
+        followed = nil
+        reportedDir = nil
+        followState.navigate(url, enabled: Settings.shared.terminalFollowsDirectory)
+        guard window != nil else { return }
+        if !started {
+            startIfNeeded(at: url.isFileURL ? url : FileManager.default.homeDirectoryForCurrentUser)
             return
         }
-        guard window != nil else { pendingCd = url; return }
-        if !started { startIfNeeded(at: url); return }
-        guard Settings.shared.terminalFollowsDirectory else { return }
+        guard wanted != nil else { return }
         let real = Self.realPath(url.path)
         followed = (url, real)
-        wanted = url
         wantedReal = real
         syncDeadline = Date().addingTimeInterval(Timing.syncWindow)
         trySync()
     }
 
     private func trySync() {
+        guard Settings.shared.terminalFollowsDirectory else { cancelFollow(); return }
+        guard !terminalView.hasMarkedText() else { pauseFollow(); return }
         guard let url = wanted, let cur = currentDirectory else { return }
-        if cur == (wantedReal ?? url.path) || cur == url.path { wanted = nil; wantedReal = nil; lastSyncedDir = cur; return }
+        if cur == (wantedReal ?? url.path) || cur == url.path { cancelFollow(); lastSyncedDir = cur; return }
         if Date() > syncDeadline {
             // Gave up (a program kept running, or the cd failed): accept where the shell is, so the
             // view isn't sent back there on the next poll.
-            wanted = nil
-            wantedReal = nil
+            cancelFollow()
             lastSyncedDir = cur
             return
         }
-        // Send at once for a new target; re-send the same target only if the first one got lost.
-        guard !hasRunningProgram, lastSentTarget != url.path || Date().timeIntervalSince(lastSentCd) > Timing.resendDelay else { return }
-        // The path is typed into the shell: a name with control characters (a carriage return, Ctrl+U…) could run
-        // commands, so such folders aren't followed.
-        if url.path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
-            wanted = nil
-            wantedReal = nil
-            return
-        }
+        let foreground = foregroundGroup
+        guard foreground > 0, !terminalView.getTerminal().isCurrentBufferAlternate,
+            lastSentTarget != url.path || Date().timeIntervalSince(lastSentCd) > Timing.resendDelay,
+            let command = followState.command(
+                for: Self.processName(foreground).lowercased(),
+                enabled: Settings.shared.terminalFollowsDirectory)
+        else { return }
         lastSentTarget = url.path
         lastSentCd = Date()
-        // Ctrl+E Ctrl+U clears the input line; the leading space keeps it out of history.
-        terminalView.send(txt: "\u{05}\u{15} cd \(RemoteParsing.quote(url.path))\r")
+        terminalView.sendDirectory(command)
     }
 
     // MARK: Terminal → view
@@ -229,7 +313,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         if wanted != nil { trySync(); return }
         guard started, !hasRunningProgram, let dir = currentDirectory, dir != lastSyncedDir else { return }
         lastSyncedDir = dir
-        guard Settings.shared.terminalFollowsDirectory else { return }
+        guard followState.local, Settings.shared.terminalFollowsDirectory else { return }
         // Already showing that folder under another name (a symlinked path such as /tmp): nothing to do.
         if let f = followed, f.real == dir { return }
         // The shell's own name for it (cd /tmp gives /tmp, not /private/tmp) when it reported one.
@@ -298,7 +382,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
     func terminate() {
         isShutDown = true
         stopPolling()
-        pendingCd = nil
+        cancelFollow()
         guard started, let process = terminalView.process else { return }
         let pid = process.shellPid
         process.terminate()
@@ -322,6 +406,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
     /// OSC 7 from the shell. Only a hint: the real folder is read from the process, which ignores stale reports
     /// during a view → terminal `cd` and remote paths sent by ssh sessions.
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        guard followState.local else { return }
         if let d = directory, let u = URL(string: d), u.isFileURL, u.host.map(Self.isLocalHost) ?? true { reportedDir = u.path }
         guard wanted == nil, started, !hasRunningProgram else { return }
         if currentDirectory != nil { pollDirectory(); return }
@@ -353,7 +438,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
             self.terminalView.removeFromSuperview()
             self.terminalView = self.makeTerminal()
             self.started = false
-            self.wanted = nil
+            self.followState = TerminalFollowState()
             self.wantedReal = nil
             self.followed = nil
             self.reportedDir = nil
@@ -366,6 +451,8 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
 
 extension TerminalPanel: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.items.first { $0.action == #selector(resumeFollow) }?.isHidden =
+            !followState.paused || !Settings.shared.terminalFollowsDirectory
         menu.items.last?.state = Settings.shared.terminalFollowsDirectory ? .on : .off
     }
 }

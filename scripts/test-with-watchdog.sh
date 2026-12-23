@@ -106,7 +106,7 @@ wait_for_process() {
 }
 
 # Runs `swift test` with the given arguments and proves it finished, even if a
-# test calls exit(0). Keep one invocation so SwiftPM still merges all coverage.
+# test calls exit(0). Each pass verifies its own discovered inventory.
 watched() {
     local discovery="$run_artifacts/discovered" output="$run_artifacts/output" fifo="$run_artifacts/live-output"
     local pid tee_pid status
@@ -135,10 +135,59 @@ watched() {
 }
 
 status=0
+profiles=()
+if ((alone)) && [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+    coverage=$(swift test --show-codecov-path) || exit 1
+    [[ -n "$coverage" && "$coverage" == /*/* ]] || exit 1
+    profile="$(dirname "$coverage")/default.profdata"
+fi
+save_profile() {
+    local copy="$run_artifacts/$1.profdata"
+    [[ -s "$profile" ]] && mv "$profile" "$copy" || { echo "::error::Missing coverage for $1"; exit 1; }
+    profiles+=("$copy")
+}
 if ((alone)); then
     # Each suite takes process-wide resources; they must also be isolated from one another.
-    PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests" --no-parallel || status=$?
+    timing=LocalIndexPolicyTests/measuredBudgets
+    if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+        # Run main-actor callback, deferred menu and Desktop lock tests
+        # without competing bulk scans or parallel changes to process settings.
+        timing="$timing|StartupDeferralTests|DesktopEnvironmentTests|DropboxParityTests|DriveSmallCopyTests"
+    fi
+    PORPOISE_TESTS_ALONE=1 watched "$@" --filter "BusyPoolTests|MemoryBudgetTests|ScannerStarvationTests|$timing" --no-parallel || status=$?
+    if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+        grep -Fq 'Test measuredBudgets() passed' "$run_artifacts/output" || {
+            echo "::error::Missing isolated index timing result"; exit 1
+        }
+        for suite in StartupDeferralTests DesktopEnvironmentTests DropboxParityTests DriveSmallCopyTests; do
+            grep -Fq "Suite $suite passed" "$run_artifacts/output" || {
+                echo "::error::Missing isolated result for $suite"; exit 1
+            }
+        done
+        grep -Fq 'Test copiesUseBoundedConcurrencyAndVerifyEveryFile() passed' "$run_artifacts/output" || {
+            echo "::error::Missing isolated Drive copy result"; exit 1
+        }
+        save_profile isolated
+    fi
+    set -- "$@" --skip "$timing"
+    # The 2 GiB cases measure the process footprint. Run the exact tests in
+    # isolation with shipping optimization before excluding their debug copies.
+    if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+        "$here/test-stream-scale.sh" || exit 1
+        # ICU reports millions of progress callbacks on the long-line tests.
+        # Measure the unchanged one-second deadline in the same optimized build.
+        set -- "$@" --skip 'StreamedTextTests/(generatedLogPastSigned32BitOffset|unanchoredPatternsOnLongLines)'
+        # Keep AppKit's main queue independent of the instrumented million-row
+        # scans. The same predicate and its complement cover the entire inventory.
+        app='^PorpoiseAppTests\.'
+        watched "$@" --filter "$app" || status=$?
+        save_profile app
+        set -- "$@" --skip "$app"
+    fi
 fi
-# The whole run last (also after a failure above): its coverage is the one scripts/coverage.py reads.
 watched "$@" || status=$?
+if ((alone)) && [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
+    save_profile logic
+    xcrun llvm-profdata merge -sparse "${profiles[@]}" -o "$profile" || exit 1
+fi
 exit $status

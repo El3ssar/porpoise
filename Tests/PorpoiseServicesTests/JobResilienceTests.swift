@@ -177,6 +177,22 @@ struct JobResilienceTests {
         #expect(entry.matches("backoff") && entry.matches("Excluded"))
     }
 
+    @Test(arguments: [FileOperationKind.copy, .move])
+    func deniedTransferCannotRetryAsAdministrator(_ kind: FileOperationKind) throws {
+        let scratch = try Scratch(), source = try scratch.file("source", "retained bytes")
+        let folder = try scratch.folder("destination"), target = folder.appendingPathComponent("source")
+        let controller = FileOperationsController(), ui = ScriptedUI()
+        controller.ui = ui
+        var replies: [[URL]] = []
+        controller.retryDenied(kind, [source], targets: [source: target], to: folder, window: nil, allowAuthorization: true) {
+            replies.append($0)
+        }
+        #expect(replies == [[]])
+        #expect(ui.questions.isEmpty && controller.activities.isEmpty)
+        #expect(try Data(contentsOf: source) == Data("retained bytes".utf8))
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+    }
+
     @Test(.enabled(if: geteuid() != 0, "needs ordinary file permissions"), arguments: [false, true])
     func administratorFallbackCannotBypassRules(_ limitBandwidth: Bool) async throws {
         let scratch = try Scratch("protected-rules")
@@ -194,7 +210,8 @@ struct JobResilienceTests {
         let result = try await operations.perform(.copy, [source], to: destination)
         #expect(result.isEmpty)
         #expect(operations.activities.first?.state == .failed)
-        #expect(operations.activities.first?.errors.contains { $0.contains("transfer rules") } == true)
+        // The source is unreadable before a transfer job can request elevation.
+        #expect(operations.activities.first?.errors == ["source — Cannot read the source. Copy blocked."])
         #expect(!ui.questions.contains { $0.confirmTitle == "Authenticate" })
         #expect(FileManager.default.fileExists(atPath: source.path))
         #expect(!FileManager.default.fileExists(atPath: destination.appendingPathComponent("source").path))

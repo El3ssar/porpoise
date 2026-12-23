@@ -27,7 +27,7 @@ import Testing
     }
     func connect() async throws -> CloudAccount {
         try await awaitCallback { continuation in
-            _ = accounts.connect(.box, openBrowser: openInFakeBrowser, done: { continuation.resume(with: $0.mapError { $0 as Error }) })
+            _ = composite.connect(.box, openBrowser: openInFakeBrowser, done: { continuation.resume(with: $0.mapError { $0 as Error }) })
         }
     }
     func root(_ account: CloudAccount) throws -> (URL, BoxProvider) {
@@ -43,6 +43,18 @@ import Testing
 
 @Suite(.serialized, .isolatedSettings) struct BoxUIIntegrationTests {
 
+    @Test @MainActor func configuredAccountStillRefusesProductionAuthorization() async throws {
+        let fixture = try BoxUIFixture()
+        defer { fixture.cleanup() }
+        let account = try await fixture.connect()
+        try #require(fixture.accounts.accounts.contains { $0.id == account.id })
+        var refused = 0
+        let browser: (URL) -> Void = { _ in Issue.record("Unexpected authorization") }
+        _ = fixture.accounts.connect(.box, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
+        _ = fixture.accounts.signInAgain(account.id, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
+        #expect(refused == 2)
+    }
+
     @Test @MainActor func aLateQuotaFromTheReplacedClientCannotPublish() async throws {
         let gate = CloudBackendRequestGate { request in request.url?.query?.contains("space_used") == true }
         defer { gate.resume() }
@@ -54,7 +66,7 @@ import Testing
         fixture.backend.setActive(false); await original.stopFeeds()
         try await fixture.server.configure(["quota": ["space_amount": 2000, "space_used": 900]])
         let result: Result<Void, CloudConnectError> = try await awaitCallback { callback in
-            _ = fixture.accounts.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { callback.resume(returning: $0) })
+            _ = fixture.composite.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { callback.resume(returning: $0) })
         }
         try result.get()
         let replacement = try #require(RemoteFS.provider(for: root) as? BoxProvider)
@@ -117,7 +129,7 @@ import Testing
         #expect(RemoteFS.provider(for: root) === original)
         #expect(changes == 1)
         let result: Result<Void, CloudConnectError> = try await awaitCallback { callback in
-            _ = fixture.accounts.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { callback.resume(returning: $0) })
+            _ = fixture.composite.signInAgain(account.id, openBrowser: openInFakeBrowser, done: { callback.resume(returning: $0) })
         }
         try result.get()
         let replacement = try #require(RemoteFS.provider(for: root) as? BoxProvider)

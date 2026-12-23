@@ -8,7 +8,7 @@ public enum CopyNamePreflight {
         guard isPackedMetadataVolume(target.deletingLastPathComponent()) else { return }
         try check(
             target,
-            generatedSource: source.map { $0.isFileURL && $0.lastPathComponent.hasPrefix("._") && CopyVerification.isGeneratedAppleDouble($0) }
+            generatedSource: source.map { $0.isFileURL && $0.exactFileName.hasPrefix("._") && CopyVerification.isGeneratedAppleDouble($0) }
                 ?? false)
     }
 
@@ -23,7 +23,7 @@ public enum CopyNamePreflight {
             for sibling in siblings {
                 try cancellation.check()
                 if excluded(sibling) { continue }
-                let name = sibling.lastPathComponent
+                let name = sibling.exactFileName
                 let key = nameKey(name)
                 names.insert(key)
                 if name.hasPrefix("._"), !CopyVerification.isGeneratedAppleDouble(sibling) { userSidecars[key] = name }
@@ -33,8 +33,8 @@ public enum CopyNamePreflight {
         func walk(_ source: URL, _ target: URL, names: Set<String>, userSidecars: [String: String], displayParent: String) throws {
             try cancellation.check()
             if excluded(source) { return }
-            let name = target.lastPathComponent
-            let generated = source.lastPathComponent.hasPrefix("._") && CopyVerification.isGeneratedAppleDouble(source)
+            let name = target.exactFileName
+            let generated = source.exactFileName.hasPrefix("._") && CopyVerification.isGeneratedAppleDouble(source)
             let key = nameKey(name)
             if name.hasPrefix("._"), !generated, names.contains(String(key.dropFirst(2))) { throw reserved(name, parent: displayParent) }
             if let sidecar = userSidecars["._" + key] { throw reserved(sidecar, parent: displayParent) }
@@ -45,10 +45,10 @@ public enum CopyNamePreflight {
             let all = try CopyVerification.directoryNames(source.path)
             let children = CopyVerification.contentNames(all, at: source).map { source.appendingPathComponent($0) }
             let next = try context(children)
-            let childParent = displayParent.isEmpty ? source.lastPathComponent : displayParent + "/" + source.lastPathComponent
+            let childParent = displayParent.isEmpty ? source.exactFileName : displayParent + "/" + source.exactFileName
             for child in children {
                 try walk(
-                    child, target.appendingPathComponent(child.lastPathComponent), names: next.names, userSidecars: next.userSidecars,
+                    child, target.appendingPathComponent(child.exactFileName), names: next.names, userSidecars: next.userSidecars,
                     displayParent: childParent)
             }
         }
@@ -57,13 +57,13 @@ public enum CopyNamePreflight {
     }
 
     private static func check(_ target: URL, generatedSource: Bool, displayParent: String = "") throws {
-        let name = target.lastPathComponent, parent = target.deletingLastPathComponent()
+        let name = target.exactFileName, parent = target.deletingLastPathComponent()
         if name.hasPrefix("._"), !generatedSource, FileJob.itemExists(at: parent.appendingPathComponent(String(name.dropFirst(2)))) {
             throw reserved(name, parent: displayParent)
         }
         let sidecar = parent.appendingPathComponent("._" + name)
         if FileJob.itemExists(at: sidecar), !CopyVerification.isGeneratedAppleDouble(sidecar) {
-            throw reserved(sidecar.lastPathComponent, parent: displayParent)
+            throw reserved(sidecar.exactFileName, parent: displayParent)
         }
     }
     private static func reserved(_ name: String, parent: String) -> FileOperationError {

@@ -133,7 +133,7 @@ final class CustomToolsEditorView: NSView, NSTableViewDataSource, NSTableViewDel
         }.joined(separator: "\n\n")
         let review = NSTextView(frame: CGRect(x: 0, y: 0, width: 520, height: 240))
         review.isEditable = false; review.isSelectable = true; review.string = commands
-        review.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        review.font = Tokens.font(.mono)
         review.setAccessibilityLabel("Commands to import")
         let scroll = NSScrollView(frame: review.frame); scroll.documentView = review; scroll.hasVerticalScroller = true
         review.autoresizingMask = [.width]; review.textContainer?.widthTracksTextView = true

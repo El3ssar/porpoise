@@ -70,14 +70,40 @@ def inspect(path):
                        run('/usr/bin/otool', '-arch', 'arm64', '-l', str(path)))
 
 
+# Known prototype components. Keep the release and UI acceptance bundles free
+# of these until the independent disk qualification and packaging review.
+HELD_DRIVE_COMPONENTS = frozenset({
+    'ntfs-3g', 'fuse2fs', 'drive-service', 'drive-control', 'ext4-control', 'app.porpoise.drives.plist',
+})
+
+
+REQUIRED_EXECUTABLES = (
+    'Contents/MacOS/Porpoise', 'Contents/Helpers/porpoise',
+    'Contents/Helpers/Porpoise Helper.app/Contents/MacOS/PorpoiseHelper',
+    'Contents/Helpers/ffmpeg', 'Contents/Helpers/fd', 'Contents/Helpers/rg',
+)
+
+
 def check_bundle(bundle, reader=inspect):
     bundle = Path(bundle).resolve()
     images, errors = {}, []
     for path in bundle.rglob('*'):
+        if path.name.casefold() in HELD_DRIVE_COMPONENTS:
+            errors.append(f'{path}: unqualified drive component')
+        # rglob does not traverse directory links. Check the link itself before
+        # filtering to files, including framework links and broken chains.
+        if path.is_symlink():
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError):
+                errors.append(f'{path}: unresolved bundle symlink')
+                continue
+            if path.readlink().is_absolute():
+                errors.append(f'{path}: absolute bundle symlink is not portable')
+            if not target.is_relative_to(bundle):
+                errors.append(f'{path}: symlink escapes bundle')
+                continue
         if not path.is_file():
-            continue
-        if not path.resolve().is_relative_to(bundle):
-            errors.append(f'{path}: file symlink escapes bundle')
             continue
         with path.open('rb') as stream:
             if stream.read(4) not in MAGICS:
@@ -98,11 +124,17 @@ def check_bundle(bundle, reader=inspect):
     if not images:
         errors.append(f'{bundle}: no readable Mach-O images')
 
+    for name in REQUIRED_EXECUTABLES:
+        path = bundle / name
+        image = images.get(path)
+        if not image or not image.executable or not path.stat().st_mode & 0o111:
+            errors.append(f'{name}: missing or invalid required executable')
+
     def expand(value, loader, executable):
         for prefix, base in (('@loader_path', loader.parent), ('@executable_path', executable.parent)):
             if value == prefix or value.startswith(prefix + '/'):
                 return (base / value[len(prefix):].lstrip('/')).resolve()
-        return Path(value).resolve() if value.startswith('/') else None
+        return Path(value).resolve() if system(value) else None
 
     visited = set()
     def visit(path, executable, inherited):
@@ -121,7 +153,12 @@ def check_bundle(bundle, reader=inspect):
                 candidate = expand(dependency, path, executable)
                 candidates = [candidate] if candidate else []
             # Ignore outside search paths, but never resolve a dependency from them.
-            target = next((candidate for candidate in candidates if candidate in images or system(candidate)), None)
+            target = next((candidate for candidate in candidates if candidate in images), None)
+            # The Swift runtime can be supplied by the shared cache. A system
+            # rpath alone says nothing about Sparkle or any other bundled name.
+            if target is None and any(re.fullmatch(r'/usr/lib/swift/libswift[\w.]+\.dylib', str(item))
+                                      for item in candidates):
+                continue
             if target is None:
                 errors.append(f'{path}: unresolved bundled dependency {dependency} (executable {executable})')
             elif target in images:

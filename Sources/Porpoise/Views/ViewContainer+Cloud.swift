@@ -18,11 +18,18 @@ extension ViewContainer {
         let name = "\(accounts.title(account.id)) (\(account.email))"
         switch account.status {
         case .signInNeeded:
+            offlineNotice = nil
+            let folder = model.location, visit = visits
+            reconnectVisit = (folder, account.id)
             messageBar.show("Sign in to \(name) again to continue.", error: false, action: "Sign In…") { [weak self] in
-                _ = accounts.signInAgain(account.id, openBrowser: ConnectSheet.openBrowser) { result in
+                guard let self, self.isCurrentVisit(visit, folder, account), self.reconnectVisit?.location == folder else { return }
+                _ = accounts.signInAgain(account.id, openBrowser: ConnectSheet.openBrowser) { [weak self] result in
+                    guard let self, self.isCurrentVisit(visit, folder, account),
+                        self.reconnectVisit?.account == account.id, self.reconnectVisit?.location == folder
+                    else { return }
                     switch result {
-                    case .success: NSApp.activate(); self?.messageBar.dismiss(); self?.reload()
-                    case .failure(.failed(let message)): self?.messageBar.show(message, error: true)
+                    case .success: self.cloudAccountsChanged()
+                    case .failure(.failed(let message)): self.messageBar.show(message, error: true)
                     default: break
                     }
                 }
@@ -31,6 +38,7 @@ extension ViewContainer {
             // The saved listing stays browsable; the message goes by itself when the connection is back.
             messageBar.show(accounts.offlineMessage(for: model.location, hasListing: model.loadError == nil), error: false)
             offlineNotice = account.id
+            reconnectVisit = (model.location, account.id)
         case .ok:
             guard let e = model.loadError else {
                 if !account.canWrite, !Self.writeBannerDismissed.contains(account.id), messageBar.isHidden { showWriteAccessBanner() }
@@ -67,13 +75,19 @@ extension ViewContainer {
             // The listing's own failure (shown before the account was known to be offline) gives way to the calm line.
             let listingError = model.loadError.map { messageBar.text == $0 } ?? false
             if offlineNotice == nil, messageBar.isHidden || !messageBar.isError || listingError { showCloudState(retry: false) }
-        case .ok, .signInNeeded:
-            guard offlineNotice != nil else { return }
+        case .signInNeeded:
+            if offlineNotice != nil || reconnectVisit?.account != account.id || reconnectVisit?.location != model.location {
+                showCloudState(retry: false)
+                needsLayout = true
+            }
+        case .ok:
+            guard let visit = reconnectVisit else { return }
+            reconnectVisit = nil
             offlineNotice = nil
-            // Only the offline message goes: another one shown since (an error, Undo) stays.
-            if messageBar.text.hasPrefix("You’re offline") { messageBar.dismiss() }
+            guard visit.location == model.location, visit.account == account.id else { return }
+            if messageBar.text.hasPrefix("You’re offline") || messageBar.text.hasPrefix("Sign in to ") { messageBar.dismiss() }
             needsLayout = true
-            reload()
+            if let reconnectReload { reconnectReload(visit.location) } else { reload() }
         }
         updateStatus()
     }
@@ -82,12 +96,24 @@ extension ViewContainer {
     func driveChanged(account: String) {
         guard CloudAccounts.shared.backend?.accountID(for: model.location) == account, !model.isSearching else { return }
         // Coalesced: one poll can report several pages of changes.
-        guard !driveReloadPending else { return }
-        driveReloadPending = true
+        let visit = visits, folder = model.location
+        guard driveReloadPending != visit else { return }
+        driveReloadPending = visit
         DispatchQueue.main.async { [weak self] in
-            self?.driveReloadPending = false
-            self?.reload()
+            guard let self, self.driveReloadPending == visit else { return }
+            self.driveReloadPending = nil
+            guard self.visits == visit, self.model.location == folder, !self.model.isSearching,
+                CloudAccounts.shared.backend?.accountID(for: folder) == account
+            else { return }
+            self.reload()
         }
+    }
+
+    private func isCurrentVisit(_ visit: Int, _ folder: URL, _ account: CloudAccount) -> Bool {
+        guard visits == visit, model.location == folder,
+            let current = CloudAccounts.shared.account(for: folder)
+        else { return false }
+        return current.id == account.id && current.provider == account.provider
     }
 
     /// Accounts whose "Allow changes" banner was closed this session (it then shows again only when a change is tried).
@@ -97,21 +123,23 @@ extension ViewContainer {
     func showWriteAccessBanner() {
         let accounts = CloudAccounts.shared
         guard let account = accounts.account(for: model.location) else { return }
-        let id = account.id
+        let id = account.id, visit = visits, folder = model.location
         messageBar.show(
             "Allow Porpoise to make changes to \(accounts.title(id)) (\(account.email)) to create, rename and move items here.", error: false,
             action: "Allow Changes…",
             handler: { [weak self] in
-                self?.messageBar.show("Continue in your browser to allow changes…", error: false)
-                _ = accounts.requestWriteAccess(id, openBrowser: ConnectSheet.openBrowser) { result in
+                guard let self, self.isCurrentVisit(visit, folder, account) else { return }
+                self.messageBar.show("Continue in your browser to allow changes…", error: false)
+                _ = accounts.requestWriteAccess(id, openBrowser: ConnectSheet.openBrowser) { [weak self] result in
+                    guard let self, self.isCurrentVisit(visit, folder, account) else { return }
                     switch result {
                     case .success:
-                        self?.messageBar.show("Porpoise can now make changes to \(accounts.title(id)).", error: false)
-                        self?.reload()
-                    case .failure(.failed(let message)): self?.messageBar.show(message, error: true)
-                    case .failure: self?.showWriteAccessBanner()
+                        self.messageBar.show("Porpoise can now make changes to \(accounts.title(id)).", error: false)
+                        self.reload()
+                    case .failure(.failed(let message)): self.messageBar.show(message, error: true)
+                    case .failure: self.showWriteAccessBanner()
                     }
-                    self?.needsLayout = true
+                    self.needsLayout = true
                 }
             })
         messageBar.closeHandler = { Self.writeBannerDismissed.insert(id) }

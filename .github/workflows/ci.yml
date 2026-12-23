@@ -69,8 +69,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
-          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
       - name: Restore content-checked source timestamps
         run: python3 scripts/cache-source-times.py restore
       - name: Bundled tool cache integrity
@@ -110,21 +110,25 @@ jobs:
           SWIFT_BACKTRACE: enable=yes,interactive=no,output-to=stderr,warnings=suppressed
           PROFILE: ${{ needs.proof.outputs.profile }}
           TEST_FILTER: ${{ needs.proof.outputs.test_filter }}
+          PORPOISE_TEST_PARALLELISM: "3"
         run: |
           if [ "$PROFILE" = filtered ]; then
             test -n "$TEST_FILTER"
             scripts/test-with-watchdog.sh --filter "$TEST_FILTER"
           else
-            scripts/test-with-watchdog.sh --enable-code-coverage
+            PORPOISE_ISOLATE_STREAM=1 scripts/test-with-watchdog.sh --enable-code-coverage
           fi
       - name: Coverage of the logic layers
         if: needs.proof.outputs.profile == 'full'
         run: python3 scripts/coverage.py --min 92
+      - name: Compare optimized filename scans in isolation
+        if: ${{ !cancelled() }}
+        run: scripts/test-filename-scale.sh
       - name: Record verified source timestamps
         if: ${{ !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         run: python3 scripts/cache-source-times.py save
-      - name: Save test compiler state even after a failed check
-        if: ${{ !cancelled() && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
+      - name: Save successful test compiler state
+        if: ${{ success() && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build

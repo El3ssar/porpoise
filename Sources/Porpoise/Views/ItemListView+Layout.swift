@@ -55,10 +55,16 @@ extension ItemListView {
     var maxLabelLines: Int { Settings.shared.iconsMaxLines == 0 ? 6 : Settings.shared.iconsMaxLines }
 
     func computeLayout() {
+        // Deferred compact measurement can resize the document and replay a
+        // saved origin long after the pane's original layout pass returned.
+        let nested = isComputingLayout
+        isComputingLayout = true
+        defer { isComputingLayout = nested }
         if mode != .compact {
             compactTextPreparation = nil
             compactMetadataChangedWhilePreparing = false
             compactPendingScroll = nil
+            compactLayoutOrigin = nil
             compactPendingScrollItem = nil
             compactPendingAnchor = nil
             compactPendingRename = nil
@@ -82,6 +88,11 @@ extension ItemListView {
         if frame.size != size { setFrameSize(size) }
         dropStaleIndexes()
         if mode == .compact, !isPreparingCompact { restoreCompactPosition() }
+        // Measurement may finish after a reorder, a mode change or newer input.
+        if let pending = pendingAccessibilityFocus, !isPreparingCompact {
+            pendingAccessibilityFocus = nil
+            if pending == model.currentURL { accessibilityFocusChanged() }
+        }
         if let i = renamingIndex, i < frames.count { positionRenameField(i) }
         thumbnailVisibilityChanged()
     }
@@ -201,8 +212,12 @@ extension ItemListView {
                 return nil
             }
             if pending.revision != model.rowsRevision {
-                compactPendingScroll = nil
-                compactPendingScrollItem = nil
+                // A fresh folder batch invalidates the old geometry, but a
+                // scroll requested during measurement still belongs to this visit.
+                if !model.isSearching { compactLayoutOrigin = nil }
+                if let target = compactPendingScrollItem, model.index(of: target) == nil {
+                    compactPendingScrollItem = nil
+                }
                 compactPendingAnchor = nil
                 compactPendingRename = nil
             }
@@ -226,7 +241,7 @@ extension ItemListView {
                 let request = CompactTextPreparation(
                     revision: model.rowsRevision, roles: roles, relativeMinute: minute,
                     font: font, limit: limit, nextRow: index + 1, widest: widest)
-                if compactPendingScroll == nil { compactPendingScroll = visibleRect.origin }
+                if compactLayoutOrigin == nil { compactLayoutOrigin = visibleRect.origin }
                 compactTextPreparation = request
                 NSAccessibility.post(element: self, notification: .valueChanged)
                 prepareCompactBatch(request)
@@ -296,7 +311,6 @@ extension ItemListView {
                     width: request.widest, complete: end == self.model.rows.count)
                 self.relayout()
                 guard !self.isPreparingCompact else { return }
-                self.restoreCompactPosition()
                 if let rename = self.compactPendingRename {
                     self.compactPendingRename = nil
                     if self.window?.isKeyWindow == true, self.window?.firstResponder === self,
@@ -314,8 +328,9 @@ extension ItemListView {
     }
 
     private func restoreCompactPosition() {
-        if let point = compactPendingScroll {
+        if let point = compactPendingScroll ?? compactLayoutOrigin {
             compactPendingScroll = nil
+            compactLayoutOrigin = nil
             scroll(point)
         }
         if let anchor = compactPendingAnchor {
@@ -592,7 +607,7 @@ extension ItemListView {
     // MARK: - Hit testing
 
     func index(at p: CGPoint) -> Int? {
-        let candidates = candidateIndexes(in: CGRect(origin: p, size: .zero).insetBy(dx: -1, dy: -1))
+        let candidates = candidateIndexes(in: CGRect(origin: p, size: .zero).insetBy(dx: -1, dy: -1)).filter { !hiddenItems.contains($0) }
         switch mode {
         case .details where Settings.shared.detailsClickAnywhere:
             return candidates.first { frames[$0].insetBy(dx: -Self.sidePadding, dy: 0).contains(p) }

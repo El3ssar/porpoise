@@ -60,6 +60,29 @@ import Testing
         return (pane, source, requested.url)
     }
 
+    @Test(arguments: [false, true])
+    func aFreshListingRestoresMissingHistorySelectionUnlessTheUserMovedOn(changeSelection: Bool) async throws {
+        let scratch = try Scratch("cached-history")
+        let (pane, source, requested) = try await fixture(scratch, freshIncludesRequested: true)
+        defer { source.cancel() }
+        pane.setURL(source.location)
+        source.finish()
+        pane.list.select(requested)
+        try #require(pane.model.selection == [requested])
+        let other = Source(location: scratch.url, oldItems: [], freshItems: [])
+        pane.model.sourceFactory = { url, _ in url.path == source.location.path ? source : other }
+        pane.setURL(other.location)
+        other.finish()
+        pane.goBack()
+        try #require(pane.model.isRefreshing && pane.model.selection.isEmpty)
+        let existing = source.oldItems[0].url
+        if changeSelection { pane.list.select(existing) }
+        source.finish()
+        let expected = changeSelection ? existing : requested
+        #expect(pane.model.selection == [expected])
+        #expect(pane.model.currentURL == expected)
+    }
+
     @Test func revealWaitsForTheFreshListingWhenTheCachePredatesTheFile() async throws {
         let scratch = try Scratch("cached-reveal")
         let (pane, source, requested) = try await fixture(scratch, freshIncludesRequested: true)

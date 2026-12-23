@@ -218,6 +218,7 @@ extension MainWindowController {
 
     private func openSelection(with app: URL, urls: [URL]? = nil, remote: [FileItem]? = nil) {
         let local = (urls ?? selectedURLs).filter(\.isFileURL)
+        guard local.allSatisfy({ FileOperationsController.allowsShareRead($0) }) else { return }
         if !local.isEmpty { NSWorkspace.shared.open(local, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
         for item in remote ?? view.model.selectedItems where PlacesModel.isCloud(item.url) {
             RemoteOpener.open(item, using: { NSWorkspace.shared.open([$0], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) })
@@ -233,6 +234,13 @@ extension MainWindowController {
         p.allowedContentTypes = [.application]
         p.prompt = "Open"
         p.message = "Choose an application to open the selected items"
-        runPanel(p) { [weak self] app in self?.openSelection(with: app, urls: urls, remote: remote) }
+        let epochs = urls.compactMap { FileOperationsController.shareReadGeneration($0) }
+        guard epochs.count == urls.count else { return }
+        runPanel(p) { [weak self] app in
+            guard let self, self.selectedURLs == urls,
+                urls.compactMap({ FileOperationsController.shareReadGeneration($0) }) == epochs
+            else { return }
+            self.openSelection(with: app, urls: urls, remote: remote)
+        }
     }
 }

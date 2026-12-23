@@ -35,7 +35,7 @@ public enum BatchRenameService {
         for source in urls {
             guard source.isFileURL else { throw BatchRenameError.invalid("Batch rename currently supports local files and folders.") }
             let parent = source.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-            let url = parent.appendingPathComponent(source.lastPathComponent)
+            let url = parent.appendingPathComponent(source.exactFileName)
             identities[url.path] = try BatchRenameIdentity(url)
             var info = stat()
             guard lstat(url.path, &info) == 0 else { throw POSIXError(.ENOENT) }

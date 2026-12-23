@@ -33,18 +33,8 @@ extension ColumnBrowserView {
     /// After the pane went back to `s`'s folder (its columns and sizes already in place): its selection and the other
     /// columns' scroll positions.
     func apply(_ s: Snapshot) {
-        if container.model.rows.isEmpty {
-            // Not listed yet (its column had gone): once it is.
-            let next = container.onNextLoad
-            let visit = container.visits
-            container.onNextLoad = { [weak self] in
-                next?()
-                guard let self, self.container.visits == visit, Self.key(self.container.url) == Self.key(s.focused) else { return }
-                self.select(s)
-            }
-        } else {
-            select(s)
-        }
+        container.pendingColumnSelection = nil
+        restoreSelection(s)
         for c in before + [after].compactMap({ $0 }) {
             guard let o = s.origins[Self.key(c.url)] else { continue }
             if c.model.rows.isEmpty {
@@ -56,11 +46,29 @@ extension ColumnBrowserView {
         }
     }
 
-    private func select(_ s: Snapshot) {
+    func restoreSelection(_ s: Snapshot) {
         let model = container.model
+        func listed(_ url: URL) -> URL? {
+            model.index(of: url) != nil ? url : nil
+        }
         let selection = s.selection.filter { model.index(of: $0) != nil }
-        if !selection.isEmpty { model.selection = selection }
-        model.currentURL = s.current.flatMap { model.index(of: $0) != nil ? $0 : nil } ?? model.currentURL
-        model.anchorURL = s.anchor ?? model.anchorURL
+        let current = s.current.flatMap(listed)
+        let anchor = s.anchor.flatMap(listed)
+        let visit = container.visits
+        let mode = model.props.mode
+        if !model.rows.isEmpty {
+            container.restoreColumnSelection {
+                model.currentURL = current ?? model.currentURL
+                model.anchorURL = anchor ?? model.anchorURL.flatMap(listed)
+                if !selection.isEmpty { model.selection = selection }
+            }
+        }
+        // Even a complete range must outlast a child reveal if the child
+        // itself is absent from the cached or borrowed rows.
+        guard container.visits == visit, model.props.mode == mode, model.isLoading || model.isRefreshing,
+            container.pendingVisitChild != nil || selection.count != s.selection.count || current != s.current || anchor != s.anchor
+        else { return }
+        container.pendingColumnSelection = .init(
+            browser: self, snapshot: s, mode: mode, intent: model.selectionIntentRevision)
     }
 }

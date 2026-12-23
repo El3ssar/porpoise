@@ -35,9 +35,10 @@ extension ItemListView {
             drawGroupHeader(model.groups[gi].title, in: gr)
         }
         drawLeavingItems()
-        for i in transitionIndexes(in: dirty.insetBy(dx: -40, dy: -4)) {
+        for i in transitionIndexes(in: dirty.insetBy(dx: -40, dy: -4)) where !hiddenItems.contains(i) {
             drawItemInTransition(i, draw: drawItem)
         }
+        drawOverlays()
         if let rb = rubberBand {
             let path = NSBezierPath(rect: rb.insetBy(dx: 0.5, dy: 0.5))
             Theme.selection.withAlphaComponent(0.35).setFill()
@@ -111,8 +112,9 @@ extension ItemListView {
         drawItemBackground(i, selected: selected)
         if let er = expanderRect(i) {
             let name = model.rows[i].isExpanded ? "go-down" : "go-next"
-            if let img = Icons.shared.image(name, size: 16, selected: onSelection) {
-                img.draw(in: er, from: .zero, operation: .sourceOver, fraction: 0.85)
+            // The disclosure is in the gutter, outside both styles of row selection.
+            if let img = Icons.shared.image(name, size: 16) {
+                img.draw(in: er, from: .zero, operation: .sourceOver, fraction: Theme.increasedContrast ? 1 : 0.85)
             }
         }
         let incoming = model.incomingProgress[item.url]

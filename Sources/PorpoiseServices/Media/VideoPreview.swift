@@ -65,19 +65,48 @@ public final class VideoPreview {
     /// can keep occupied (a preview then waited 49s to start in a loaded test run).
     private static let loader = QueueTaskExecutor(label: "app.porpoise.video-load", qos: .userInitiated)
 
+    public struct MediaEffects {
+        let beforeRead: (String) -> Void
+        let perform: (String, URL) -> Bool
+        public init(beforeRead: @escaping (String) -> Void, perform: @escaping (String, URL) -> Bool) {
+            self.beforeRead = beforeRead
+            self.perform = perform
+        }
+    }
+
+    public var mediaEffects: MediaEffects?
+
     /// Calls back on the main thread with a URL AVPlayer can play, or nil.
     public func playableURL(for url: URL, owner: AnyObject, done: @escaping (URL?) -> Void) {
         self.owner = owner
         token += 1
-        let my = token
-        let asset = AVURLAsset(url: url)
+        let my = token, effects = mediaEffects
+        guard let generation = FileOperationsController.shareReadGeneration(url) else { done(nil); return }
+        func allowed(_ step: String) -> Bool {
+            effects?.beforeRead(step)
+            return self.token == my && FileOperationsController.shareReadGeneration(url) == generation
+        }
+        func finish(_ output: URL?) {
+            guard self.token == my else { return }
+            guard let output, allowed("player"), effects?.perform("player", url) != false else { done(nil); return }
+            done(output)
+        }
         Task(executorPreference: Self.loader) {
-            let playable = (try? await asset.load(.isPlayable)) ?? false
-            let tracks = (try? await asset.load(.tracks)) ?? []
+            guard allowed("asset") else { await MainActor.run { finish(nil) }; return }
+            let asset = effects == nil ? AVURLAsset(url: url) : nil
+            let playable: Bool
+            if let asset { playable = (try? await asset.load(.isPlayable)) ?? false } else { playable = effects?.perform("asset", url) == true }
+            guard allowed("tracks") else { await MainActor.run { finish(nil) }; return }
+            let hasTracks: Bool
+            if let asset {
+                hasTracks = !((try? await asset.load(.tracks)) ?? []).isEmpty
+            } else {
+                hasTracks = effects?.perform("tracks", url) == true
+            }
             await MainActor.run {
                 guard my == self.token else { return }
-                if playable && !tracks.isEmpty { done(url); return }
-                self.startStream(url, token: my, done: done)
+                if playable && hasTracks { finish(url); return }
+                self.startStream(url, token: my, effects: effects, allowed: allowed, done: finish)
             }
         }
     }
@@ -107,22 +136,31 @@ public final class VideoPreview {
         }
     }
 
-    private func startStream(_ url: URL, token my: Int, done: @escaping (URL?) -> Void) {
-        guard let ffmpeg = Self.ffmpeg, url.isFileURL else { done(nil); return }
+    private func startStream(_ url: URL, token my: Int, effects: MediaEffects?, allowed: @escaping (String) -> Bool, done: @escaping (URL?) -> Void) {
+        guard let ffmpeg = effects == nil ? Self.ffmpeg : "", url.isFileURL else { done(nil); return }
         stop()
         token = my
-        let dir = root.appendingPathComponent(UUID().uuidString)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let session = StreamSession(dir: dir)
+        let dir = effects == nil ? root.appendingPathComponent(UUID().uuidString) : url
+        if effects == nil { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let session = effects == nil ? StreamSession(dir: dir) : nil
         self.session = session
         streamDuration = nil
         // Probing and waiting for ffmpeg's first part block a thread for seconds: on a queue of its own, which always
         // gets one (the shared pool may have none to give while every core is busy).
         DispatchQueue(label: "app.porpoise.video-start", qos: .userInitiated).async {
-            let info = Self.probe(url)
+            guard allowed("probe") else { DispatchQueue.main.async { done(nil) }; return }
+            let info: (codecs: (video: String, audio: String), duration: Double?)
+            if let effects {
+                info = (effects.perform("probe", url) ? ("h264", "aac") : ("", ""), nil)
+            } else {
+                info = Self.probe(url)
+            }
             let playlist = dir.appendingPathComponent(Self.playlistName)
             /// Runs ffmpeg; true once the stream has its first part.
-            func run(_ codecs: (video: String, audio: String)) -> Bool {
+            func run(_ codecs: (video: String, audio: String), step: String) -> Bool {
+                guard allowed(step) else { return false }
+                if let effects { return effects.perform(step, url) }
+                guard let session else { return false }
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
                 p.arguments = Self.sandboxArguments(
@@ -142,15 +180,18 @@ public final class VideoPreview {
                 StreamSession.end(p)
                 return false
             }
-            var ok = run(info.codecs)
+            var ok = run(info.codecs, step: "convert")
             // Copying the streams as they are can fail (H.264 in AVI, odd AAC): convert them instead.
             if !ok, my == self.token, info.codecs != ("", "") {
-                try? FileManager.default.removeItem(at: dir)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                ok = run(("", ""))
+                if effects == nil {
+                    try? FileManager.default.removeItem(at: dir)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                }
+                ok = run(("", ""), step: "retry")
             }
             DispatchQueue.main.async {
                 guard my == self.token else { return }
+                if effects != nil { done(ok ? url : nil); return }
                 self.streamDuration = info.duration
                 guard ok, let base = self.server.start(root: self.root) else { done(nil); return }
                 done(base.appendingPathComponent(dir.lastPathComponent).appendingPathComponent(Self.playlistName))

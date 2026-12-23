@@ -306,6 +306,10 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
     private let crumbFont = Theme.font
     private let crumbBoldFont = NSFont.systemFont(ofSize: Theme.fontSize, weight: .bold)
 
+    static func labelInset(width: CGFloat, text: CGFloat) -> CGFloat {
+        min(width / 2, max(6, min(10, floor((width - ceil(text)) / 2))))
+    }
+
     private func width(of s: Segment) -> CGFloat {
         switch s.kind {
         case .placesButton: return 26
@@ -391,6 +395,17 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
                 let extra = min(spare, width(of: result[index]) - widths[index])
                 widths[index] += extra; spare -= extra
             }
+            // In a split pane, showing one complete destination distinguishes
+            // adjacent folders. Keep both targets even when neither name fits.
+            if crumbIndices.count == 2 {
+                let parent = crumbIndices[0], current = crumbIndices[1]
+                let target = min(width(of: result[current]), textBudget - 36)
+                let needed = target - widths[current]
+                if needed > 0, target >= width(of: result[current]) - 8 {
+                    widths[parent] -= needed
+                    widths[current] += needed
+                }
+            }
         }
         let remainingReduction = max(0, widths.reduce(0, +) - available)
         if remainingReduction > 0 || (widths.min() ?? 0) < 16, !result.isEmpty {
@@ -470,16 +485,20 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
                     .foregroundColor: missing ? Theme.windowTextInactive.withAlphaComponent(0.6) : textColor,
                 ]
                 let ts = (title as NSString).size(withAttributes: attrs)
+                // Trade up to four points of interior padding on either side for
+                // text without shrinking the keyboard, mouse or VoiceOver target.
+                let inset = Self.labelInset(width: r.width, text: ts.width)
+                let label = r.insetBy(dx: inset, dy: 0)
                 let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingMiddle
                 var drawingAttributes = attrs
                 drawingAttributes[.paragraphStyle] = style
                 (title as NSString).draw(
-                    in: CGRect(x: r.minX + 10, y: r.midY - ts.height / 2, width: max(0, r.width - 20), height: ts.height),
+                    in: CGRect(x: label.minX, y: r.midY - ts.height / 2, width: label.width, height: ts.height),
                     withAttributes: drawingAttributes)
                 if missing {
                     Theme.windowTextInactive.withAlphaComponent(0.6).setStroke()
-                    let underline = NSBezierPath(); underline.move(to: CGPoint(x: r.minX + 10, y: r.midY + ts.height / 2))
-                    underline.line(to: CGPoint(x: r.minX + 10 + min(ts.width, max(0, r.width - 20)), y: r.midY + ts.height / 2));
+                    let underline = NSBezierPath(); underline.move(to: CGPoint(x: label.minX, y: r.midY + ts.height / 2))
+                    underline.line(to: CGPoint(x: label.minX + min(ts.width, label.width), y: r.midY + ts.height / 2));
                     underline.lineWidth = 1
                     underline.setLineDash([2, 2], count: 2, phase: 0); underline.stroke()
                 }

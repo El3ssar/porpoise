@@ -1,0 +1,54 @@
+--- a/src/nfs4_ops.c
++++ b/src/nfs4_ops.c
+@@ -1428,0 +1429 @@
++    uint32_t createmode = 0;
+@@ -1430,2 +1431,9 @@
+-        uint32_t createmode = xdr_decode_uint32(req);
+-        (void)createmode;
++        createmode = xdr_decode_uint32(req);
++        if (createmode > 2) return NFS4ERR_INVAL;
++    }
++    if (opentype == OPEN4_CREATE && createmode == 2) {
++        /* NFSv4.0 EXCLUSIVE4 carries a verifier instead of createattrs.
++         * Fail closed on collisions, including ambiguous retransmissions. */
++        xdr_skip(req, 8);
++        create_mode = 0600;
++    } else if (opentype == OPEN4_CREATE) {
+@@ -1538,0 +1547 @@
++            if (createmode != 0) fi.flags |= O_EXCL;
+@@ -1584 +1593 @@
+-                if (rc != -EEXIST)
++                if (rc != -EEXIST || createmode != 0)
+@@ -1589 +1598 @@
+-                if (rc != 0 && rc != -EEXIST)
++                if (rc != 0 && (rc != -EEXIST || createmode != 0))
+@@ -1903,0 +1904,10 @@
++/* Both pinned drivers implement a whole-volume barrier with a zero
++ * handle. COMMIT has no open stateid. Never acknowledge volatile data
++ * as FILE_SYNC4 or emit a verifier after a failed barrier. */
++static uint32_t sync_volume(const darwinfuse_config_t *config)
++{
++    struct fuse_file_info fi = {0};
++    if (!config->ops->fsync) return NFS4ERR_IO;
++    return errno_to_nfs4(config->ops->fsync("/", 0, &fi));
++}
++
+@@ -2001,0 +2012,2 @@
++        uint32_t status = sync_volume(config);
++        if (status != NFS4_OK) return status;
+@@ -2034,0 +2047,2 @@
++    uint32_t status = sync_volume(config);
++    if (status != NFS4_OK) return status;
+@@ -2053 +2067 @@
+-    /* Call fsync if available */
++    if (req->error) return NFS4ERR_INVAL;
+@@ -2055,5 +2069 @@
+-    if (path && config->ops->fsync) {
+-        struct fuse_file_info fi;
+-        memset(&fi, 0, sizeof(fi));
+-        config->ops->fsync(path, 0, &fi);
+-    }
++    if (!path) return NFS4ERR_STALE;
+@@ -2060,0 +2071,2 @@
++    uint32_t status = sync_volume(config);
++    if (status != NFS4_OK) return status;

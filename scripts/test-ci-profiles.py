@@ -65,6 +65,13 @@ class ProfileTests(unittest.TestCase):
         self.assertLess(RELEASE.index('- name: Find trusted CI proof'), RELEASE.index('- name: Require full CI before publication'))
         self.assertLess(RELEASE.index('- name: Require full CI before publication'), RELEASE.index('- name: Import signing identity'))
 
+    def test_failed_test_build_cannot_seed_a_later_link(self):
+        cache = step(CI, 'Restore build cache')
+        self.assertEqual(cache.count('-tests-verified'), 2)
+        save = step(CI, 'Save successful test compiler state')
+        self.assertIn('if: ${{ success() && steps.test-cache.outputs.cache-primary-key', save)
+        self.assertIn('key: ${{ steps.test-cache.outputs.cache-primary-key }}', save)
+
     def test_every_normal_compiler_cache_checks_content(self):
         workflows = [CI, RELEASE, (ROOT / '.github/workflows/ui-acceptance.yml').read_text()]
         for workflow, jobs in zip(workflows, [3, 1, 1]):

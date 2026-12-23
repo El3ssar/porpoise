@@ -11,6 +11,7 @@ public struct CleanupCandidate: Sendable {
     public var bytes: Int64
     public var library: URL
     public var url: URL { entry.url }
+    public var canRemove: Bool = true
 }
 public struct CleanupReview: Sendable {
     public var applications: [CleanupApplication]
@@ -21,7 +22,9 @@ public struct CleanupReview: Sendable {
 public struct CleanupCatalog: Sendable {
     public var applications: [CleanupApplication]
     public var groupOwnershipComplete: Bool
-    public init(applications: [CleanupApplication], groupOwnershipComplete: Bool = true) {
+    public var identitiesComplete = true
+    public init(applications: [CleanupApplication], groupOwnershipComplete: Bool = true, identitiesComplete: Bool = true) {
+        self.identitiesComplete = identitiesComplete
         self.applications = applications; self.groupOwnershipComplete = groupOwnershipComplete
     }
 }
@@ -58,46 +61,87 @@ public enum AppCleanupScanner {
     public static func catalog(roots: [URL] = AppLibrary.roots, including selected: [URL] = [], cancellation: DiskCancellation = DiskCancellation())
         -> CleanupCatalog
     {
+        catalog(roots: roots, including: selected, cancellation: cancellation, signingInfo: entitlementGroups)
+    }
+
+    static func catalog(
+        roots: [URL], including selected: [URL] = [], cancellation: DiskCancellation = DiskCancellation(),
+        signingInfo: (URL) -> (groups: Set<String>, complete: Bool)
+    ) -> CleanupCatalog {
         let fm = FileManager.default
-        var urls = Set(selected), complete = true
+        var urls = Set(selected), complete = true, identified = true
+        var pending: [URL] = []
+        var visited = Set<DiskIdentity>()
         for root in roots {
-            if cancellation.isCancelled { return CleanupCatalog(applications: [], groupOwnershipComplete: false) }
-            guard fm.fileExists(atPath: root.path) else { continue }
-            guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
-            else { complete = false; continue }
-            for entry in entries {
-                if entry.pathExtension.lowercased() == "app" { urls.insert(entry); continue }
-                if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    for child in (try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-                    where child.pathExtension.lowercased() == "app" { urls.insert(child) }
+            var info = stat()
+            guard lstat(root.path, &info) == 0 else {
+                if errno != ENOENT { complete = false; identified = false }
+                continue
+            }
+            pending.append(root)
+        }
+        // A second copy can live under several vendor/version directories.
+        // Never follow a symlink, descend into a package, or treat a failed
+        // directory lookup as proof that no other application owns the data.
+        while let folder = pending.popLast() {
+            if cancellation.isCancelled { return CleanupCatalog(applications: [], groupOwnershipComplete: false, identitiesComplete: false) }
+            guard let entry = try? PhysicalTreeScanner.entry(folder), entry.directory, !entry.symlink else {
+                complete = false; identified = false; continue
+            }
+            guard visited.insert(entry.identity).inserted else { continue }
+            guard let entries = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isPackageKey]) else {
+                complete = false; identified = false; continue
+            }
+            for child in entries {
+                if cancellation.isCancelled { return CleanupCatalog(applications: [], groupOwnershipComplete: false, identitiesComplete: false) }
+                guard let info = try? PhysicalTreeScanner.entry(child) else {
+                    complete = false; identified = false; continue
                 }
+                guard info.directory, !info.symlink else { continue }
+                if child.pathExtension.lowercased() == "app" { urls.insert(child); continue }
+                guard let package = try? child.resourceValues(forKeys: [.isPackageKey]).isPackage else {
+                    complete = false; identified = false; continue
+                }
+                if !package { pending.append(child) }
             }
         }
         let applications = urls.sorted { $0.path < $1.path }.compactMap { url -> CleanupApplication? in
-            guard !cancellation.isCancelled else { complete = false; return nil }
-            guard var app = applicationInfo(url) else { complete = false; return nil }
-            let signing = entitlementGroups(url); app.groups = signing.groups; complete = complete && signing.complete
+            guard !cancellation.isCancelled else { complete = false; identified = false; return nil }
+            guard var app = applicationInfo(url) else { complete = false; identified = false; return nil }
+            let signing = signingInfo(url); app.groups = signing.groups; complete = complete && signing.complete
             // Extensions and helpers can claim a group even when the main executable does not.
             for folder in ["PlugIns", "XPCServices", "Helpers", "Library", "Frameworks"] {
-                if let contents = fm.enumerator(
-                    at: url.appendingPathComponent("Contents/" + folder), includingPropertiesForKeys: [.isSymbolicLinkKey])
-                {
-                    for case let child as URL in contents {
-                        if cancellation.isCancelled { complete = false; break }
-                        if ["Resources", "node_modules", "Headers", ".git"].contains(child.lastPathComponent) {
-                            contents.skipDescendants(); continue
-                        }
-                        if (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { contents.skipDescendants(); continue }
-                        if ["appex", "xpc", "app"].contains(child.pathExtension.lowercased()) {
-                            let extra = entitlementGroups(child); app.groups.formUnion(extra.groups); complete = complete && extra.complete
-                            contents.skipDescendants()
-                        }
+                let root = url.appendingPathComponent("Contents/" + folder)
+                var metadata = stat()
+                guard lstat(root.path, &metadata) == 0 else {
+                    if errno != ENOENT { complete = false }
+                    continue
+                }
+                guard metadata.st_mode & S_IFMT == S_IFDIR,
+                    let contents = fm.enumerator(
+                        at: root, includingPropertiesForKeys: [.isSymbolicLinkKey],
+                        errorHandler: { _, _ in
+                            complete = false; return true
+                        })
+                else { complete = false; continue }
+                for case let child as URL in contents {
+                    if cancellation.isCancelled { complete = false; break }
+                    if ["Resources", "node_modules", "Headers", ".git"].contains(child.lastPathComponent) {
+                        contents.skipDescendants(); continue
+                    }
+                    guard let link = try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink else {
+                        complete = false; contents.skipDescendants(); continue
+                    }
+                    if link { contents.skipDescendants(); continue }
+                    if ["appex", "xpc", "app"].contains(child.pathExtension.lowercased()) {
+                        let extra = signingInfo(child); app.groups.formUnion(extra.groups); complete = complete && extra.complete
+                        contents.skipDescendants()
                     }
                 }
             }
             return app
         }
-        return CleanupCatalog(applications: applications, groupOwnershipComplete: complete)
+        return CleanupCatalog(applications: applications, groupOwnershipComplete: complete, identitiesComplete: identified)
     }
     public static func scan(
         applications: [CleanupApplication], installed: CleanupCatalog, libraries: [URL] = libraries,
@@ -137,7 +181,9 @@ public enum AppCleanupScanner {
                             review.candidates.append(
                                 CleanupCandidate(
                                     entry: entry, application: match.application, category: category,
-                                    reason: match.reason, bytes: measurement.bytes, library: library))
+                                    reason: match.reason, bytes: measurement.bytes, library: library,
+                                    canRemove: installed.identitiesComplete && match.hasIdentifier
+                                        && ownershipIsExplicit(url, category: category, owner: match.application)))
                         }
                     } catch { review.errors.append("\(parent.path): \(error.localizedDescription)") }
                 }
@@ -146,6 +192,26 @@ public enum AppCleanupScanner {
         review.candidates.sort { $0.url.path < $1.url.path }
         return review
     }
+    private static func ownershipIsExplicit(_ url: URL, category: CleanupCategory, owner: CleanupApplication) -> Bool {
+        if category == .groups || category == .containers {
+            let metadata = url.appendingPathComponent(".com.apple.containermanagerd.metadata.plist")
+            var info = stat()
+            if lstat(metadata.path, &info) != 0 { return errno == ENOENT }
+            guard let data = try? RegularFileData.read(metadata, limit: 2 * 1024 * 1024),
+                let value = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                let id = value["MCMMetadataIdentifier"] as? String
+            else { return false }
+            return category == .groups ? owner.groups.contains(id) : owner.bundleID == id
+        }
+        guard category == .agents else { return true }
+        guard let data = try? RegularFileData.read(url, limit: 2 * 1024 * 1024),
+            let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+            plist["Label"] as? String == owner.bundleID
+        else { return false }
+        guard let associated = plist["AssociatedBundleIdentifiers"] else { return true }
+        return (associated as? [String])?.allSatisfy { $0 == owner.bundleID } == true
+    }
+
     private static func match(_ url: URL, category: CleanupCategory, matcher: AppCleanupRules.Matcher) -> CleanupMatch? {
         var identifier = category.identifier(url.lastPathComponent)
         var associated = Set<String>()
@@ -178,10 +244,12 @@ public enum AppCleanupScanner {
             selected: applications, installed: installed.applications, groupOwnershipComplete: installed.groupOwnershipComplete)
         for item in selected {
             let now = try PhysicalTreeScanner.entry(item.url)
-            guard !now.symlink, now.identity == item.entry.identity,
+            guard !now.symlink, now == item.entry,
+                !item.canRemove || (installed.identitiesComplete && ownershipIsExplicit(item.url, category: item.category, owner: item.application)),
                 FilePath.contains(path: item.url.deletingLastPathComponent().resolvingSymlinksInPath().path, in: item.library.path),
                 item.url.deletingLastPathComponent().resolvingSymlinksInPath().path == item.url.deletingLastPathComponent().standardizedFileURL.path,
-                match(item.url, category: item.category, matcher: matcher) != nil
+                let fresh = match(item.url, category: item.category, matcher: matcher),
+                fresh.application == item.application, fresh.reason == item.reason
             else { throw FileOperationError.failed("“\(item.url.lastPathComponent)” changed or is now shared. Review the related files again.") }
         }
         return selected.map(\.url)

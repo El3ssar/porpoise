@@ -18,14 +18,33 @@ struct FolderSearchCandidates {
     /// For an ASCII basename, folding is exactly ASCII case folding. Keep *every* non-ASCII basename
     /// as well: accented, decomposed and other Unicode spellings must reach the shared verifier.
     /// A required literal term is safe even when other terms or operators further restrict the query.
+    var discoversFullPath: Bool { !spec.contents && spec.query.terms.isEmpty && !spec.query.paths.isEmpty }
+
     var discoveryPattern: String {
-        guard !spec.contents,
-            let term = spec.query.terms.first(where: { !$0.isEmpty && !$0.contains("/") && $0.utf8.allSatisfy { $0 > 0 && $0 < 128 } })
+        guard !spec.contents else { return "" }
+        let terms = discoversFullPath ? spec.query.paths : spec.query.terms
+        guard
+            let term = terms.filter({
+                !$0.isEmpty && (discoversFullPath || !$0.contains("/"))
+                    && $0.utf8.allSatisfy { $0 > 0 && $0 < 128 }
+            }).max(by: { $0.utf8.count < $1.utf8.count })
         else { return "" }
-        return "(?i:" + NSRegularExpression.escapedPattern(for: term) + ")|[^\\x00-\\x7F]"
+        // Hex literals also avoid differences between ICU escaping and fd's regex syntax.
+        let literal = term.utf8.map { "\\x" + String(format: "%02x", $0) }.joined()
+        return "(?i:" + literal + ")|[^\\x00-\\x7F]"
+    }
+
+    /// Reject path and extension misses before package checks and display metadata.
+    func pathMatches(_ path: String) -> Bool {
+        let q = spec.query
+        if !q.extensions.isEmpty && !q.extensions.contains(IndexQuery.fold((path as NSString).pathExtension)) { return false }
+        guard !q.paths.isEmpty else { return true }
+        let folded = IndexQuery.fold(path)
+        return q.paths.allSatisfy { folded.contains($0) }
     }
 
     func nameMatches(_ path: String) -> Bool {
+        if spec.query.terms.isEmpty && spec.query.regex == nil { return true }
         // fd terminates directory paths with a slash; NSString.lastPathComponent used to strip it.
         let trimmed = path.hasSuffix("/") ? path.dropLast() : path[...]
         let start = trimmed.lastIndex(of: "/").map { trimmed.index(after: $0) } ?? trimmed.startIndex

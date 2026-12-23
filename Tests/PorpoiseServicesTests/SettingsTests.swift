@@ -12,7 +12,7 @@ import Testing
     @Test func defaultsWhenNothingIsStored() {
         #expect(!s.allowCommandLineControl)
         #expect(!s.desktopModeEnabled && s.desktopShowMenuBarIcon && !s.desktopMonochromeMenuBarIcon)
-        #expect(!s.desktopFoldersInTabs && !s.desktopOpenMaximized)
+        #expect(!s.desktopActivateOnClick && !s.desktopFoldersInTabs && !s.desktopOpenMaximized)
         #expect(s.startup == .lastSession)
         #expect(s.showGitStatus)
         #expect(s.homeURL.path == FileManager.default.homeDirectoryForCurrentUser.path)
@@ -274,6 +274,32 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: newPlaces.path))
     }
 
+    @Test func migrationRetriesFailedCopyAndPreservesUnknownKeys() throws {
+        let scratch = try Scratch()
+        let old = try scratch.file("old.json", "[old]")
+        let blocker = try scratch.file("blocked", "occupied")
+        let destination = scratch.path("blocked/places.json")
+        let store = Settings.store
+        store.set(true, forKey: "compare.unknown")
+        store.set(true, forKey: "sync.unknown")
+        Migration.run()
+        #expect(store.bool(forKey: "compare.unknown") && store.bool(forKey: "sync.unknown"))
+        try PropertyListSerialization.data(fromPropertyList: ["oldFlag": true], format: .binary, options: 0)
+            .write(to: scratch.path("prior.plist"))
+        func attempt() {
+            Migration.run(from: scratch.path("prior").path, into: store, oldPlaces: old, newPlaces: destination)
+        }
+        attempt()
+        #expect(!store.bool(forKey: "migratedFromDolphin"))
+        #expect(store.bool(forKey: "oldFlag"))
+        store.removeObject(forKey: "oldFlag")
+        try FileManager.default.removeItem(at: blocker)
+        attempt()
+        #expect(store.bool(forKey: "migratedFromDolphin"))
+        #expect(store.object(forKey: "oldFlag") == nil)
+        #expect(scratch.read("blocked/places.json") == "[old]")
+    }
+
     @Test func migrationNeverReplacesExistingPlaces() throws {
         let scratch = try Scratch()
         let oldPlaces = try scratch.file("Dolphin/places.json", "[old]")
@@ -338,6 +364,7 @@ import Testing
         #expect(
             keys == [
                 "showGitStatus", "allowCommandLineControl", "desktopModeEnabled", "desktopShowMenuBarIcon", "desktopMonochromeMenuBarIcon",
+                "desktopEjectBadge", "desktopActivateOnClick",
                 "desktopFoldersInTabs", "desktopOpenMaximized", "startup", "homeURL", "fullPathTitle", "appLibraryView", "appLibraryIconSize",
                 "filterBar", "alwaysTabBar",
                 "tabClose", "tabStyle",

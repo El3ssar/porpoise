@@ -93,36 +93,46 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     var splitStates: [ObjectIdentifier: (size: CGSize, panel: CGFloat?)] = [:]
     var fittingPanels = false
 
-    convenience init(urls: [URL], split: [URL?] = []) {
-        self.init(window: Self.browserWindow())
-        setUpWindow()
+    convenience init(urls: [URL], split: [URL?] = [], on screen: NSScreen? = nil) {
+        self.init(window: Self.browserWindow(on: screen))
+        setUpWindow(restoringFrame: screen == nil)
         // In the given order, not each one after the current tab.
         for (i, u) in (urls.isEmpty ? [Settings.shared.homeURL] : urls).enumerated() {
             addTab(url: u, select: i == 0, split: split[safe: i] ?? nil, afterCurrent: false)
         }
-        if Settings.shared.splitViewOnStartup && !tab.isSplit { tab.openSplit() }
+        if split.isEmpty && Settings.shared.splitViewOnStartup && !tab.isSplit { tab.openSplit() }
         showTab(0)
-        if window?.frame.origin == .zero { window?.center() }
+        if screen == nil, window?.frame.origin == .zero { window?.center() }
     }
 
     /// A window showing `layout` (a restored session's window): its tabs are the only ones it ever has, so nothing
     /// else is listed or shown first. Nil when the layout can't be applied (no tabs, a newer format).
-    convenience init?(layout: WindowLayout) {
+    convenience init?(layout: WindowLayout, on screen: NSScreen? = nil) {
         guard layout.normalized != nil else { return nil }
-        self.init(window: Self.browserWindow())
-        setUpWindow()
-        applyLayout(layout, frame: true)
-        if window?.frame.origin == .zero { window?.center() }
+        self.init(window: Self.browserWindow(presentation: layout.normalized, on: screen))
+        setUpWindow(restoringFrame: screen == nil)
+        applyLayout(layout, frame: screen == nil)
+        if screen == nil, window?.frame.origin == .zero { window?.center() }
     }
 
-    private static func browserWindow() -> DolphinWindow {
-        DolphinWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 1180, height: 760),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false)
+    private static func browserWindow(presentation: WindowLayout? = nil, on screen: NSScreen? = nil) -> DolphinWindow {
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        var content = NSRect(x: 0, y: 0, width: 1180, height: 760)
+        if let screen {
+            let visible = screen.visibleFrame
+            let size = NSWindow.frameRect(forContentRect: content, styleMask: style).size
+            let saved =
+                presentation?.frame.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+                ?? NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2, width: size.width, height: size.height)
+            let maximized = presentation?.maximized ?? NSScreen.screens.contains { AppDelegate.browserFramesMatch(saved, $0.visibleFrame) }
+            let frame = AppDelegate.browserFrame(saved, maximized: maximized, on: visible)
+            content = NSWindow.contentRect(forFrameRect: frame, styleMask: style)
+                .offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+        }
+        return DolphinWindow(contentRect: content, styleMask: style, backing: .buffered, defer: false, screen: screen)
     }
 
-    private func setUpWindow() {
+    private func setUpWindow(restoringFrame: Bool = true) {
         guard let w = window else { return }
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
@@ -130,7 +140,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
         w.backgroundColor = Theme.windowBackground
         w.minSize = NSSize(width: 520, height: 320)
         w.tabbingMode = .disallowed
-        if !Settings.isTesting { w.setFrameAutosaveName("PorpoiseMainWindow") }
+        // An explicitly positioned window must never publish an old display's autosaved frame to window managers.
+        if restoringFrame {
+            if !Settings.isTesting { w.setFrameAutosaveName("PorpoiseMainWindow") }
+        } else {
+            shouldCascadeWindows = false
+        }
         w.delegate = self
         w.isRestorable = false
         w.contentView = root

@@ -1,4 +1,4 @@
-# Builds, signs and publishes a release: Porpoise-X.Y.Z.dmg plus Porpoise.dmg (the "latest" download link).
+# Build the full installer and retain the standalone DMG for existing Sparkle clients.
 # Runs when a vX.Y.Z tag is pushed, by hand from the Actions tab, or from release-on-merge.yml.
 name: Release
 on:
@@ -185,6 +185,7 @@ jobs:
 
       - name: Build the app and disk image
         env:
+          PORPOISE_FULL_INSTALLER: "1"
           PORPOISE_VERSION: ${{ steps.version.outputs.version }}
           # No debug bridge or test switches in what is shipped (checked on the disk image below).
           PORPOISE_RELEASE: '1'
@@ -206,6 +207,42 @@ jobs:
           if [ -n "$PORPOISE_BOX_CLIENT_ID" ]; then /usr/libexec/PlistBuddy -c 'Print :BoxClientSecret' build/Porpoise.app/Contents/Info.plist >/dev/null; fi
           codesign --verify --deep --strict build/Porpoise.app
           codesign -dvv build/Porpoise.app 2>&1 | grep -q "Authority=Porpoise Signing" || { echo "::error::App is not signed with Porpoise Signing"; exit 1; }
+
+      - name: Build and verify the offline drive installer
+        env:
+          GH_TOKEN: ''
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          command -v 7zz >/dev/null || brew install sevenzip
+          scripts/filesystems/make-native-installer.sh build/Porpoise.app
+          (cd build && shasum -a 256 Porpoise.pkg > Porpoise.pkg.sha256)
+
+      - name: Sign the package for standalone migration
+        if: inputs.dry_run != true
+        env:
+          SPARKLE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/ed.key"' EXIT
+          echo "$SPARKLE_KEY" > "$RUNNER_TEMP/ed.key"
+          swift scripts/sparkle-sign.swift sign "$RUNNER_TEMP/ed.key" build/Porpoise.pkg > build/Porpoise.pkg.sig
+          PUB=$(plutil -extract SUPublicEDKey raw build/Porpoise.app/Contents/Info.plist)
+          swift scripts/sparkle-sign.swift verify "$PUB" "$(cat build/Porpoise.pkg.sig)" build/Porpoise.pkg
+
+      - name: Build the standalone update with the complete installer inside
+        env:
+          PORPOISE_VERSION: ${{ steps.version.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            # A dry run publishes nothing and never needs the release update key.
+            umask 077
+            trap 'rm -f "$RUNNER_TEMP/test.key"' EXIT
+            TEST_PUB=$(swift scripts/sparkle-sign.swift generate "$RUNNER_TEMP/test.key")
+            swift scripts/sparkle-sign.swift sign "$RUNNER_TEMP/test.key" build/Porpoise.pkg > build/Porpoise.pkg.sig
+            swift scripts/sparkle-sign.swift verify "$TEST_PUB" "$(cat build/Porpoise.pkg.sig)" build/Porpoise.pkg
+          fi
+          bash scripts/filesystems/embed-drive-installer.sh
           scripts/make-dmg.sh --no-build
           cp "build/Porpoise-$PORPOISE_VERSION.dmg" build/Porpoise.dmg
           shasum -a 256 "build/Porpoise-$PORPOISE_VERSION.dmg" | tee build/SHA256SUMS.txt
@@ -245,7 +282,7 @@ jobs:
           elif [ "$OLD" != "$NEW" ]; then echo "::warning::The helper changed ($OLD -> $NEW): users approve it again on first use"
           else echo "Helper unchanged: $NEW"; fi
 
-      # In-app updates: Sparkle reads appcast.xml from the latest release and checks the disk image's EdDSA
+      # In-app updates: Sparkle reads appcast.xml from the latest release and checks each download's EdDSA
       # signature against the public key built into Porpoise (SUPublicEDKey).
       - name: Sign the update and write the feed
         if: inputs.dry_run != true
@@ -267,6 +304,9 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="v$V" -f target_commitish="$(git rev-parse HEAD)" \
               --jq .body > build/notes.md
           fi
+          python3 scripts/make-appcast.py "$V" build/Porpoise.pkg "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/Porpoise.pkg" \
+            "$(cat build/Porpoise.pkg.sig)" build/notes.md > build/packages.xml
+          xmllint --noout build/packages.xml
           python3 scripts/make-appcast.py "$V" "$DMG" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$V/Porpoise-$V.dmg" \
             "$SIG" build/notes.md > build/appcast.xml
           xmllint --noout build/appcast.xml
@@ -277,6 +317,7 @@ jobs:
           V: ${{ steps.version.outputs.version }}
         run: |
           gh release create "v$V" \
+            build/Porpoise.pkg build/Porpoise.pkg.sha256 build/packages.xml \
             "build/Porpoise-$V.dmg" build/Porpoise.dmg build/SHA256SUMS.txt build/appcast.xml build/helper-cdhash.txt \
             --target "$(git rev-parse HEAD)" --title "Porpoise $V" --notes-file build/notes.md --latest
 

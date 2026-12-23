@@ -64,6 +64,8 @@ extension DesktopWindowController {
             entry.target = self; entry.state = corner == gridPreferences.corner ? .on : .off; corners.addItem(entry)
         }
         menu.addItem(.submenu("Start Corner", icon: "view-list-icons", corners))
+        let snap = NSMenuItem.make("Snap to Grid", #selector(toggleSnapToGrid(_:)), icon: "view-grid")
+        snap.target = self; snap.state = snapsToGrid ? .on : .off; menu.addItem(snap)
         for entry in [
             NSMenuItem.make("Refresh", #selector(MainWindowController.reloadView(_:)), icon: "view-refresh"),
             .make("Disable Desktop Mode", #selector(disableMode), icon: "tab-close"),
@@ -166,6 +168,7 @@ extension DesktopWindowController {
         }
     }
     @objc func createFolder(_ sender: Any?) { createItem(.folder) }
+    @objc func newWindow(_ sender: Any?) { AppDelegate.shared.newWindow(at: model?.location ?? Settings.shared.homeURL) }
     @objc func createFile(_ sender: NSMenuItem) { if let kind = NewItemKind(rawValue: sender.tag) { createItem(kind) } }
     private func createItem(_ kind: NewItemKind) {
         guard let model else { return }

@@ -66,6 +66,8 @@ extension DriveMutationTests {
         try Data("original".utf8).write(to: source)
         let target = try await client.upload(source, parentID: "root")
         var record = DriveMutationRecord(operationID: UUID(), accountID: client.accountID, kind: "transferMove")
+        let batch = UUID()
+        record.batchID = batch; record.topLevel = true
         record.localSource = source; record.destinationFolder = root; record.fingerprint = JobJournal.Fingerprint(source)
         record.destinationURL = target.location(accountID: client.accountID).url; record.result = target; record.phase = .committed
         try client.mutationJournal.save(record)
@@ -73,6 +75,7 @@ extension DriveMutationTests {
             let job = RemoteTransferJob(
                 kind: .move, sources: [source], destination: root,
                 control: JobControl(), rule: .ask, options: .init())
+            job.cloudBatchID = batch
             job.cloudOperations = [source: record.operationID]
             return job
         }

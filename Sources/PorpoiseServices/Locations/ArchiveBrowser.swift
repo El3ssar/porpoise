@@ -35,39 +35,52 @@ public enum ArchiveBrowser {
     /// (String.hashValue changes every launch, which defeated the cache and piled up copies), and
     /// extraction happens in a temporary folder that is renamed into place only when complete, so an
     /// interrupted extraction is never mistaken for a finished one.
-    public static func extractedFolder(for item: FileItem, completion: @escaping (Result<URL, Error>) -> Void) {
-        extractedFolder(for: item, in: Settings.cachesFolder.appendingPathComponent("archives"), completion: completion)
+    public static func extractedFolder(
+        for item: FileItem, cancellation: DiskCancellation = DiskCancellation(), completion: @escaping (Result<URL, Error>) -> Void
+    ) {
+        extractedFolder(for: item, in: Settings.cachesFolder.appendingPathComponent("archives"), cancellation: cancellation, completion: completion)
     }
 
-    /// The same, with the extracted copies kept in `cache` (tests use their own folder).
-    static func extractedFolder(for item: FileItem, in cache: URL, completion: @escaping (Result<URL, Error>) -> Void) {
-        let stamp = ArchiveVersion.at(item.url)?.cacheKey ?? "missing"
-        let digest = SHA256.hash(data: Data(item.url.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-        let parent = cache.appendingPathComponent("\(digest)-\(stamp)")
-        let dir = parent.appendingPathComponent(item.name)
-        if FileManager.default.fileExists(atPath: dir.path) { completion(.success(dir)); return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            // Copies extracted from earlier versions of this archive are stale now: free their space.
-            for old in (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
-            where old.hasPrefix(digest + "-") && old != parent.lastPathComponent {
-                try? FileManager.default.removeItem(at: cache.appendingPathComponent(old))
-            }
-            let partial = parent.appendingPathComponent(".partial-\(UUID().uuidString)")
-            do {
-                try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
-                let index = try ArchiveIndex(item.url)
-                _ = try index.extract(nil, into: partial, name: "contents")
-                do {
-                    try FileManager.default.moveItem(at: partial.appendingPathComponent("contents"), to: dir)
-                } catch  where FileManager.default.fileExists(atPath: dir.path) {
-                    try? FileManager.default.removeItem(at: partial)  // extracted concurrently by another request
-                }
-                try? FileManager.default.removeItem(at: partial)
-                DispatchQueue.main.async { completion(.success(dir)) }
-            } catch {
-                try? FileManager.default.removeItem(at: partial)
-                DispatchQueue.main.async { completion(.failure(error)) }
-            }
+    // Serialize publication and retirement so an older request cannot delete a newer extraction.
+    private static let fallback = DispatchQueue(label: "app.porpoise.archive-fallback", qos: .userInitiated)
+
+    static func extractedFolder(
+        for item: FileItem, in cache: URL, cancellation: DiskCancellation = DiskCancellation(),
+        completion: @escaping (Result<URL, Error>) -> Void
+    ) {
+        fallback.async {
+            let result = Result { try extract(item, cache: cache, token: cancellation) }
+            DispatchQueue.main.async { completion(cancellation.isCancelled ? .failure(CancellationError()) : result) }
         }
+    }
+
+    private static func extract(_ item: FileItem, cache: URL, token: DiskCancellation) throws -> URL {
+        try token.check()
+        guard item.url.isFileURL, RemoteParsing.isSafeName(item.name), let version = ArchiveVersion.at(item.url) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        let digest = SHA256.hash(data: Data(item.url.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let parent = cache.appendingPathComponent("\(digest)-\(version.cacheKey)")
+        let dir = parent.appendingPathComponent(item.name, isDirectory: true)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            let partial = parent.appendingPathComponent(".partial-\(UUID().uuidString)")
+            try fm.createDirectory(at: partial, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: partial) }
+            let index = try ArchiveIndex(item.url, checkpoint: token.check)
+            _ = try index.extract(nil, into: partial, name: "contents", checkpoint: token.check)
+            try token.check()
+            guard ArchiveVersion.at(item.url) == version else { throw CocoaError(.fileReadUnknown) }
+            do { try fm.moveItem(at: partial.appendingPathComponent("contents"), to: dir) } catch  where fm.fileExists(atPath: dir.path)
+            { /* Another process published the same version. */  }
+        }
+        try token.check()
+        let info = try dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard info.isDirectory == true, info.isSymbolicLink != true, ArchiveVersion.at(item.url) == version else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        // Earlier versions opened these folders for editing. Never delete an
+        // older folder on the assumption that it still contains only our files.
+        return dir
     }
 }

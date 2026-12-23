@@ -20,6 +20,7 @@ public struct CloudTransferReceipt: Codable, Sendable {
     public var snapshot: CloudTransferSnapshot?
     public var fingerprint: JobJournal.Fingerprint?
     public var digest: String?
+    var dropboxPath: String?
     public var sourceRemoved = false
     public init(
         url: URL, snapshot: CloudTransferSnapshot? = nil, fingerprint: JobJournal.Fingerprint? = nil, digest: String? = nil,
@@ -44,6 +45,7 @@ public struct CloudTransferRecord: CloudJournalRecord, Sendable {
     public var source: URL
     public var destinationFolder: URL
     public var topLevel = false
+    var shares: [ShareBinding]?
     public var sourceAccount: String?
     public var destinationAccount: String?
     public var sourceSnapshot: CloudTransferSnapshot?
@@ -54,6 +56,9 @@ public struct CloudTransferRecord: CloudJournalRecord, Sendable {
     public var downloadOperationID: UUID?
     public var targetURL: URL?
     public var receipt: CloudTransferReceipt?
+    public var dropboxReplacing: Bool?
+    public var dropboxReplacement: URL?
+    public var dropboxExpectedRevision: String?
     public var native = false
     public var skipped = false
     public var skippedIdentical = false
@@ -98,8 +103,12 @@ public final class CloudTransferJournal: @unchecked Sendable {
     private init(folder: URL) { self.folder = folder; storage = CloudJournal(folder: folder) }
     static func at(_ folder: URL, legacy: ((UUID?) throws -> [CloudTransferRecord])? = nil) -> CloudTransferJournal {
         registryLock.withLock {
-            let key = folder.standardizedFileURL.path
-            let journal = registry[key] ?? CloudTransferJournal(folder: URL(fileURLWithPath: key, isDirectory: true)); registry[key] = journal
+            // Foundation changes the spelling of /private/var paths once the
+            // directory exists. The same store must keep a single claim lock.
+            let path = folder.standardizedFileURL.path
+            let key = path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
+            let journal = registry[key] ?? CloudTransferJournal(folder: URL(fileURLWithPath: key, isDirectory: true))
+            registry[key] = journal
             if let legacy { journal.lock.withLock { journal.legacy = legacy } }
             return journal
         }
@@ -143,6 +152,28 @@ public final class CloudTransferJournal: @unchecked Sendable {
         }
     }
     public func all() throws -> [CloudTransferRecord] { try importLegacy(); return try storage.all() }
+    #if DEBUG
+    var observeReplacement: ((CloudTransferRecord, URL) throws -> Void)? {
+        get { storage.afterReplace }
+        set { storage.afterReplace = newValue }
+    }
+    #endif
+
+    func reviews() throws -> [CloudJournal<CloudTransferRecord>.Snapshot] {
+        try importLegacy()
+        return try storage.snapshots()
+    }
+
+    func retire(_ reviewed: CloudJournal<CloudTransferRecord>.Snapshot) throws {
+        try Self.registryLock.withLock {
+            var record = reviewed.record
+            guard !Self.active.values.contains(where: { $0.operation == record.operationID || $0.operation == record.batchID })
+            else { throw CloudJournalError.busy }
+            record.phase = .done
+            try storage.replace(reviewed, with: record)
+        }
+    }
+
     func forget(account: String) throws {
         for record in try storage.all()
         where [record.sourceAccount, record.destinationAccount].compactMap({ $0 }).contains(where: { Self.matches(account, $0) }) {

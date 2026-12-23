@@ -19,6 +19,20 @@ protocol CloudStagedDownloadJournal: Sendable {
 
 /// Owns private bytes and durable checkpoints; providers supply identity, transport and final revision checks.
 enum CloudStagedDownload {
+    /// A transport interruption can leave durable ranges worth resuming. A complete
+    /// but unverified response must be fetched again, even if its length matches.
+    static func canResume<J: CloudStagedDownloadJournal>(
+        _ operation: UUID, journal: J, total: Int64?, after error: Error
+    ) -> Bool {
+        guard
+            error is URLError || (error as? DriveError) == .offline || (error as? DropboxError) == .offline
+                || (error as? CloudContentError) == .offline,
+            let total, let record = try? journal.load(operation), !record.stagedComplete,
+            record.offset > 0, record.offset < total
+        else { return false }
+        return true
+    }
+
     /// A caller with no recovery contract owns its temporary operation until the consumed copy is published.
     static func consume<J: CloudStagedDownloadJournal, Value>(
         journal: J, download: (UUID) async throws -> URL, using consume: (URL) throws -> Value

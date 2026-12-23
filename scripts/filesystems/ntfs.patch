@@ -1,0 +1,101 @@
+--- a/src/ntfs-3g_common.c
++++ b/src/ntfs-3g_common.c
+@@ -622 +622,3 @@
+-				if (!ntfs_realpath_canonicalize(optarg,
++				if (!strcmp(optarg, "/dev/fd/0"))
++					strcpy(popts->device, optarg);
++				else if (!ntfs_realpath_canonicalize(optarg,
+--- a/src/ntfs-3g.c
++++ b/src/ntfs-3g.c
+@@ -615,0 +616 @@ ntfs_macfuse_setcrtime
++	if (ctx->ro) return -EROFS;
+@@ -636,0 +638 @@ ntfs_macfuse_setbkuptime
++	if (ctx->ro) return -EROFS;
+@@ -657,0 +660 @@ ntfs_macfuse_setchgtime
++	if (ctx->ro) return -EROFS;
+@@ -1469,0 +1473 @@ ntfs_fuse_open
++	if (ctx->ro && ((fi->flags & O_ACCMODE) != O_RDONLY || (fi->flags & (O_TRUNC | O_CREAT | O_APPEND)))) return -EROFS;
+@@ -1649,0 +1654 @@ ntfs_fuse_write
++	if (ctx->ro) return -EROFS;
+@@ -1713,2 +1718,2 @@ ntfs_fuse_write
+-	if (ntfs_inode_close(ni))
+-		set_fuse_error(&res);
++	if (ntfs_inode_close(ni) && res >= 0)
++		res = errno ? -errno : -EIO;
+@@ -1903,0 +1909 @@ ntfs_fuse_truncate
++	if (ctx->ro) return -EROFS;
+@@ -1909,0 +1916 @@ ntfs_fuse_ftruncate
++	if (ctx->ro) return -EROFS;
+@@ -1919,0 +1927 @@ ntfs_fuse_chmod
++	if (ctx->ro) return -EROFS;
+@@ -1964,0 +1973 @@ ntfs_fuse_chown
++	if (ctx->ro) return -EROFS;
+@@ -2015,0 +2025 @@ ntfs_fuse_access
++	if (ctx->ro && (type & W_OK)) return -EROFS;
+@@ -2336,0 +2347 @@ ntfs_fuse_mknod
++	if (ctx->ro) return -EROFS;
+@@ -2343,0 +2355 @@ ntfs_fuse_create_file
++	if (ctx->ro) return -EROFS;
+@@ -2348,0 +2361 @@ ntfs_fuse_symlink
++	if (ctx->ro) return -EROFS;
+@@ -2356,0 +2370 @@ ntfs_fuse_link
++	if (ctx->ro) return -EROFS;
+@@ -2549,0 +2564 @@ ntfs_fuse_unlink
++	if (ctx->ro) return -EROFS;
+@@ -2680,0 +2696 @@ ntfs_fuse_rename
++	if (ctx->ro) return -EROFS;
+@@ -2753,0 +2770 @@ ntfs_fuse_mkdir
++	if (ctx->ro) return -EROFS;
+@@ -2761,0 +2779 @@ ntfs_fuse_rmdir
++	if (ctx->ro) return -EROFS;
+@@ -2770,0 +2789 @@ ntfs_fuse_utimens
++	if (ctx->ro) return -EROFS;
+@@ -2827,0 +2847 @@ ntfs_fuse_utime
++	if (ctx->ro) return -EROFS;
+@@ -2923,0 +2944 @@ ntfs_fuse_ioctl
++	if (ctx->ro) return -EROFS;
+@@ -3441,0 +3463 @@ ntfs_fuse_setxattr
++	if (ctx->ro) return -EROFS;
+@@ -3682,0 +3705 @@ ntfs_fuse_removexattr
++	if (ctx->ro) return -EROFS;
+@@ -3905,0 +3929 @@
++static int volume_close_failed;
+@@ -3934,2 +3959,4 @@
+-	if (ntfs_umount(ctx->vol, FALSE))
+-		ntfs_log_perror("Failed to close volume %s", opts.device);
++	if (ntfs_umount(ctx->vol, FALSE)) {
++		volume_close_failed = 1;
++		ntfs_log_perror("Failed to close volume %s", opts.device);
++	}
+@@ -4031,3 +4053,0 @@
+-	else
+-		if (!ctx->hiberfile)
+-			flags |= NTFS_MNT_MAY_RDONLY;
+@@ -4444 +4464 @@
+-	if (S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
++	if (strcmp(opts.device, "/dev/fd/0") && S_ISBLK(sbuf.st_mode) && (fstype != FSTYPE_FUSE))
+@@ -4579 +4602 @@
+-	fuse_loop(fh);
++	int loop_failed = fuse_loop(fh);
+@@ -4581 +4604 @@
+-	err = 0;
++	err = loop_failed ? 1 : 0;
+@@ -4601 +4624 @@
+-	return err;
++	return err ? err : volume_close_failed;
+--- a/libntfs-3g/volume.c
++++ b/libntfs-3g/volume.c
+@@ -1286,0 +1287,4 @@
++		if (vol->flags & VOLUME_IS_DIRTY) {
++			errno = EIO;
++			goto error_exit;
++		}
+--- a/libntfs-3g/unix_io.c
++++ b/libntfs-3g/unix_io.c
+@@ -127 +127,2 @@
+-	if (stat(dev->d_name, &sbuf)) {
++	int inherited = !strcmp(dev->d_name, "/dev/fd/0");
++	if (inherited ? fstat(0, &sbuf) : stat(dev->d_name, &sbuf)) {
+@@ -143 +144 @@
+-	*(int*)dev->d_private = open(dev->d_name, flags);
++	*(int*)dev->d_private = inherited ? dup(0) : open(dev->d_name, flags);

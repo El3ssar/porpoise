@@ -325,7 +325,7 @@ public final class CloudAccounts {
     public func connect(
         _ provider: CloudProvider, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<CloudAccount, CloudConnectError>) -> Void
     ) -> () -> Void {
-        guard let backend, provider.isAvailable else {
+        guard let backend, provider.descriptor.canConnectInProduction else {
             done(.failure(.failed("\(provider.title) isn’t available yet.")))
             return {}
         }
@@ -335,7 +335,9 @@ public final class CloudAccounts {
     public func signInAgain(_ id: String, openBrowser: @escaping (URL) -> Void, done: @escaping (Result<Void, CloudConnectError>) -> Void)
         -> () -> Void
     {
-        guard let backend else { done(.failure(.failed("Not connected."))); return {} }
+        guard let account = accounts.first(where: { $0.id == id }), account.provider.descriptor.canConnectInProduction,
+            let backend
+        else { done(.failure(.failed("Not connected."))); return {} }
         return backend.signInAgain(id, openBrowser: openBrowser, done: done)
     }
 
@@ -363,6 +365,7 @@ public final class CloudAccounts {
     public func ancestors(of url: URL) -> [URL] { backend?.ancestors(of: url) ?? [] }
 
     public func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) {
+        if let service = CloudProviderDescriptor.linkProvider(text), !service.canConnectInProduction { done(.noAccess); return }
         guard Self.looksLikeLink(text), let backend else { done(.notALink); return }
         backend.resolveLink(text, done: done)
     }

@@ -46,25 +46,45 @@ final class LocalSource: LocationContentSource {
         DispatchQueue.global(qos: .userInitiated).async {
             let cancelled = { cancellation.isCancelled }
             var listing = LocationListing()
+            func offline() {
+                DispatchQueue.main.async {
+                    guard !cancelled() else { return }
+                    var result = LocationListing(part: .end)
+                    result.error = .provider("This share is offline. Reconnect it to refresh this folder.")
+                    deliver(result)
+                }
+            }
+            guard let generation = FileOperationsController.shareReadGeneration(folder) else { offline(); return }
+            func valid() -> Bool { FileOperationsController.shareReadGeneration(folder) == generation }
             let before = LocalFolderIdentity.read(folder)
+            guard valid(), FileOperationsController.allowsShareRead(folder, kind: "list") else { offline(); return }
             do { listing.items = try DirectoryLister.list(folder, cancelled: cancelled) } catch {
                 if cancelled() { return }
+                guard valid() else { offline(); return }
                 listing.error = Self.error(error, folder)
             }
+            guard valid() else { offline(); return }
             listing.vanished = listing.error != nil && folder.isFileURL && !FileManager.default.fileExists(atPath: folder.path)
             var kids: [URL: [FileItem]] = [:]
             for e in expanded {
                 if cancelled() { return }
+                guard valid(), FileOperationsController.allowsShareRead(e, kind: "list") else { offline(); return }
                 kids[e] = (try? DirectoryLister.list(e, cancelled: cancelled)) ?? []
             }
             if cancelled() { return }
             listing.children = kids
             let urls = listing.items.map(\.url) + kids.values.flatMap { $0.map(\.url) }
+            guard valid() else { offline(); return }
             let keys = FilePath.keys(urls, cancelled: cancelled)
             guard !cancelled() else { return }
             listing.entryKeys = Dictionary(zip(urls, keys), uniquingKeysWith: { first, _ in first })
+            guard valid() else { offline(); return }
             if listing.error == nil, let before, before == LocalFolderIdentity.read(folder) { listing.localIdentity = before }
-            DispatchQueue.main.async { deliver(listing) }
+            DispatchQueue.main.async {
+                guard !cancelled() else { return }
+                guard valid(), expanded.allSatisfy({ FileOperationsController.allowsShareRead($0) }) else { offline(); return }
+                deliver(listing)
+            }
         }
         return LocationLoad { cancellation.cancel() }
     }
@@ -73,7 +93,7 @@ final class LocalSource: LocationContentSource {
         let cancellation = DiskCancellation()
         DispatchQueue.global(qos: .userInitiated).async {
             guard !cancellation.isCancelled else { return }
-            let matches = LocalFolderIdentity.read(folder) == identity
+            let matches = FileOperationsController.allowsShareRead(folder) && LocalFolderIdentity.read(folder) == identity
             DispatchQueue.main.async {
                 guard !cancellation.isCancelled else { return }
                 completion(matches)

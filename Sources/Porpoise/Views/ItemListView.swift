@@ -36,6 +36,10 @@ class ItemListView: NSView {
     /// Details and Columns: one item per row, which never reflow when the view is resized or zoomed.
     var isRowList: Bool { mode == .details || mode == .columns }
     var accessibleItems: [URL: ItemAccessibilityElement] = [:]
+    var pendingAccessibilityFocus: URL?
+    #if PORPOISE_TEST_HOOKS
+    var postFocusForTesting: ((ItemAccessibilityElement, NSAccessibility.Notification) -> Void)?
+    #endif
 
     // MARK: Layout output (+Layout)
 
@@ -74,15 +78,18 @@ class ItemListView: NSView {
         }
     }
     var compactTextPreparation: CompactTextPreparation?
+    var isComputingLayout = false
     var compactMetadataChangedWhilePreparing = false
     var isPreparingCompact: Bool { mode == .compact && compactTextPreparation != nil }
     /// Geometry may arrive after a Back restoration or a type-ahead selection.
     var compactPendingScroll: CGPoint?
+    /// The clip before measurement shrank the document. An explicit request, even zero, takes precedence.
+    var compactLayoutOrigin: CGPoint?
     var compactPendingScrollItem: URL?
     var compactPendingAnchor: (url: URL, offset: CGPoint)?
     var compactPendingRename: (url: URL, userActions: Int)?
     var onCompactLayoutReady: (() -> Void)?
-    var scrollOriginForRestoration: CGPoint { compactPendingScroll ?? visibleRect.origin }
+    var scrollOriginForRestoration: CGPoint { compactPendingScroll ?? compactLayoutOrigin ?? visibleRect.origin }
     struct CompactTextMeasurement {
         var revision: UInt64
         let roles: [ItemRole]
@@ -116,6 +123,10 @@ class ItemListView: NSView {
     var rubberBaseSelection: Set<URL> = []
     /// The drag this view started includes a disk (it can't be moved).
     var draggingVolumes = FileDragSource.DraggedVolumes.none
+    /// The item the drag this view started was picked up by: a desktop drop puts it under the pointer.
+    var dragAnchor: URL?
+    /// Items not drawn and not hit: desktop icons lifted off the desktop by a drag leave a hole until it ends.
+    var hiddenItems: Set<Int> = []
     /// The item a press is on: by URL, since a reload during the press can move the rows.
     var mouseDownURL: URL?
     var mouseDownPoint: CGPoint = .zero
@@ -238,6 +249,9 @@ class ItemListView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Drawn after the items (the desktop's fading names of icons lifted off it).
+    func drawOverlays() {}
+
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
         zoomCommitTimer?.invalidate()
@@ -269,8 +283,13 @@ class ItemListView: NSView {
     }
 
     override func scroll(_ point: NSPoint) {
-        guard !isPreparingCompact else { compactPendingScroll = point; return }
-        super.scroll(point)
+        guard isPreparingCompact else { return super.scroll(point) }
+        // Committing a pinch replays the pre-layout origin. Keep its original priority.
+        if committingZoom {
+            compactLayoutOrigin = point
+        } else {
+            compactPendingScroll = point
+        }
     }
 
     override var isFlipped: Bool { true }
