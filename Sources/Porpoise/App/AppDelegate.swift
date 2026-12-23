@@ -504,10 +504,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             })
         desktopWindowObservations.append(
-            center.addObserver(forName: MainActor.assumeIsolated { DesktopModeController.changed }, object: nil, queue: .main) { [weak self] _ in
+            center.addObserver(forName: MainActor.assumeIsolated { DesktopModeController.changed }, object: nil, queue: .main) {
+                [weak self] notification in
                 MainActor.assumeIsolated {
-                    self?.updateDesktopActivationPolicy()
-                    self?.scheduleDesktopActivation()
+                    // Settings already handles desktop mode changes. Only desktop menus depend
+                    // on whether this controller could actually create its surfaces.
+                    guard let self, notification.object as? DesktopModeController === self.desktopMode,
+                        Settings.shared.desktopActivateOnClick
+                    else { return }
+                    self.updateDesktopActivationPolicy()
+                    self.scheduleDesktopActivation()
                 }
             })
         desktopWorkspaceObservation = NSWorkspace.shared.notificationCenter.addObserver(
