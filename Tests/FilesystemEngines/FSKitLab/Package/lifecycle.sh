@@ -63,7 +63,7 @@ case "${0##*/}" in
         done
         user=$(stat -f %u /dev/console)
         if [[ $user -ge 501 ]]; then
-            launchctl asuser "$user" sudo -n -u "#$user" -- /usr/bin/open "$helper/Porpoise Drive Setup.app" ||
+            launchctl asuser "$user" sudo -n -u "#$user" -- /usr/bin/open "$helper/Porpoise Drive Setup.app" --args --initialize-provider ||
                 echo "Open Porpoise Drive Setup to review file system extensions." >&2
         fi
         ;;

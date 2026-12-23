@@ -24,7 +24,13 @@ case "${0##*/}" in
         [[ ! -e "$helper" && ! -e '/Applications/Porpoise Drivers' && ! -e /Applications/Porpoise.app ]] || exit 11
         echo 'Removed package and both services'
         exit 0 ;;
-    Setup.command) exec open "$helper/Porpoise Drive Setup.app" ;;
+    Setup.command)
+        if external=$(diskutil list external physical) &&
+            [[ $(grep -c '^/dev/disk' <<<"$external") == 1 && $external == *PORPOISEPROBE* ]]; then
+            exec open "$helper/Porpoise Drive Setup.app" --args --initialize-provider
+        fi
+        exec open "$helper/Porpoise Drive Setup.app" ;;
+
     Status.command) ;;
     *) exit 2 ;;
 esac

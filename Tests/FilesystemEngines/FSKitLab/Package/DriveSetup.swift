@@ -53,7 +53,9 @@ struct DriveSetup {
             case "last exit code = 11", "last exit code = 12":
                 return "The last mount could not be verified. Check the extension and eject the test disk."
             case "last exit code = 21":
-                return "macOS denied the last drive access. Review drive-service in Privacy & Security, then reconnect the test disk."
+                return "macOS denied the last drive access."
+                    + " After upgrading, remove the old drive-service entry from Full Disk Access"
+                    + " and add /Library/PrivilegedHelperTools/app.porpoise.lab.drives/drive-service again in this VM. Then reconnect the test disk."
             case "last exit code = 23":
                 return "The disk failed verification after read-only access ended. Eject it and check the original image."
             case "last exit code = 19":
@@ -68,6 +70,52 @@ struct DriveSetup {
                 return "Could not confirm the last service operation. Check the test disk."
             }
         } catch { return "Could not verify the background service." }
+    }
+
+    // ExtBridge creates its per-user defaults only on first launch. Let the
+    // signed app do this itself, without changing any existing preferences.
+    @MainActor
+    static func initializeProvider() async -> Bool {
+        var model = [CChar](repeating: 0, count: 128)
+        var size = model.count
+        guard sysctlbyname("hw.model", &model, &size, nil, 0) == 0,
+            String(cString: model).hasPrefix("VirtualMac")
+        else { return false }
+        let url = URL(fileURLWithPath: directory + "ExtBridge.app")
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = [
+            "--verify", "--strict", "--deep", "--arch", "arm64",
+            #"-R=anchor apple generic and cdhash H"9c4e465ace25a41abdd4b058b5894317abcf2faf""#, url.path,
+        ]
+        do {
+            try verify.run()
+            verify.waitUntilExit()
+            guard verify.terminationStatus == 0, url.resolvingSymlinksInPath().path == url.path,
+                let id = Bundle(url: url)?.bundleIdentifier,
+                NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
+            else { return false }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.hides = true
+            config.arguments = ["--login"]
+            config.createsNewApplicationInstance = true
+            let instance = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+            guard instance.bundleURL?.path == url.path else { return false }
+            for _ in 0..<100 {
+                if instance.isFinishedLaunching { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let launched = instance.isFinishedLaunching
+            // Launch completion does not prove that first-run preferences were saved.
+            if launched { try? await Task.sleep(for: .seconds(6)) }
+            guard instance.terminate() else { return false }
+            for _ in 0..<50 {
+                if instance.isTerminated { return launched }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        } catch { return false }
+        return false
     }
 
     @MainActor
@@ -89,6 +137,9 @@ struct DriveSetup {
             }
             try? await Task.sleep(for: .milliseconds(300))
         }
+        let initialize = CommandLine.arguments.dropFirst().elementsEqual(["--initialize-provider"])
+        var initialized = true
+        if initialize { initialized = await initializeProvider() }
         for _ in 0..<12 {
             var ready = true
             var lines: [String] = []
@@ -119,6 +170,11 @@ struct DriveSetup {
             } catch {
                 ready = false
                 lines = ["Could not read the file system extension settings."]
+            }
+            if !initialized {
+                lines.append("Could not confirm ext4 initialization. Disconnect test disks and run Setup.command again.")
+            } else if initialize {
+                lines.append("Verify ext4 write access with a disposable test disk. Launching the provider alone cannot confirm it.")
             }
             for (format, _, _) in expected {
                 let status = await serviceStatus(format)

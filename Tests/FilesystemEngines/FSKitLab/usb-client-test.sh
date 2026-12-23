@@ -14,6 +14,20 @@ clang -target arm64-apple-macos15.4 -Wall -Wextra -Werror -DPORPOISE_PACKAGE_TRI
     "$src/ImageVerificationTest.c" -o image-test
 ./image-test
 swiftc -parse-as-library -target arm64-apple-macos15.4 "$src/Package/DriveSetup.swift" -o setup-check
+# Only the bounded file and lock checks run here. Never fill a host volume.
+mkdir -p replacements/Workload
+(
+    cd replacements/Workload
+    printf 'Porpoise synthetic payload\n' >"../Foundation document.bin"
+    perl -e 'require shift; exercise();' "$src/USBWorkload.pl"
+    printf 'space restored' >recovered
+    python3 -B "$src/verify_workload.py" ..
+    ln -s missing fill
+    if python3 -B "$src/verify_workload.py" .. 2>/dev/null; then exit 1; fi
+    unlink fill
+    printf 'wrong' >document-1
+    if python3 -B "$src/verify_workload.py" .. 2>/dev/null; then exit 1; fi
+)
 mkdir client-test
 cd client-test
 # Only the function, never the guest launcher or its administrator command.

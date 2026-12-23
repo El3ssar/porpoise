@@ -119,7 +119,11 @@ static int verifyImage(const char *path, size_t size, const char *pin, bool excl
     unsigned char data[65536], digest[CC_SHA256_DIGEST_LENGTH];
     ok = ok && CC_SHA256_Init(&hash);
     for (size_t i = 0; ok && i < size; i += sizeof data) {
-        ssize_t count = pread(fd, data, sizeof data, i);
+        // FSKit may hold the mounted partition device busy. For the preflight
+        // read its exact bytes through the already hash-pinned MBR layout.
+        // After release both device nodes must pass exclusive verification.
+        off_t base = !exclusive && size == (64 << 20) ? 1048576 : 0;
+        ssize_t count = pread(fd, data, sizeof data, base + i);
         if (count != sizeof data) {
             int failure = count < 0 ? readFailure(errno) : IMAGE_UNREADABLE;
             close(fd);
@@ -141,7 +145,12 @@ static int verifyImages(const char *whole, const char *dev, bool exclusive, Imag
     const char *seed = ntfs ? "8a72c4bbdfbd028927415e1bb9878459a2229766bb770ceb8bdfc6f63059e8e5"
                             : "ef96dd97f9e4e2a241c5c2875d7836b0c27937fd9cf3186777c375032c4d0add";
     int result = reader(whole, 68 << 20, framed, exclusive);
-    return result ? result : reader(dev, 64 << 20, seed, exclusive);
+    return result ? result : reader(exclusive ? dev : whole, 64 << 20, seed, exclusive);
+}
+
+static int verifyAfterRelease(const char *whole, const char *dev, ImageReader reader) {
+    int result = verifyImages(whole, dev, true, reader);
+    return result && ntfs ? 23 : result;
 }
 
 static char uidEnv[64], gidEnv[64], userEnv[256];
@@ -356,10 +365,10 @@ int main(int argc, char **argv) {
     snprintf(whole, sizeof whole, "/dev/%s", DADiskGetBSDName(parent));
     snprintf(dev, sizeof dev, "/dev/%s", partition);
     if (snprintf(expected, sizeof expected, "%ss1", whole) >= (int)sizeof expected || strcmp(expected, dev)) return 7;
-    int result = verifyImages(whole, dev, true, verifyImage);
+    int result = verifyAfterRelease(whole, dev, verifyImage);
     // After release a failed exclusive check means the media is no longer
     // trusted. Do not select any driver for it, even for an automatic retry.
-    if (result) return ntfs ? 23 : result;
+    if (result) return result;
     const char *point = ntfs ? "/Volumes/PorpoiseWindows" : "/Volumes/PorpoiseExt";
     const char *fs = ntfs ? "volisle" : "extbridge";
     const char *options = ntfs ? "volisle-rw,nodev,nosuid,noexec" : "nodev,nosuid,noexec";

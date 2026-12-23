@@ -99,10 +99,12 @@ done
 for name in NTFS Ext4USB; do
     install -m 755 "$src/../USB.command" "$name.command"
 done
+install -m 755 "$src/Stress.command" Stress.command
+install -m 644 "$src/../USBWorkload.pl" USBWorkload.pl
 for cmd in *.command; do bash -n "$cmd"; done
-shasum -a256 *.command visible-volume Porpoise-Lab.pkg >checksums
+shasum -a256 *.command USBWorkload.pl visible-volume Porpoise-Lab.pkg >checksums
 bsdtar --format iso9660 --options iso9660:volume-id=PORPOISEPROBE -cf ../Candidate.iso \
-    *.command visible-volume Porpoise-Lab.pkg checksums
+    *.command USBWorkload.pl visible-volume Porpoise-Lab.pkg checksums
 mkdir ../readback
 bsdtar -xf ../Candidate.iso -C ../readback
 (cd ../readback && shasum -a256 -c checksums)
