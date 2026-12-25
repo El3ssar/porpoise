@@ -48,6 +48,46 @@ private final class RiskUI: FileOperationsUI {
         return controller
     }
 
+    @Test func ordinaryCopiesSkipMoveProbesButKeepDestinationChecks() async throws {
+        let scratch = try Scratch(), file = try scratch.file("src/a", "first")
+        let tree = try scratch.folder("src/tree"), folder = try scratch.folder("dst")
+        try scratch.file("src/tree/b", "second")
+        let ui = ScriptedUI(), c = controller(ui, scratch)
+        let checks = Locked<[String]>([])
+        c.transferProbe.writable = { url in
+            checks.change { $0.append(url.path) }
+            return true
+        }
+        let copied = try await c.perform(.copy, [file, tree], to: folder)
+        #expect(copied.count == 2 && scratch.read("dst/a") == "first" && scratch.read("dst/tree/b") == "second")
+        #expect(!checks.value.contains(file.deletingLastPathComponent().path))
+        #expect(checks.value.filter { $0 == folder.path }.count > 2)
+        let activity = try #require(c.activities.last)
+        try #require(activity.transferNotices.count == 2)
+        #expect(activity.transferNotices.allSatisfy { $0.canProceed && !$0.canRemoveOriginal && !$0.verificationAvailable })
+
+        // The default inspection used by administrator batches still checks the entire tree.
+        let probe = TransferProbe()
+        let target = folder.appendingPathComponent("another")
+        #expect(probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
+        try #require(mkfifo(scratch.path("src/tree/pipe").path, 0o600) == 0)
+        #expect(!probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
+    }
+
+    @Test func cachedReviewTracksLateConflictAndMetadataDecisions() throws {
+        let scratch = try Scratch(), file = try scratch.file("src/a", "original"), folder = try scratch.folder("dst")
+        let activity = Activity(kind: .copy, sources: [file], destination: folder, job: nil)
+        activity.transferNotices = [TransferProbe().inspect(.copy, file, folder.appendingPathComponent("a"), forFileJob: true)]
+        let initial = try #require(activity.transferNoticeText)
+        #expect(activity.transferNoticeText == initial)
+        activity.transferNotices[0].replacing = true
+        #expect(activity.transferNoticeText?.contains("Replace the existing item") == true)
+        activity.transferNotices[0].metadataAtRisk = true
+        #expect(activity.transferNoticeText?.contains("may lose metadata") == true)
+        activity.transferNotices = []
+        #expect(activity.transferNoticeText == nil)
+    }
+
     @Test func verifiedMovePublishesConsequencesBeforeWriting() async throws {
         let scratch = try Scratch(), source = try scratch.file("src/a", "original"), folder = try scratch.folder("dst")
         let ui = ScriptedUI(), c = controller(ui, scratch)

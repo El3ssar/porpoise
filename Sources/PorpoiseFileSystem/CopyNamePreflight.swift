@@ -16,44 +16,75 @@ public enum CopyNamePreflight {
         _ source: URL, to target: URL, siblings: [URL], cancellation: DiskCancellation = DiskCancellation(),
         excluded: (URL) -> Bool = { _ in false }
     ) throws {
-        guard isPackedMetadataVolume(target.deletingLastPathComponent()) else { return }
-        func context(_ siblings: [URL]) throws -> (names: Set<String>, userSidecars: [String: String]) {
-            var names: Set<String> = []
-            var userSidecars: [String: String] = [:]
+        try Selection(siblings).validateCopy(source, to: target, cancellation: cancellation, excluded: excluded)
+    }
+
+    /// Scoped to one serial job or one directory traversal. Only selected URL names are
+    /// immutable. Recheck volume type, exclusions and matching sidecar contents on each use.
+    final class Selection {
+        private let siblings: [URL]
+        private var byName: [String: [URL]]?
+
+        init(_ siblings: [URL]) { self.siblings = siblings }
+
+        func validateCopy(
+            _ source: URL, to target: URL, cancellation: DiskCancellation, excluded: (URL) -> Bool = { _ in false }
+        ) throws {
+            guard isPackedMetadataVolume(target.deletingLastPathComponent()) else { return }
+            try validatePackedCopy(source, to: target, cancellation: cancellation, excluded: excluded)
+        }
+
+        private func index(cancellation: DiskCancellation) throws -> [String: [URL]] {
+            if let byName { return byName }
+            var names: [String: [URL]] = [:]
+            names.reserveCapacity(siblings.count)
             for sibling in siblings {
                 try cancellation.check()
-                if excluded(sibling) { continue }
-                let name = sibling.exactFileName
-                let key = nameKey(name)
-                names.insert(key)
-                if name.hasPrefix("._"), !CopyVerification.isGeneratedAppleDouble(sibling) { userSidecars[key] = name }
+                names[nameKey(sibling.exactFileName), default: []].append(sibling)
             }
-            return (names, userSidecars)
+            byName = names
+            return names
         }
-        func walk(_ source: URL, _ target: URL, names: Set<String>, userSidecars: [String: String], displayParent: String) throws {
+
+        func validatePackedCopy(
+            _ source: URL, to target: URL, cancellation: DiskCancellation = DiskCancellation(),
+            excluded: (URL) -> Bool = { _ in false }, displayParent: String = "",
+            isGenerated: (URL) -> Bool = CopyVerification.isGeneratedAppleDouble
+        ) throws {
             try cancellation.check()
             if excluded(source) { return }
+            let names = try index(cancellation: cancellation)
             let name = target.exactFileName
-            let generated = source.exactFileName.hasPrefix("._") && CopyVerification.isGeneratedAppleDouble(source)
+            let generated = source.exactFileName.hasPrefix("._") && isGenerated(source)
             let key = nameKey(name)
-            if name.hasPrefix("._"), !generated, names.contains(String(key.dropFirst(2))) { throw reserved(name, parent: displayParent) }
-            if let sidecar = userSidecars["._" + key] { throw reserved(sidecar, parent: displayParent) }
+            if name.hasPrefix("._"), !generated, let counterparts = names[String(key.dropFirst(2))] {
+                for counterpart in counterparts {
+                    try cancellation.check()
+                    if !excluded(counterpart) { throw reserved(name, parent: displayParent) }
+                }
+            }
+            if let candidates = names["._" + key] {
+                for sidecar in candidates.reversed() {
+                    try cancellation.check()
+                    if !excluded(sidecar), sidecar.exactFileName.hasPrefix("._"), !isGenerated(sidecar) {
+                        throw reserved(sidecar.exactFileName, parent: displayParent)
+                    }
+                }
+            }
             try check(target, generatedSource: generated, displayParent: displayParent)
             var info = stat()
             guard lstat(source.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             guard info.st_mode & S_IFMT == S_IFDIR else { return }
             let all = try CopyVerification.directoryNames(source.path)
             let children = CopyVerification.contentNames(all, at: source).map { source.appendingPathComponent($0) }
-            let next = try context(children)
+            let next = Selection(children)
             let childParent = displayParent.isEmpty ? source.exactFileName : displayParent + "/" + source.exactFileName
             for child in children {
-                try walk(
-                    child, target.appendingPathComponent(child.exactFileName), names: next.names, userSidecars: next.userSidecars,
-                    displayParent: childParent)
+                try next.validatePackedCopy(
+                    child, to: target.appendingPathComponent(child.exactFileName), cancellation: cancellation,
+                    excluded: excluded, displayParent: childParent, isGenerated: isGenerated)
             }
         }
-        let initial = try context(siblings)
-        try walk(source, target, names: initial.names, userSidecars: initial.userSidecars, displayParent: "")
     }
 
     private static func check(_ target: URL, generatedSource: Bool, displayParent: String = "") throws {
@@ -78,7 +109,7 @@ public enum CopyNamePreflight {
     private static func nameKey(_ name: String) -> String {
         name.folding(options: .caseInsensitive, locale: nameLocale)
     }
-    private static func isPackedMetadataVolume(_ folder: URL) -> Bool {
+    static func isPackedMetadataVolume(_ folder: URL) -> Bool {
         guard folder.isFileURL else { return false }
         var volume = statfs()
         guard statfs(folder.path, &volume) == 0 else { return false }

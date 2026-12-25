@@ -182,8 +182,9 @@ public enum PhysicalTreeScanner {
                         if returned.commonattr & attrgroup_t(ATTR_CMN_FILEID) != 0 { inode = try read(UInt64.self) }
                         if returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 { allocated = try read(Int64.self) }
                         if returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 { size = try read(Int64.self) }
-                        let url = folder.appendingPathComponent(name)
-                        if inode == 0 || device == 0 || kind == 0 {
+                        let url = folder.appendingPathComponent(name, isDirectory: kind == 2)
+                        let missingLength = kind == 1 && returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) == 0
+                        if inode == 0 || device == 0 || kind == 0 || (strict && missingLength) {
                             if strict {
                                 items.append((name, try self.entry(url)))
                             } else if let fallback = try? self.entry(url) {
@@ -219,7 +220,12 @@ public enum PhysicalTreeScanner {
     ) throws {
         guard let dir = opendir(folder.path) else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { closedir(dir) }
-        while let ent = readdir(dir) {
+        while true {
+            errno = 0
+            guard let ent = readdir(dir) else {
+                if strict && errno != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                break
+            }
             try cancellation.check()
             let name = withUnsafePointer(to: &ent.pointee.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(ent.pointee.d_namlen) + 1) { String(cString: $0) }

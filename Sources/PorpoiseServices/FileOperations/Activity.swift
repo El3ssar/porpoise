@@ -123,13 +123,21 @@ public final class Activity: Identifiable {
     }
 
     /// Local preflight results in source order, retained after the job finishes.
-    public internal(set) var transferNotices: [TransferNotice] = []
+    public internal(set) var transferNotices: [TransferNotice] = [] {
+        didSet { cachedNoticeText = nil }
+    }
 
+    // Progress views read the full review repeatedly. Sources are immutable and
+    // conflict decisions and metadata prompts mutate transferNotices on main.
+    private var cachedNoticeText: String?
     public var transferNoticeText: String? {
+        if let cachedNoticeText { return cachedNoticeText }
         guard !transferNotices.isEmpty else { return nil }
-        return zip(sources, transferNotices).map { source, notice in
+        let text = zip(sources, transferNotices).map { source, notice in
             sources.count == 1 ? notice.message : "“\(source.path)” — \(notice.message)"
         }.joined(separator: "\n")
+        cachedNoticeText = text
+        return text
     }
 
     /// A passing condition the transfer is handling by itself ("Slowed down by Google, retrying", "Waiting for

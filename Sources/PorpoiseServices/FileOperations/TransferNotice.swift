@@ -4,6 +4,7 @@ import PorpoiseCore
 import PorpoiseFileSystem
 
 /// Guarantees for one source. Source writability refers to removing the directory entry.
+/// Ordinary copies do not request removal or receipt verification, so neither is promised.
 public struct TransferNotice: Sendable, Equatable {
     public let kind: FileOperationKind
     public let crossVolume: Bool
@@ -137,7 +138,7 @@ struct TransferProbe {
 
     func inspect(
         _ kind: FileOperationKind, _ source: URL, _ target: URL, replacing: Bool = false,
-        scan: DiskCancellation? = nil, revalidating: Bool = false
+        scan: DiskCancellation? = nil, revalidating: Bool = false, forFileJob: Bool = false
     ) -> TransferNotice {
         let folder = target.deletingLastPathComponent()
         var entry = stat(), existing = stat()
@@ -152,14 +153,18 @@ struct TransferProbe {
             || ((type == S_IFREG || type == S_IFDIR)
                 && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
         let destination = knownTarget && writable(folder) && (!replacing || (conflict && removable(target, existing)))
+        // A regular FileJob copy never removes its source. Don't walk the tree ahead of
+        // inventory or reopen files on each recheck for a move receipt it cannot use.
+        // Administrator batches require a verifier even for copies and keep the full probe.
+        let needsReceipt = kind == .move || !forFileJob
         let removesTree = kind == .move && copies && type == S_IFDIR
         let sourceWritable =
-            found && removable(source, entry)
+            needsReceipt && found && removable(source, entry)
             && (!removesTree || removableTree(source, cancellation: scan ?? DiskCancellation()))
         return TransferNotice(
             kind: kind, crossVolume: crossing ?? true, sourceWritable: sourceWritable,
             destinationWritable: destination, metadataAtRisk: copies && (crossing == nil || !supportsMetadata(folder)),
-            verificationAvailable: found && readable && crossing != nil
+            verificationAvailable: needsReceipt && found && readable && crossing != nil
                 && canVerify(source, type: type, folder: folder, scan: copies && !revalidating ? scan : nil),
             canUndo: found && destination && (kind == .copy || crossing != nil), sourceReadable: found && readable,
             hasConflict: conflict && !FilePath.sameItem(source, target), replacing: replacing)
@@ -212,6 +217,7 @@ extension FileOperationsController {
     func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
         let kind = job.kind, urls = job.sources
         var inspected: [TransferNotice] = []
+        inspected.reserveCapacity(urls.count)
         let cancellation = job.control.asDiskCancellation()
         for source in urls {
             guard !job.isCancelled, !job.isInterrupted else { return }
@@ -224,7 +230,7 @@ extension FileOperationsController {
                 notice.alreadyCompleted = true
                 inspected.append(notice)
             } else {
-                inspected.append(probe.inspect(kind, source, target, scan: cancellation))
+                inspected.append(probe.inspect(kind, source, target, scan: cancellation, forFileJob: true))
             }
         }
         let notices = inspected
@@ -267,7 +273,7 @@ extension FileOperationsController {
             guard !initial.alreadyCompleted else {
                 throw FileOperationError.failed("The completed destination disappeared. Review the transfer before retrying.")
             }
-            let current = probe.inspect(kind, source, target, replacing: replacing, scan: cancellation, revalidating: true)
+            let current = probe.inspect(kind, source, target, replacing: replacing, scan: cancellation, revalidating: true, forFileJob: true)
             for notice in [initial, current] {
                 guard notice.destinationWritable, kind != .move || notice.sourceWritable else {
                     throw POSIXError(.EACCES)
