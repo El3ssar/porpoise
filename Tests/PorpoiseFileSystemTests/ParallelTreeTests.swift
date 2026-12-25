@@ -114,6 +114,52 @@ struct ParallelTreeTests {
         #expect(info.st_mtimespec.tv_sec == Int(date.timeIntervalSince1970))
     }
 
+    @Test(arguments: ["copy", "replaceSource", "replaceOutput", "extra"])
+    func siblingWorkersJoinBeforePublicationOrRollback(_ event: String) throws {
+        let scratch = try Scratch(), source = try scratch.folder("source")
+        for i in 0..<12 {
+            for j in 0..<17 { try scratch.file("source/\(i)/child/\(j)", "original") }
+            let date = Date(timeIntervalSince1970: Double(1_500_000_000 + i))
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: scratch.path("source/\(i)/child").path)
+        }
+        let stage = scratch.path("stage")
+        var count = 0, published = false
+        do {
+            let copied = try ParallelTree.copy(
+                source: source, destination: stage, expectedFiles: 204, expectedFolders: 25, control: JobControl(), workerLimit: 4,
+                progress: { _, n, _ in
+                    count += n
+                    guard count == 204 else { return }
+                    do {
+                        switch event {
+                        case "replaceSource": try scratch.file("source/11/child/16", "changed")
+                        case "replaceOutput": try scratch.file("stage/11/child/16", "changed")
+                        case "extra": try scratch.file("stage/11/child/extra", "changed")
+                        default: break
+                        }
+                    } catch { Issue.record(error) }
+                }, created: { _ in published = true })
+            try #require(copied && published && event == "copy")
+            for i in 0..<12 {
+                var info = stat()
+                try #require(lstat(scratch.path("stage/\(i)/child").path, &info) == 0)
+                #expect(info.st_mtimespec.tv_sec == 1_500_000_000 + i)
+                #expect(scratch.listing("stage/\(i)/child").count == 17)
+            }
+        } catch let error as POSIXError {
+            #expect(error.code == .ESTALE && !published && event != "copy")
+            if event == "replaceSource" {
+                #expect(!FileJob.itemExists(at: stage))
+            } else {
+                let name = event == "extra" ? "extra" : "16"
+                #expect(scratch.listing("stage") == ["11"])
+                #expect(scratch.listing("stage/11/child") == [name])
+                #expect(scratch.read("stage/11/child/\(name)") == "changed")
+            }
+        }
+        #expect(count == 204)
+    }
+
     @Test(arguments: ["link", "sidecar", "deep"])
     func unsupportedNestedTreeFallsBackBeforeStaging(_ kind: String) throws {
         let scratch = try Scratch(), source = try fixture(scratch)

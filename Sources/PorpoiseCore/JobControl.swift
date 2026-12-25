@@ -96,14 +96,20 @@ public final class JobControl: @unchecked Sendable {
     }
 
     public func waitWhilePaused() {
-        condition.lock(); defer { condition.unlock() }
+        condition.withLock { waitLocked() }
+    }
+
+    private func waitLocked() {
         while (paused || !holds.isEmpty) && !cancelled && !interrupted && !ended { condition.wait() }
     }
 
     public func checkpoint() throws {
-        waitWhilePaused()
-        if isInterrupted { throw FileOperationError.interrupted }
-        if isCancelled { throw FileOperationError.cancelled }
+        // Observe the wake-up and its reason together, even with multiple copy lanes.
+        try condition.withLock {
+            waitLocked()
+            if interrupted { throw FileOperationError.interrupted }
+            if cancelled { throw FileOperationError.cancelled }
+        }
     }
 
     /// Async workers never block a cooperative executor while paused.

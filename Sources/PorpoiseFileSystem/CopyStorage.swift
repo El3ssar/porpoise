@@ -88,14 +88,18 @@ enum CopyStorage {
     /// before backing off so that a single busy filesystem interval cannot collapse the queue.
     struct Tuner {
         private let limit: Int
+        private let minimum: Int
         private(set) var width: Int
         private var reference: Double = 0
         private var slow = 0
         private var stable = 0
 
-        init(limit: Int) {
-            self.limit = min(4, max(1, limit))
-            width = min(2, self.limit)
+        init(limit: Int, cloning: Bool = false) {
+            // Metadata-only APFS clones can start at full width without reserving
+            // byte buffers. Keep streaming copies on the conservative ramp.
+            self.limit = min(cloning ? 12 : 4, max(1, limit))
+            minimum = cloning ? min(4, self.limit) : 1
+            width = cloning ? self.limit : min(2, self.limit)
         }
 
         mutating func record(items: Int, seconds: Double) {
@@ -111,7 +115,7 @@ enum CopyStorage {
                 stable = 0
                 slow += 1
                 if slow == 2 {
-                    width = max(1, width / 2)
+                    width = max(minimum, width / 2)
                     reference = rate
                     slow = 0
                 }

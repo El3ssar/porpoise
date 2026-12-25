@@ -10,6 +10,23 @@ struct JournalCopyStreamTests {
         let event: JobEvent
     }
 
+    @Test func unstagedCloneCheckpointsRoundTripEscapedTargetsThroughOrdinaryDecoder() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("jobs"), destination = try scratch.folder("out")
+        let source = try scratch.file("src/file"), id = UUID()
+        let journal = JobJournal(id: id, kind: .copy, sources: [source], destination: destination)
+        let store = JournalStore(folder: folder)
+        store.begin { journal }
+        let target = destination.appendingPathComponent("quoted \"é\" %2F\\#?\n🍎", isDirectory: false)
+        let events: [JobEvent] = [.started(index: 0, staging: nil), .placed(index: 0, target: target), .finished(index: 0, outcome: .done)]
+        for event in events { store.record(event, id: id) }
+        try store.synchronizeEvents(for: id)
+        let data = try Data(contentsOf: scratch.path("jobs/\(id.uuidString).events.jsonl"))
+        let decoded = try data.split(separator: 10).map { try JSONDecoder().decode(Checkpoint.self, from: Data($0)).event }
+        #expect(decoded == events)
+        let item = try #require(JournalStore(folder: folder).all().first?.items.first)
+        #expect(item.state == .done && item.target == target && item.stagingWasAbsent == nil)
+    }
+
     @Test func interleavedWorkersPreserveEveryCheckpointAndReopenCleanly() throws {
         let scratch = try Scratch()
         let folder = try scratch.folder("jobs")

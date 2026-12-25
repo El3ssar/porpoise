@@ -40,8 +40,8 @@ enum ParallelTree {
         let output: Generation
     }
 
-    /// The coordinator alone creates and tears down folders. Workers borrow
-    /// descriptors only between those phases and never mutate the directory plan.
+    /// Each folder has one writer during creation. Depth barriers ensure workers
+    /// only read initialized parents. The coordinator tears down after all joins.
     private final class Folder: @unchecked Sendable {
         let parent: Folder?
         let input: Int32
@@ -163,7 +163,8 @@ enum ParallelTree {
             control.policy.exclusions.isEmpty, control.policy.bytesPerSecond == 0
         else { return false }
         try control.checkpoint()
-        let workers = min(4, workerLimit ?? CopyStorage.route(source: source, destination: destination).workers)
+        let available = workerLimit ?? CopyStorage.route(source: source, destination: destination).workers
+        let workers = workerLimit == nil && available > 1 ? min(8, ProcessInfo.processInfo.activeProcessorCount) : min(available, 4)
         guard workers > 1 else { return false }
         let input = open(source.path, flags)
         guard input >= 0 else { return false }
@@ -208,6 +209,40 @@ enum ParallelTree {
         return try execute(folders, files, workers: workers, control: control, progress: progress, created: created)
     }
 
+    /// Join all siblings, including on failure, before using their results or rolling back.
+    private static func parallel<Element: Sendable>(
+        _ items: [Element], workers: Int, action: @Sendable (Element) throws -> Void
+    ) throws {
+        let width = min(workers, items.count)
+        guard width > 1 else {
+            for item in items { try action(item) }
+            return
+        }
+        let lanes = (0..<width).map { _ in Lane() }
+        DispatchQueue.concurrentPerform(iterations: width) { lane in
+            do {
+                for index in stride(from: lane, to: items.count, by: width) {
+                    try action(items[index])
+                }
+            } catch { lanes[lane].failure = error }
+        }
+        if let failure = lanes.compactMap(\.failure).first { throw failure }
+    }
+
+    private static func restore(_ folder: Folder, control: JobControl) throws {
+        try control.checkpoint()
+        var count = 0, before = stat(), after = stat()
+        guard folder.attached(), fstat(folder.output, &before) == 0,
+            try scan(
+                folder.output, control: control,
+                visit: { _, _, _ in
+                    count += 1; return count <= folder.childCount
+                }),
+            count == folder.childCount, fstat(folder.output, &after) == 0, Generation(before) == Generation(after)
+        else { throw POSIXError(.ESTALE) }
+        guard fcopyfile(folder.input, folder.output, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw systemError() }
+    }
+
     private static func execute(
         _ folders: [Folder], _ files: [Leaf], workers: Int, control: JobControl,
         progress: (String, Int, Int64) -> Void, created: (stat) -> Void
@@ -216,12 +251,20 @@ enum ParallelTree {
         var receipts = [Receipt]()
         receipts.reserveCapacity(files.count)
         do {
+            // The scan is breadth first. Siblings can safely share a pinned parent.
+            var levels = [[Folder]]()
             for folder in folders {
-                try control.checkpoint()
-                try folder.validateSource()
-                try folder.create()
+                if levels.count < folder.depth { levels.append([]) }
+                levels[folder.depth - 1].append(folder)
             }
-            var tuner = CopyStorage.Tuner(limit: workers)
+            for level in levels {
+                try parallel(level, workers: workers) { folder in
+                    try control.checkpoint()
+                    try folder.validateSource()
+                    try folder.create()
+                }
+            }
+            var tuner = CopyStorage.Tuner(limit: workers, cloning: true)
             var cursor = 0
             while cursor < files.count {
                 try control.checkpoint()
@@ -248,25 +291,21 @@ enum ParallelTree {
                 progress(files[end - 1].name, end - start, receipts[count...].reduce(0) { $0 + $1.output.size })
                 cursor = end
             }
-            for (index, receipt) in receipts.enumerated() {
-                if index.isMultiple(of: 64) { try control.checkpoint() }
-                let leaf = receipt.leaf, folder = folders[leaf.folder]
-                guard leaf.matches(folder.input, leaf.generation), leaf.matches(folder.output, receipt.output) else { throw POSIXError(.ESTALE) }
+            // Keep revalidation after the final progress callback. Batch checkpoints
+            // so the workers spend their time in fstatat instead of contending on JobControl.
+            let completed = receipts
+            let batches = Array(stride(from: 0, to: completed.count, by: 32))
+            try parallel(batches, workers: workers) { start in
+                try control.checkpoint()
+                for receipt in completed[start..<min(start + 32, completed.count)] {
+                    let leaf = receipt.leaf, folder = folders[leaf.folder]
+                    guard leaf.matches(folder.input, leaf.generation), leaf.matches(folder.output, receipt.output) else { throw POSIXError(.ESTALE) }
+                }
             }
             // Restore timestamps and permissions from children upward. Verify counts as
             // well as leaf identities to reject an extra entry injected into staging.
-            for folder in folders.reversed() {
-                try control.checkpoint()
-                var count = 0, before = stat(), after = stat()
-                guard folder.attached(), fstat(folder.output, &before) == 0,
-                    try scan(
-                        folder.output, control: control,
-                        visit: { _, _, _ in
-                            count += 1; return count <= folder.childCount
-                        }),
-                    count == folder.childCount, fstat(folder.output, &after) == 0, Generation(before) == Generation(after)
-                else { throw POSIXError(.ESTALE) }
-                guard fcopyfile(folder.input, folder.output, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0 else { throw systemError() }
+            for level in levels.reversed() {
+                try parallel(level, workers: workers) { try restore($0, control: control) }
             }
             for folder in folders {
                 try folder.validateSource()

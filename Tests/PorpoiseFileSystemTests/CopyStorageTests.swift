@@ -51,6 +51,15 @@ struct CopyStorageTests {
         #expect(!FileManager.default.fileExists(atPath: scratch.path("out").path))
     }
 
+    @Test func clonePoolStartsWideAndBacksOffWithinTheDeviceLimit() {
+        var pool = CopyStorage.Tuner(limit: 32, cloning: true)
+        #expect(pool.width == 12)
+        for seconds in [1.0, 2, 2, 4, 4] { pool.record(items: 120, seconds: seconds) }
+        #expect(pool.width == 4)
+        #expect(CopyStorage.Tuner(limit: 2, cloning: true).width == 2)
+        #expect(CopyStorage.Tuner(limit: 1, cloning: true).width == 1)
+    }
+
     @Test func tunerIgnoresIncompleteSamplesAndShortStallsThenBacksOffAndRecovers() {
         var tuner = CopyStorage.Tuner(limit: 8)
         #expect(tuner.width == 2)

@@ -141,24 +141,25 @@ private func operation(_ engine: Engine, _ src: URL, _ items: [URL], _ out: URL,
         guard clone, let executable, executable.hasPrefix("/"), fm.isExecutableFile(atPath: executable) else {
             throw Failure("Missing executable for \(engine)")
         }
-        // Keep argv below ARG_MAX even for large selections. Paths for files and directories
-        // are absolute. A trailing slash would copy only the contents of a directory with cp.
-        let paths = items.map { $0.path }
-        let batches = stride(from: 0, to: items.count, by: 1024).map { offset in
-            (engine == .cp ? ["-cRp"] : []) + Array(paths[offset..<min(offset + 1024, items.count)]) + [out.path]
-        }
+        // Foundation Process caps arguments at 4096 even when ARG_MAX allows
+        // all 10k names. Use one direct exec with no shell or process-wide chdir.
+        let prefix = fm.currentDirectoryPath + "/"
+        guard src.path.hasPrefix(prefix) else { throw Failure("Expected generated input directory") }
+        let paths = items.map { "./" + String($0.path.dropFirst(prefix.count)) }
+        let arguments = [executable] + (engine == .cp ? ["-cRp"] : []) + paths + [out.path]
         return {
-            for arguments in batches {
-                let task = Process()
-                task.executableURL = URL(fileURLWithPath: executable)
-                task.arguments = arguments
-                // Avoid run loop polling delay on short copies.
-                let finished = DispatchSemaphore(value: 0)
-                task.terminationHandler = { _ in finished.signal() }
-                try task.run()
-                finished.wait()
-                guard task.terminationStatus == 0 else { throw Failure("\(engine) exited with \(task.terminationStatus)") }
+            var argv = arguments.map { strdup($0) }
+            defer { for pointer in argv { free(pointer) } }
+            guard !argv.contains(where: { $0 == nil }) else { throw Failure("Cannot allocate arguments") }
+            argv.append(nil)
+            var pid: pid_t = 0
+            let error = posix_spawn(&pid, executable, nil, nil, &argv, environ)
+            guard error == 0 else { throw Failure("Cannot launch \(engine), errno \(error)") }
+            var status: Int32 = 0
+            while waitpid(pid, &status, 0) < 0 {
+                if errno != EINTR { throw Failure("Cannot wait for \(engine)") }
             }
+            guard status == 0 else { throw Failure("\(engine) exited with status \(status)") }
         }
     case .finder:
         // Only generated directories with fixed ASCII paths. Never inspect Finder windows,
@@ -214,7 +215,7 @@ private func summary(_ samples: [Double], prefix: String = "") -> String {
 private func measure(_ name: String, _ src: URL, _ root: URL, rounds: Int, finder: Bool, large: Bool = false) throws {
     let items = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }
     let expected = try snapshot(src)
-    for clone in [true, false] {
+    for clone in [true, false] where clone || !options.contains("--clone-only") {
         var engines: [Engine] = [.porpoise, .copyfile]
         if clone {
             if finder { engines.append(.finder) }
@@ -311,6 +312,9 @@ private func run() throws {
     }
     guard suite == "standard" || suite == "all" else { return }
     let folder = try directory(root, "folder")
+    let everyday = try directory(root, "everyday")
+    try populate(everyday, count: 32, bytes: 4096)
+    try measure("selection-32", everyday, root, rounds: rounds, finder: finder)
     let small = try directory(folder, "small")
     try populate(small, count: 1000, bytes: 4096)
     let tree = try directory(root, "tree")

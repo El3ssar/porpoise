@@ -7,10 +7,11 @@ cd "$(dirname "$0")/.."
 usage() {
     cat <<'HELP'
 usage: scripts/benchmark-copy.sh [--revision COMMIT] [--rounds N]
-       [--suite standard|large|small|all] [--finder] [--cp] [--fcp] [--sync] [--pipeline]
+       [--suite standard|large|small|all] [--finder] [--cp] [--fcp] [--clone-only] [--sync] [--pipeline]
   standard (default) includes the original 1k, mixed and 128 MiB workloads.
   small tests 10,000 files as a folder and a selection.
   large tests 2 GiB and 4 x 512 MiB. Allow 6 GiB free. Each round writes at least 8 GiB without clones.
+  --clone-only skips the forced byte-copy runs.
   --sync also measure through file fsync (always enabled for large).
   --pipeline adds single-worker read-ahead and serial controls (8 GiB more per round).
   --cp and --fcp add /bin/cp -cRp and installed fcp. CLI startup is timed.
@@ -27,7 +28,7 @@ while (($#)); do
         --revision) revision=$(git rev-parse --verify --end-of-options "${2:?missing revision}^{commit}"); shift 2 ;;
         --rounds) rounds=${2:?missing round count}; shift 2 ;;
         --suite) suite=${2:?missing suite}; shift 2 ;;
-        --finder|--cp|--sync) options+=("$1"); shift ;;
+        --finder|--cp|--sync|--clone-only) options+=("$1"); shift ;;
         --pipeline) options+=("$1"); buildOptions+=(-Xswiftc -DCOPY_PIPELINE_BENCHMARK); shift ;;
         --fcp)
             fcp=$(type -P fcp || true)

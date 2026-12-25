@@ -74,6 +74,32 @@ private final class RiskUI: FileOperationsUI {
         #expect(!probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
     }
 
+    @Test func largeNativeBatchMatchesSerialInspectionInSourceOrder() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("dst")
+        let sources = try (0..<131).map { try scratch.file("src/item-\($0)") }
+        for index in [1, 23, 71, 72, 128] { try scratch.file("dst/item-\(index)") }
+        for index in [4, 33, 99] { try FileManager.default.removeItem(at: sources[index]) }
+        let job = FileJob(kind: .copy, sources: sources, destinationFolder: folder)
+        let ui = ScriptedUI(), c = controller(ui, scratch), probe = TransferProbe()
+        func inspect(_ probe: TransferProbe) -> [TransferNotice]? {
+            c.initialNotices(job, folder: folder, probe: probe, cancellation: DiskCancellation())
+        }
+        let expected = sources.map { source in
+            probe.inspect(.copy, source, folder.appendingPathComponent(source.exactFileName, isDirectory: false), forFileJob: true)
+        }
+        #expect(inspect(probe) == expected)
+        var override = probe
+        var calls = [URL]()
+        override.crossVolume = { source, folder in
+            calls.append(source)
+            return probe.crossVolume(source, folder)
+        }
+        #expect(inspect(override) == expected)
+        #expect(calls == sources)
+        job.cancel()
+        #expect(inspect(probe) == nil)
+    }
+
     @Test func nativeCopyChecksRefreshTheSourceAndParentAtEveryGate() throws {
         let scratch = try Scratch(), source = try scratch.file("src/a", "first")
         let folder = try scratch.folder("dst"), target = folder.appendingPathComponent("a", isDirectory: false)

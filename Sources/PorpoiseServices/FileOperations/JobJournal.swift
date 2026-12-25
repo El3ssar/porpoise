@@ -333,6 +333,29 @@ public final class JournalStore: @unchecked Sendable {
         let stagingWasAbsent: Bool?
         let sourceGeneration: JobJournal.Fingerprint?
         let renamed: Bool?
+
+        /// The three common clone checkpoints have no evidence payload. Write
+        /// their version-1 JSON envelopes directly while leaving URL escaping to
+        /// Foundation. All other events retain full Codable serialization.
+        func encoded(using encoder: JSONEncoder) throws -> Data {
+            if stagingFingerprint == nil, targetFingerprint == nil, stagingWasAbsent == nil,
+                sourceGeneration == nil, renamed == nil
+            {
+                switch event {
+                case .started(let index, nil):
+                    return Data(#"{"event":{"started":{"index":\#(index)}}}"#.utf8)
+                case .placed(let index, let target):
+                    var data = Data(#"{"event":{"placed":{"index":\#(index),"target":"#.utf8)
+                    data.append(try encoder.encode(target))
+                    data.append(contentsOf: "}}}".utf8)
+                    return data
+                case .finished(let index, .done):
+                    return Data(#"{"event":{"finished":{"index":\#(index),"outcome":"done"}}}"#.utf8)
+                default: break
+                }
+            }
+            return try encoder.encode(self)
+        }
     }
 
     deinit { for stream in streams.values { try? stream.handle.close() } }
@@ -392,8 +415,9 @@ public final class JournalStore: @unchecked Sendable {
         queue.sync {
             let stream = streams[id]
             let baseline = stream?.baselinePath ?? url(id).path
-            guard FileManager.default.fileExists(atPath: baseline) else { return }
-            guard var data = try? eventEncoder.encode(update) else { return }
+            var info = stat()
+            guard stat(baseline, &info) == 0 else { return }
+            guard var data = try? update.encoded(using: eventEncoder) else { return }
             if case .started(let i, _) = event, let sourceGeneration,
                 moveItems[id]?.indices.contains(i) == true,
                 moveItems[id]?[i].fingerprint?.directoryStamp == sourceGeneration.directoryStamp

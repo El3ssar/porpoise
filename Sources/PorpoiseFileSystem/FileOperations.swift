@@ -204,7 +204,11 @@ public final class FileJob: @unchecked Sendable {
         inventoryMethod = comparisonOptions.method
         publish(force: true)
         var completeCounts = kind == .copy || kind == .move
-        if kind == .copy || kind == .move {
+        let selection = prepareSelection()
+        if let selection {
+            progress.totalFiles = selection.files.count
+            progress.totalBytes = selection.bytes
+        } else if kind == .copy || kind == .move {
             for (index, source) in sources.enumerated() {
                 do {
                     // Inventory explicitly probes each destination, so avoid an implicit URL directory probe.
@@ -241,7 +245,7 @@ public final class FileJob: @unchecked Sendable {
         progress.phase = .transferring
         progress.countsAreComplete = completeCounts && inventoryCountsComplete
         publish(force: true)
-        if copySelection() { publish(force: true); return undoRecord }
+        if let selection { copySelection(selection); publish(force: true); return undoRecord }
         for (index, src) in sources.enumerated() {
             if (try? checkpoint()) == nil { break }
             progress.currentName = src.exactFileName
@@ -293,54 +297,129 @@ public final class FileJob: @unchecked Sendable {
     // serial path. Only independent fresh files from one directory share a worker pool.
     private var requiresSerialCopy = false
     package var parallelLimit: Int?
-    private func copySelection() -> Bool {
+    package static func copyWorkerLimit(source: URL, destination: URL) -> Int {
+        CopyStorage.route(source: source, destination: destination).workers
+    }
+
+    private final class SelectedFile {
+        let name: String
+        let stamp: EntryStamp
+        let target: URL
+        // Only a staged copy or an error needs a private job after the wave.
+        var worker: FileJob?
+        var cloned = false
+        var undo = false
+
+        init(name: String, stamp: EntryStamp, target: URL) {
+            self.name = name
+            self.stamp = stamp
+            self.target = target
+        }
+    }
+
+    private final class Selection {
+        let folder: URL
+        let limit: Int
+        let fd: Int32
+        let parent: stat
+        let byteSlots: DispatchSemaphore
+        var files: [SelectedFile] = []
+        var bytes: Int64 = 0
+
+        init?(folder: URL, limit: Int) {
+            let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            var info = stat(), volume = statfs()
+            guard fstat(fd, &info) == 0, fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
+                withUnsafeBytes(of: volume.f_fstypename, { $0.prefix { $0 != 0 }.elementsEqual("apfs".utf8) })
+            else { close(fd); return nil }
+            byteSlots = DispatchSemaphore(value: min(4, limit))
+            self.folder = folder
+            self.limit = limit
+            self.fd = fd
+            parent = info
+        }
+
+        deinit { close(fd) }
+    }
+
+    // Fuse inventory and eligibility. Keep the source generation and directory descriptor
+    // through publication. A rejected candidate leaves ordinary conflict inventory untouched.
+    private func prepareSelection() -> Selection? {
         guard kind == .copy, !requiresSerialCopy, sources.count > 1, let folder = destinationFolder, let first = sources.first,
             knownConflicts.isEmpty, directorySources.isEmpty, inventoryCountsComplete, completedTransfers.isEmpty,
             resumePoints.isEmpty, control.policy.exclusions.isEmpty, control.policy.bytesPerSecond == 0,
             checkAutomationApproval == nil, checkAutomationItem == nil, shareCheck == nil,
-            chunkDelay == 0, inventoryDelay == 0, !transferPlan.contains(where: { $0.acceptsMetadataLoss }),
-            sources.count >= 8 || progress.totalBytes >= 8 << 20
-        else { return false }
+            chunkDelay == 0, inventoryDelay == 0, !transferPlan.contains(where: { $0.acceptsMetadataLoss })
+        else { return nil }
         let target = folder.appendingPathComponent(first.exactFileName, isDirectory: false)
-        let limit = parallelLimit ?? CopyStorage.route(source: first, destination: target).workers
-        guard limit > 1, localAPFS(folder) else { return false }
+        let limit = parallelLimit ?? Self.copyWorkerLimit(source: first, destination: target)
+        guard limit > 1, let batch = Selection(folder: folder, limit: limit) else { return nil }
         let parent = first.deletingLastPathComponent()
         let prefixLength = folder.path.utf8.count + 1 + "..porpoise-12345678".utf8.count
         var names = Set<String>()
-        for src in sources {
-            if isCancelled || isInterrupted { return true }
-            let name = src.exactFileName
-            guard src.deletingLastPathComponent() == parent, !name.hasPrefix("._"),
-                names.insert(name.lowercased()).inserted, sizes[src] != nil,
-                prefixLength + min(name.utf8.count, 200) < Int(PATH_MAX) - 1,
-                !Self.itemExists(at: folder.appendingPathComponent(name, isDirectory: false)), errno == ENOENT
-            else { return false }
+        names.reserveCapacity(sources.count)
+        batch.files.reserveCapacity(sources.count)
+        // Contiguous chunks keep the selection order. Each lane owns its result until join.
+        final class Chunk: @unchecked Sendable { var files: [SelectedFile] = [] }
+        let width = min(limit, 4, max(1, sources.count / 32))
+        let chunks = (0..<width).map { _ in Chunk() }
+        DispatchQueue.concurrentPerform(iterations: width) { lane in
+            let start = self.sources.count * lane / width
+            let end = self.sources.count * (lane + 1) / width
+            let chunk = chunks[lane]
+            chunk.files.reserveCapacity(end - start)
+            for src in self.sources[start..<end] {
+                guard (try? self.checkpoint()) != nil else { return }
+                let name = src.exactFileName
+                var existing = stat()
+                guard src.deletingLastPathComponent() == parent, !name.hasPrefix("._"),
+                    prefixLength + min(name.utf8.count, 200) < Int(PATH_MAX) - 1,
+                    let stamp = try? EntryStamp(src), stamp.regular,
+                    fstatat(batch.fd, name, &existing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT
+                else { return }
+                chunk.files.append(SelectedFile(name: name, stamp: stamp, target: folder.appendingPathComponent(name, isDirectory: false)))
+            }
         }
-        let output = allowsClone ? open(folder.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1
-        defer { if output >= 0 { close(output) } }
-        var parentInfo = stat()
-        let pin = output >= 0 && fstat(output, &parentInfo) == 0 ? (output, parentInfo) : nil
+        for chunk in chunks {
+            for file in chunk.files {
+                guard names.insert(file.name.lowercased()).inserted else { return nil }
+                batch.bytes += file.stamp.length
+                batch.files.append(file)
+            }
+        }
+        guard batch.files.count == sources.count else { return nil }
+        return sources.count >= 8 || batch.bytes >= 8 << 20 ? batch : nil
+    }
+
+    private func copySelection(_ batch: Selection) {
+        let folder = batch.folder
+        let limit = batch.limit
         let callbacks = NSLock()
         var incomingIndex: Int?
-        var tuner = CopyStorage.Tuner(limit: limit)
+        completedTransfers.reserveCapacity(sources.count)
+        completedSources.reserveCapacity(sources.count)
+        results.reserveCapacity(sources.count)
+        created.reserveCapacity(sources.count)
+        let cloning = allowsClone && batch.files.allSatisfy { $0.stamp.device == batch.parent.st_dev }
+        let lanes = cloning && parallelLimit == nil ? min(12, ProcessInfo.processInfo.activeProcessorCount) : limit
+        var tuner = CopyStorage.Tuner(limit: lanes, cloning: cloning)
         var lower = 0
         while lower < sources.count, !isCancelled, !isInterrupted {
             let width = tuner.width
-            let count = min(sources.count - lower, width * 8)
+            let count = min(sources.count - lower, width * 32)
             let start = DispatchTime.now().uptimeNanoseconds
-            let jobs = (lower..<(lower + count)).map { index -> FileJob in
-                let source = sources[index]
-                let worker = FileJob(kind: .copy, sources: [source], destinationFolder: folder, control: control)
-                worker.currentIndex = index
+            func makeWorker() -> FileJob {
+                let worker = FileJob(kind: .copy, sources: sources, destinationFolder: folder, control: control)
                 worker.transferPlan = transferPlan
                 worker.allowsClone = allowsClone
                 worker.pipelineOverride = pipelineOverride
                 worker.resumableSize = resumableSize
-                worker.sizes[source] = sizes[source]
-                worker.longestInsidePaths[source] = 0
+
                 worker.publishInterval = publishInterval
                 if let onIncoming {
-                    worker.onIncoming = { item, _ in
+                    worker.onIncoming = { [unowned worker] item, _ in
+                        let index = worker.currentIndex
                         callbacks.withLock {
                             if item != nil, incomingIndex == nil {
                                 incomingIndex = index
@@ -366,9 +445,10 @@ public final class FileJob: @unchecked Sendable {
                 }
                 var credited: Int64 = 0
                 var skipped: Int64 = 0
-                worker.onProgress = { update in
+                worker.onProgress = { [unowned worker] update in
+                    let index = worker.currentIndex
                     callbacks.withLock {
-                        self.progress.currentName = source.exactFileName
+                        self.progress.currentName = batch.files[index].name
                         self.progress.doneBytes += update.doneBytes - credited
                         self.progress.nonTransferredBytes += update.nonTransferredBytes - skipped
                         credited = update.doneBytes
@@ -381,29 +461,41 @@ public final class FileJob: @unchecked Sendable {
             // Uneven file sizes should not leave a lane idle behind one slow transfer.
             let claim = NSLock()
             var next = 0
-            func take() -> FileJob? {
+            func take() -> Int? {
                 claim.withLock {
                     guard next < count else { return nil }
                     defer { next += 1 }
-                    return jobs[next]
+                    return lower + next
                 }
             }
             DispatchQueue.concurrentPerform(iterations: min(width, count)) { _ in
-                while !self.isCancelled, !self.isInterrupted, let job = take() {
-                    autoreleasepool { job.copyIndependentFile(into: folder, pin: pin) }
+                var worker = makeWorker()
+                while !self.isCancelled, let index = take() {
+                    autoreleasepool {
+                        let file = batch.files[index]
+                        worker.currentIndex = index
+                        worker.copyIndependentFile(file, in: batch)
+                        if !file.cloned {
+                            file.worker = worker
+                            worker = makeWorker()
+                        }
+                    }
                 }
             }
             // Publish bookkeeping in selection order, regardless of completion order.
-            for worker in jobs {
-                let src = worker.sources[0]
-                if let result = worker.results.first {
+            for file in batch.files[lower..<(lower + count)] {
+                let worker = file.worker
+                file.worker = nil
+                let src = file.stamp.url
+                if let result = file.cloned ? file.target : worker?.results.first {
                     results.append(result)
                     completedTransfers[src] = result
                     completedSources.insert(src)
-                    created.append(contentsOf: worker.created)
+                    if file.undo { created.append(result) }
+                    if let worker { created.append(contentsOf: worker.created) }
                     progress.doneFiles += 1
                     progress.copiedItems += 1
-                } else if !worker.errors.isEmpty || !worker.denied.isEmpty {
+                } else if let worker, !worker.errors.isEmpty || !worker.denied.isEmpty {
                     firstError = firstError ?? worker.firstError
                     failedSources.append(src)
                     errors += worker.errors
@@ -419,12 +511,12 @@ public final class FileJob: @unchecked Sendable {
             lower += count
             publish()
         }
-        return true
     }
 
     /// APFS atomically creates a new entry or fails without overwriting. The descriptor
     /// pins the source bytes and the parent. There is no private partial file to recover.
-    private func publishClone(_ source: EntryStamp, target: URL, folder: URL, pin: (Int32, stat)) throws -> Bool {
+    private func publishClone(_ selection: SelectedFile, folder: URL, pin: (Int32, stat)) throws -> Bool {
+        let source = selection.stamp, target = selection.target
         let input = open(source.url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard input >= 0 else { return false }
         defer { close(input) }
@@ -437,14 +529,14 @@ public final class FileJob: @unchecked Sendable {
         guard stat(folder.path, &current) == 0, current.st_dev == pin.1.st_dev, current.st_ino == pin.1.st_ino else {
             throw POSIXError(.ESTALE)
         }
-        guard fclonefileat(input, pin.0, target.exactFileName, UInt32(CLONE_ACL)) == 0 else {
+        guard fclonefileat(input, pin.0, selection.name, UInt32(CLONE_ACL)) == 0 else {
             if errno == EEXIST { throw POSIXError(.EEXIST) }
             // A second started event supplies the real staging URL if cloning is unavailable.
             return false
         }
         placedCurrentItem = true
         onEvent(.placed(index: currentIndex, target: target))
-        if recordsUndo() { created.append(target) }
+        selection.undo = recordsUndo()
         progress.doneBytes += file.st_size
         progress.nonTransferredBytes += file.st_size
         return true
@@ -452,22 +544,37 @@ public final class FileJob: @unchecked Sendable {
 
     /// The coordinator owns the shared control's lifetime. Each worker exclusively
     /// publishes one fresh target, using normal resumable staging for byte copies.
-    private func copyIndependentFile(into folder: URL, pin: (Int32, stat)?) {
-        let src = sources[0]
-        let target = folder.appendingPathComponent(src.exactFileName, isDirectory: false)
+    private func copyIndependentFile(_ file: SelectedFile, in batch: Selection) {
+        let folder = batch.folder, parent = batch.parent
+        let src = file.stamp.url
+        placedCurrentItem = false
+        let target = file.target
+        let source = file.stamp
         do {
             try checkpoint()
-            let source = try EntryStamp(src)
-            guard source.regular, !Self.itemExists(at: target), errno == ENOENT
-            else { throw FileOperationError.failed("The source or destination changed. Review the files and retry.") }
+            var current = stat()
+            guard fstatat(batch.fd, file.name, &current, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { throw POSIXError(.EEXIST) }
+            guard stat(folder.path, &current) == 0, current.st_dev == parent.st_dev, current.st_ino == parent.st_ino else {
+                throw POSIXError(.ESTALE)
+            }
             let crossing = try checkTransfer(src, target, replacing: false)
             onResolvedTarget?(currentIndex, target, false)
-            try selectedNames.validateCopy(src, to: target, cancellation: control.asDiskCancellation())
-            if onIncoming != nil { pendingIncoming = (src, target, Date(), 0, false) }
+            if onIncoming != nil { pendingIncoming = (src, target, Date(), progress.doneBytes, false) }
             defer { if pendingIncoming?.emitted == true { onIncoming?(nil, 0) } }
-            if !crossing, let pin, try publishClone(source, target: target, folder: folder, pin: pin) {
-                results.append(target)
+            if !crossing, allowsClone, try publishClone(file, folder: folder, pin: (batch.fd, parent)) {
+                file.cloned = true
             } else {
+                // A failed clone must not multiply the memory budget of the byte pipeline.
+                batch.byteSlots.wait()
+                defer { batch.byteSlots.signal() }
+                try checkpoint()
+                try source.validate()
+                guard !Self.itemExists(at: target), errno == ENOENT else { throw POSIXError(.EEXIST) }
+                try selectedNames.validateCopy(src, to: target, cancellation: control.asDiskCancellation())
+                mergeParents.append((folder, parent))
+                try validateTransferParents()
+                sizes[src] = source.length
+                longestInsidePaths[src] = 0
                 let output = try place(src, at: target, replacing: false, crossing: crossing, reviewed: [source])
                 results.append(output)
             }
@@ -583,6 +690,8 @@ public final class FileJob: @unchecked Sendable {
             guard lstat(url.path, &value) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ESTALE) }
         }
 
+        var device: dev_t { value.st_dev }
+        var length: Int64 { value.st_size }
         var regular: Bool { value.st_mode & S_IFMT == S_IFREG }
 
         func identifies(_ other: stat) -> Bool {
@@ -1450,19 +1559,19 @@ public final class FileJob: @unchecked Sendable {
             // A new tree has no child conflicts. Read leaf lengths in bulk, retaining only
             // directory summaries. Publication still checks for a destination that appeared late.
             if kind == .copy, !targetExists, target != nil, control.policy.exclusions.isEmpty, inventoryDelay == 0,
-                localAPFS(url), let entries = try? PhysicalTreeScanner.children(url, cancellation: control.asDiskCancellation(), strict: true)
+                localAPFS(url), let entries = try? PhysicalTreeScanner.inventory(url, cancellation: control.asDiskCancellation())
             {
                 try checkpoint()
                 childCounts[url] = entries.count
                 for child in entries {
                     try checkpoint()
-                    let name = child.url.exactFileName
-                    if child.directory {
-                        bytes += try inventory(child.url, target: target?.appendingPathComponent(name))
-                        files += fileCounts[child.url] ?? 0
-                        folders += folderCounts[child.url] ?? 0
+                    let name = child.name
+                    if let directory = child.directory {
+                        bytes += try inventory(directory, target: target?.appendingPathComponent(name, isDirectory: false))
+                        files += fileCounts[directory] ?? 0
+                        folders += folderCounts[directory] ?? 0
                     } else {
-                        let length = child.symlink ? 0 : child.size
+                        let length = child.bytes
                         bytes += length
                         files += 1
                         progress.totalFiles += 1
@@ -1470,7 +1579,7 @@ public final class FileJob: @unchecked Sendable {
                         progress.currentName = name
                         publish()
                     }
-                    longest = max(longest, name.utf8.count + 1 + (child.directory ? longestInsidePaths[child.url] ?? 0 : 0))
+                    longest = max(longest, name.utf8.count + 1 + (child.directory.flatMap { longestInsidePaths[$0] } ?? 0))
                 }
             } else {
                 try checkpoint()

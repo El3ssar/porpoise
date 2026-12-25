@@ -76,12 +76,44 @@ struct ParallelSelectionTests {
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: s.path("out/link").path) == "missing")
     }
 
-    @Test func replacedDestinationFolderCannotReceiveAtomicClones() throws {
+    @Test func reusedLanesKeepUndoEligibilityAndByteAccountingPerIndex() throws {
+        let s = try Scratch()
+        let files = try (0..<200).map { try s.file("src/f\($0)", String(repeating: "x", count: $0)) }
+        let job = FileJob(kind: .copy, sources: files, destinationFolder: try s.folder("out"))
+        job.parallelLimit = 4
+        job.transferPlan = files.indices.map { (false, false, $0.isMultiple(of: 2)) }
+        var final: JobProgress?
+        job.onProgress = { final = $0 }
+        guard case .created(let created)? = try job.run() else { Issue.record("Missing undo"); return }
+        #expect(created == job.results.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? $0.element : nil })
+        #expect(final?.doneBytes == 19900 && final?.totalBytes == 19900)
+        #expect(final?.doneItems == 200 && final?.doneFiles == 200)
+        #expect(job.completedTransfers.count == 200 && job.failedSources.isEmpty)
+    }
+
+    @Test func replacedSourceAfterInventoryFailsClosed() throws {
+        let s = try Scratch()
+        let files = try (0..<140).map { try s.file("src/f\($0)", "v") }
+        let job = FileJob(kind: .copy, sources: files, destinationFolder: try s.folder("out"))
+        job.parallelLimit = 4
+        var replaced = false
+        job.onProgress = { update in
+            guard update.phase == .transferring, !replaced else { return }
+            replaced = true
+            do { try Data("new".utf8).write(to: files[100], options: .atomic) } catch { Issue.record(error) }
+        }
+        _ = try job.run()
+        #expect(replaced && job.failedSources == [files[100]])
+        #expect(job.results.count == 139 && !s.listing("out").contains("f100"))
+    }
+
+    @Test(arguments: [true, false]) func replacedDestinationFolderCannotReceiveCopies(clone: Bool) throws {
         let s = try Scratch()
         let files = try (0..<8).map { try s.file("src/f\($0)", "v") }
         let folder = try s.folder("out")
         let job = FileJob(kind: .copy, sources: files, destinationFolder: folder)
         job.parallelLimit = 4
+        job.allowsClone = clone
         var replaced = false
         job.onEvent = { event in
             guard case .started = event, !replaced else { return }

@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import PorpoiseCore
 import PorpoiseFileSystem
+import os
 
 /// Guarantees for one source. Source writability refers to removing the directory entry.
 /// Ordinary copies do not request removal or receipt verification, so neither is promised.
@@ -254,14 +255,42 @@ extension FileOperationsController {
         return false
     }
 
-    /// Called by the queue worker. Finish the batch review before FileJob can stage the first item.
-    func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
+    /// Parallelize only independent system probes. Keep review, consent and
+    /// subsequent publication checks in their original order and at their original gates.
+    func initialNotices(
+        _ job: FileJob, folder: URL, probe: TransferProbe, cancellation: DiskCancellation
+    ) -> [TransferNotice]? {
         let kind = job.kind, urls = job.sources
+        if kind == .copy, probe.systemChecks, urls.count >= 64, let first = urls.first,
+            job.shareCheck == nil, job.completedTransfers.isEmpty, job.resumePoints.isEmpty,
+            !job.isCancelled, !job.isInterrupted
+        {
+            let target = folder.appendingPathComponent(first.exactFileName, isDirectory: false)
+            let workers = FileJob.copyWorkerLimit(source: first, destination: target)
+            let parent = first.deletingLastPathComponent()
+            if workers > 1, urls.allSatisfy({ $0.deletingLastPathComponent() == parent }) {
+                let control = job.control
+                let slices = OSAllocatedUnfairLock(initialState: Array(repeating: [TransferNotice](), count: workers))
+                DispatchQueue.concurrentPerform(iterations: workers) { lane in
+                    let range = (lane * urls.count / workers)..<((lane + 1) * urls.count / workers)
+                    var notices = [TransferNotice]()
+                    notices.reserveCapacity(range.count)
+                    let native = TransferProbe()
+                    for source in urls[range] {
+                        guard !control.isCancelled, !control.isInterrupted else { return }
+                        let target = folder.appendingPathComponent(source.exactFileName, isDirectory: false)
+                        notices.append(native.inspect(.copy, source, target, scan: cancellation, forFileJob: true))
+                    }
+                    slices.withLock { [notices] in $0[lane] = notices }
+                }
+                let notices = slices.withLock { $0.flatMap { $0 } }
+                return notices.count == urls.count ? notices : nil
+            }
+        }
         var inspected: [TransferNotice] = []
         inspected.reserveCapacity(urls.count)
-        let cancellation = job.control.asDiskCancellation()
         for source in urls {
-            guard !job.isCancelled, !job.isInterrupted else { return }
+            guard !job.isCancelled, !job.isInterrupted else { return nil }
             let target = folder.appendingPathComponent(source.exactFileName, isDirectory: false)
             if let completed = job.completedTransfers[source], FileJob.itemExists(at: completed) {
                 // Preserve the source index used by FileJob, without requesting a second transfer.
@@ -274,7 +303,14 @@ extension FileOperationsController {
                 inspected.append(probe.inspect(kind, source, target, scan: cancellation, forFileJob: true))
             }
         }
-        let notices = inspected
+        return inspected
+    }
+
+    /// Called by the queue worker. Finish the batch review before FileJob can stage the first item.
+    func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
+        let kind = job.kind, urls = job.sources
+        let cancellation = job.control.asDiskCancellation()
+        guard let notices = initialNotices(job, folder: folder, probe: probe, cancellation: cancellation) else { return }
         let risks = notices.indices.filter { notices[$0].needsConfirmation }
         let affected = risks.map { urls[$0] }
         let allowed = reviewTransfer(activity, sources: affected, window: window) { activity in

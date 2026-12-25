@@ -126,10 +126,32 @@ public enum PhysicalTreeScanner {
         return items
     }
 
+    struct InventoryItem {
+        let name: String
+        let directory: URL?
+        let bytes: Int64
+    }
+
+    /// Avoid building a URL and timestamp for each regular leaf. Keep the same strict
+    /// parser and POSIX recovery path, including suppression of already delivered names.
+    static func inventory(_ folder: URL, cancellation: DiskCancellation) throws -> [InventoryItem] {
+        var items: [InventoryItem] = []
+        try visitChildren(
+            folder, cancellation: cancellation, strict: true,
+            leaf: { name, bytes in
+                items.append(InventoryItem(name: name, directory: nil, bytes: bytes))
+            }
+        ) { child in
+            items.append(
+                InventoryItem(name: child.url.exactFileName, directory: child.directory ? child.url : nil, bytes: child.symlink ? 0 : child.size))
+        }
+        return items
+    }
+
     /// Deliver each bulk metadata batch before reading the next one. Only names are retained to
     /// suppress already delivered entries if a filesystem requires the POSIX fallback mid-scan.
     static func visitChildren(
-        _ folder: URL, cancellation: DiskCancellation, strict: Bool = false, visit: (DiskEntry) -> Void
+        _ folder: URL, cancellation: DiskCancellation, strict: Bool = false, leaf: ((String, Int64) -> Void)? = nil, visit: (DiskEntry) -> Void
     ) throws {
         let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -151,7 +173,7 @@ public enum PhysicalTreeScanner {
             let count = buffer.withUnsafeMutableBytes { getattrlistbulk(fd, &attrs, $0.baseAddress!, $0.count, 0) }
             if count == 0 { return }
             if count < 0 { return try fallback() }
-            var items: [(String, DiskEntry)] = []
+            var items: [(String, DiskEntry?, Int64)] = []
             do {
                 try buffer.withUnsafeBytes { raw in
                     var offset = 0
@@ -182,13 +204,18 @@ public enum PhysicalTreeScanner {
                         if returned.commonattr & attrgroup_t(ATTR_CMN_FILEID) != 0 { inode = try read(UInt64.self) }
                         if returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0 { allocated = try read(Int64.self) }
                         if returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 { size = try read(Int64.self) }
-                        let url = folder.appendingPathComponent(name, isDirectory: kind == 2)
                         let missingLength = kind == 1 && returned.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) == 0
+                        if leaf != nil, kind == 1, inode != 0, device != 0, !missingLength {
+                            items.append((name, nil, max(0, size)))
+                            offset += length
+                            continue
+                        }
+                        let url = folder.appendingPathComponent(name, isDirectory: kind == 2)
                         if inode == 0 || device == 0 || kind == 0 || (strict && missingLength) {
                             if strict {
-                                items.append((name, try self.entry(url)))
+                                items.append((name, try self.entry(url), 0))
                             } else if let fallback = try? self.entry(url) {
-                                items.append((name, fallback))
+                                items.append((name, fallback, 0))
                             }
                         } else if kind == 1 || kind == 2 || kind == 5 {
                             items.append(
@@ -197,7 +224,7 @@ public enum PhysicalTreeScanner {
                                     DiskEntry(
                                         url: url, identity: DiskIdentity(device: device, inode: inode), directory: kind == 2, symlink: kind == 5,
                                         size: max(0, size), allocated: max(0, allocated),
-                                        modified: Date(timeIntervalSince1970: Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9))
+                                        modified: Date(timeIntervalSince1970: Double(modified.tv_sec) + Double(modified.tv_nsec) / 1e9)), 0
                                 ))
                         } else if strict {
                             throw CocoaError(.fileReadUnsupportedScheme)
@@ -211,7 +238,7 @@ public enum PhysicalTreeScanner {
                 // pause/cancel gate in small chunks too, without taking its lock for every name.
                 if index.isMultiple(of: 64) { try cancellation.check() }
                 deliveredNames.insert(item.0)
-                visit(item.1)
+                if let entry = item.1 { visit(entry) } else { leaf?(item.0, item.2) }
             }
         }
     }
