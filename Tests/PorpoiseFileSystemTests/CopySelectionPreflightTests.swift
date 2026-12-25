@@ -7,6 +7,26 @@ import Testing
 
 /// Exercise the packed-volume rules on temporary files without mounting a disk.
 struct CopySelectionPreflightTests {
+    @Test func fatChecksIndividualLogicalLengthsBeforeWriting() throws {
+        let s = try Scratch()
+        let root = try s.folder("source")
+        let large = try s.file("source/sub/large", "")
+        let other = try s.file("source/other", "more")
+        let output = try s.folder("out")
+        let target = output.appendingPathComponent("source")
+        let handle = try FileHandle(forWritingTo: large)
+        defer { try? handle.close() }
+        let selection = CopyNamePreflight.Selection([root])
+        try handle.truncate(atOffset: UInt64(UInt32.max))
+        try selection.validatePackedCopy(root, to: target, format: .fat)
+        try handle.truncate(atOffset: 1 << 32)
+        #expect(throws: FileOperationError.self) { try selection.validatePackedCopy(root, to: target, format: .fat) }
+        try selection.validatePackedCopy(root, to: target, format: .exFAT)
+        try selection.validatePackedCopy(root, to: target, excluded: { $0 == large }, format: .fat)
+        #expect(s.listing("out").isEmpty)
+        #expect(try Data(contentsOf: other).count == 4)
+    }
+
     @Test func selectedNamesAreIndexedOnceAndUnrelatedSidecarsStayUnread() throws {
         let s = try Scratch(), destination = try s.folder("out")
         let files = try (0..<64).map { try s.file("source/entry-\($0)", "data") }

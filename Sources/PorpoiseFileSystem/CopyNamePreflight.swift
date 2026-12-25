@@ -30,8 +30,8 @@ public enum CopyNamePreflight {
         func validateCopy(
             _ source: URL, to target: URL, cancellation: DiskCancellation, excluded: (URL) -> Bool = { _ in false }
         ) throws {
-            guard isPackedMetadataVolume(target.deletingLastPathComponent()) else { return }
-            try validatePackedCopy(source, to: target, cancellation: cancellation, excluded: excluded)
+            guard let format = packedFormat(target.deletingLastPathComponent()) else { return }
+            try validatePackedCopy(source, to: target, cancellation: cancellation, excluded: excluded, format: format)
         }
 
         private func index(cancellation: DiskCancellation) throws -> [String: [URL]] {
@@ -49,7 +49,7 @@ public enum CopyNamePreflight {
         func validatePackedCopy(
             _ source: URL, to target: URL, cancellation: DiskCancellation = DiskCancellation(),
             excluded: (URL) -> Bool = { _ in false }, displayParent: String = "",
-            isGenerated: (URL) -> Bool = CopyVerification.isGeneratedAppleDouble
+            format: PackedFormat = .exFAT, isGenerated: (URL) -> Bool = CopyVerification.isGeneratedAppleDouble
         ) throws {
             try cancellation.check()
             if excluded(source) { return }
@@ -74,6 +74,13 @@ public enum CopyNamePreflight {
             try check(target, generatedSource: generated, displayParent: displayParent)
             var info = stat()
             guard lstat(source.path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            // The FAT directory entry stores a per-file unsigned 32-bit length.
+            // Use logical length even for sparse sources. No aggregate folder limit.
+            if format == .fat, info.st_mode & S_IFMT == S_IFREG, info.st_size > Int64(UInt32.max) {
+                let path = displayParent.isEmpty ? name : displayParent + "/" + name
+                throw FileOperationError.failed(
+                    "“\(path)” is too large for this FAT drive. Each file must be smaller than 4 GiB. Choose an exFAT or APFS destination.")
+            }
             guard info.st_mode & S_IFMT == S_IFDIR else { return }
             let all = try CopyVerification.directoryNames(source.path)
             let children = CopyVerification.contentNames(all, at: source).map { source.appendingPathComponent($0) }
@@ -82,7 +89,7 @@ public enum CopyNamePreflight {
             for child in children {
                 try next.validatePackedCopy(
                     child, to: target.appendingPathComponent(child.exactFileName), cancellation: cancellation,
-                    excluded: excluded, displayParent: childParent, isGenerated: isGenerated)
+                    excluded: excluded, displayParent: childParent, format: format, isGenerated: isGenerated)
             }
         }
     }
@@ -109,11 +116,19 @@ public enum CopyNamePreflight {
     private static func nameKey(_ name: String) -> String {
         name.folding(options: .caseInsensitive, locale: nameLocale)
     }
-    static func isPackedMetadataVolume(_ folder: URL) -> Bool {
-        guard folder.isFileURL else { return false }
+    enum PackedFormat { case fat, exFAT }
+
+    static func isPackedMetadataVolume(_ folder: URL) -> Bool { packedFormat(folder) != nil }
+
+    private static func packedFormat(_ folder: URL) -> PackedFormat? {
+        guard folder.isFileURL else { return nil }
         var volume = statfs()
-        guard statfs(folder.path, &volume) == 0 else { return false }
+        guard statfs(folder.path, &volume) == 0 else { return nil }
         let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return type == "msdos" || type == "exfat"
+        switch type {
+        case "msdos": return .fat
+        case "exfat": return .exFAT
+        default: return nil
+        }
     }
 }
