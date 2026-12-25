@@ -4,20 +4,42 @@
 # then without it to measure the working tree. Finder is opt-in and may ask for Automation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-usage() { echo "usage: scripts/benchmark-copy.sh [--revision COMMIT] [--rounds N] [--finder]"; }
+usage() {
+    cat <<'HELP'
+usage: scripts/benchmark-copy.sh [--revision COMMIT] [--rounds N]
+       [--suite standard|large|small|all] [--finder] [--cp] [--fcp] [--sync] [--pipeline]
+  standard (default) includes the original 1k, mixed and 128 MiB workloads.
+  small tests 10,000 files as a folder and a selection.
+  large tests 2 GiB and 4 x 512 MiB. Allow 6 GiB free. Each round writes at least 8 GiB without clones.
+  --sync also measure through file fsync (always enabled for large).
+  --pipeline adds single-worker read-ahead and serial controls (8 GiB more per round).
+  --cp and --fcp add /bin/cp -cRp and installed fcp. CLI startup is timed.
+  External tools and Finder participate only in the clone-allowed runs.
+HELP
+}
 rounds=6
 revision=
-finder=0
+suite=standard
+options=()
+buildOptions=()
 while (($#)); do
     case "$1" in
         --revision) revision=$(git rev-parse --verify --end-of-options "${2:?missing revision}^{commit}"); shift 2 ;;
         --rounds) rounds=${2:?missing round count}; shift 2 ;;
-        --finder) finder=1; shift ;;
+        --suite) suite=${2:?missing suite}; shift 2 ;;
+        --finder|--cp|--sync) options+=("$1"); shift ;;
+        --pipeline) options+=("$1"); buildOptions+=(-Xswiftc -DCOPY_PIPELINE_BENCHMARK); shift ;;
+        --fcp)
+            fcp=$(type -P fcp || true)
+            [[ "$fcp" == /* && -x "$fcp" ]] || { echo "Install fcp on PATH to use --fcp." >&2; exit 2; }
+            export PORPOISE_BENCHMARK_FCP="$fcp"
+            options+=("$1"); shift ;;
         --help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
 [[ "$rounds" =~ ^([1-9]|1[0-9]|20)$ ]] || { usage >&2; exit 2; }
+case "$suite" in standard|large|small|all) ;; *) usage >&2; exit 2 ;; esac
 work=$(mktemp -d /private/tmp/porpoise-copy.XXXXXXXX)
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$work"' EXIT
 mkdir -p "$work/Sources" "$work/tmp"
@@ -40,6 +62,6 @@ let package = Package(name: "CopyCheck", platforms: [.macOS(.v15)], targets: [
 SWIFT
 cd "$work"
 export TMPDIR="$work/tmp/"
-echo "source=${revision:-working-tree} rounds=$rounds macOS=$(sw_vers -productVersion) arch=$(uname -m)"
-swift build -c release -j 5 --product CopyBenchmark
-.build/release/CopyBenchmark "$rounds" "$finder"
+echo "source=${revision:-working-tree} rounds=$rounds suite=$suite macOS=$(sw_vers -productVersion) arch=$(uname -m)"
+swift build -c release -j 5 --product CopyBenchmark ${buildOptions[@]+"${buildOptions[@]}"}
+.build/release/CopyBenchmark "$rounds" "$suite" ${options[@]+"${options[@]}"}

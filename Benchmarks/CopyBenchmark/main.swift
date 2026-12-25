@@ -5,6 +5,7 @@ import PorpoiseFileSystem
 
 /// End-to-end FileJob elapsed time, excluding construction of the selection, fixtures and verification.
 /// This is a cache-warm local comparison. The no-clone runs don't model a physical external disk.
+private let options = Set(CommandLine.arguments.dropFirst(3))
 private let fm = FileManager.default
 private let marker = "com.porpoise.copy-benchmark"
 private struct Failure: Error, CustomStringConvertible {
@@ -30,7 +31,20 @@ private struct Entry: Equatable {
         mode = info.st_mode
         guard mode & S_IFMT == S_IFREG || mode & S_IFMT == S_IFDIR else { throw Failure("Unexpected file type") }
         modified = info.st_mtimespec.tv_sec
-        digest = mode & S_IFMT == S_IFDIR ? nil : SHA256.hash(data: try Data(contentsOf: url, options: .mappedIfSafe))
+        if mode & S_IFMT == S_IFDIR {
+            digest = nil
+        } else if info.st_size <= 8 << 20 {
+            digest = SHA256.hash(data: try Data(contentsOf: url, options: .mappedIfSafe))
+        } else {
+            // Keep verification memory bounded even if an input can't be memory-mapped.
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            var hash = SHA256()
+            while let block = try autoreleasepool(invoking: { try file.read(upToCount: 2 << 20) }), !block.isEmpty {
+                hash.update(data: block)
+            }
+            digest = hash.finalize()
+        }
         var bytes = [UInt8](repeating: 0, count: 32)
         let count = getxattr(url.path, marker, &bytes, bytes.count, 0, XATTR_NOFOLLOW)
         guard count >= 0 || errno == ENOATTR else { throw Failure("Cannot read fixture attribute") }
@@ -53,13 +67,34 @@ private func snapshot(_ root: URL, ignoreFinderState: Bool = false) throws -> [S
     return entries
 }
 
-// Fixed, nonzero blocks. Vary the first bytes of each file to detect swapped files.
+// Distinct markers catch swapped files and out-of-order writes across 64 KiB boundaries.
+private func writeFixture(_ path: String, index: Int, bytes: Int) throws {
+    let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw Failure("Cannot create fixture") }
+    defer { close(fd) }
+    var block = Data(repeating: UInt8(index % 251 + 1), count: min(2 << 20, bytes))
+    for base in stride(from: 0, to: bytes, by: block.count) {
+        let length = min(block.count, bytes - base)
+        for offset in stride(from: 0, to: length, by: 64 << 10) {
+            var tag = (UInt64(index) << 32 | UInt64(base + offset)).littleEndian
+            withUnsafeBytes(of: &tag) { block.replaceSubrange(offset..<(offset + 8), with: $0) }
+        }
+        try block.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var written = 0
+            while written < length {
+                let n = write(fd, buffer.baseAddress! + written, length - written)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw Failure("Cannot write fixture") }
+                written += n
+            }
+        }
+    }
+}
+
 private func populate(_ root: URL, count: Int, bytes: Int) throws {
     for index in 0..<count {
         let path = root.appendingPathComponent("item-\(index).bin").path
-        var data = Data(repeating: UInt8(index % 251 + 1), count: bytes)
-        withUnsafeBytes(of: UInt64(index).littleEndian) { data.replaceSubrange(0..<8, with: $0) }
-        guard fm.createFile(atPath: path, contents: data) else { throw Failure("Cannot create fixture") }
+        try writeFixture(path, index: index, bytes: bytes)
         if index % 20 == 0 {
             let value = Array("tag-\(index)".utf8)
             guard setxattr(path, marker, value, value.count, 0, XATTR_NOFOLLOW) == 0 else { throw Failure("Cannot set fixture attribute") }
@@ -73,15 +108,21 @@ private func populate(_ root: URL, count: Int, bytes: Int) throws {
 }
 
 private enum Engine: String {
-    case porpoise, copyfile, finder
+    case porpoise, copyfile, finder, cp, fcp, serial, pipeline
 }
 
 private func operation(_ engine: Engine, _ src: URL, _ items: [URL], _ out: URL, _ clone: Bool) throws -> () throws -> Void {
     switch engine {
-    case .porpoise:
+    case .porpoise, .serial, .pipeline:
         return {
             let job = FileJob(kind: .copy, sources: items, destinationFolder: out)
             job.allowsClone = clone
+            #if COPY_PIPELINE_BENCHMARK
+            if engine == .serial || engine == .pipeline {
+                job.parallelLimit = 1
+                job.pipelineOverride = engine == .pipeline
+            }
+            #endif
             guard try job.run() != nil, job.errors.isEmpty, job.results.count == items.count else {
                 throw Failure("FileJob did not copy every selected entry")
             }
@@ -93,6 +134,30 @@ private func operation(_ engine: Engine, _ src: URL, _ items: [URL], _ out: URL,
                 guard copyfile(item.path, out.appendingPathComponent(item.lastPathComponent).path, nil, flags) == 0 else {
                     throw Failure("copyfile failed with errno \(errno)")
                 }
+            }
+        }
+    case .cp, .fcp:
+        let executable = engine == .cp ? "/bin/cp" : ProcessInfo.processInfo.environment["PORPOISE_BENCHMARK_FCP"]
+        guard clone, let executable, executable.hasPrefix("/"), fm.isExecutableFile(atPath: executable) else {
+            throw Failure("Missing executable for \(engine)")
+        }
+        // Keep argv below ARG_MAX even for large selections. Paths for files and directories
+        // are absolute. A trailing slash would copy only the contents of a directory with cp.
+        let paths = items.map { $0.path }
+        let batches = stride(from: 0, to: items.count, by: 1024).map { offset in
+            (engine == .cp ? ["-cRp"] : []) + Array(paths[offset..<min(offset + 1024, items.count)]) + [out.path]
+        }
+        return {
+            for arguments in batches {
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: executable)
+                task.arguments = arguments
+                // Avoid run loop polling delay on short copies.
+                let finished = DispatchSemaphore(value: 0)
+                task.terminationHandler = { _ in finished.signal() }
+                try task.run()
+                finished.wait()
+                guard task.terminationStatus == 0 else { throw Failure("\(engine) exited with \(task.terminationStatus)") }
             }
         }
     case .finder:
@@ -126,23 +191,68 @@ private func operation(_ engine: Engine, _ src: URL, _ items: [URL], _ out: URL,
     }
 }
 
-private func measure(_ name: String, _ src: URL, _ root: URL, rounds: Int, finder: Bool) throws {
+// Measure end-to-end file sync separately. This includes opening the published files. It
+// doesn't imply power-loss durability of the enclosing directories or the storage device.
+private func synchronize(_ files: [URL]) throws {
+    for file in files {
+        let fd = open(file.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure("Cannot open output for sync") }
+        defer { close(fd) }
+        while fsync(fd) != 0 {
+            if errno != EINTR { throw Failure("Cannot synchronize output") }
+        }
+    }
+}
+
+private func summary(_ samples: [Double], prefix: String = "") -> String {
+    let sorted = samples.sorted()
+    let median = (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
+    let raw = samples.map { String(format: "%.3f", $0) }.joined(separator: ",")
+    return "\(prefix)median_ms=\(String(format: "%.3f", median)) \(prefix)trials_ms=\(raw)"
+}
+
+private func measure(_ name: String, _ src: URL, _ root: URL, rounds: Int, finder: Bool, large: Bool = false) throws {
     let items = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }
     let expected = try snapshot(src)
     for clone in [true, false] {
-        let engines: [Engine] = finder && clone ? [.porpoise, .copyfile, .finder] : [.porpoise, .copyfile]
+        var engines: [Engine] = [.porpoise, .copyfile]
+        if clone {
+            if finder { engines.append(.finder) }
+            if options.contains("--cp") { engines.append(.cp) }
+            if options.contains("--fcp") { engines.append(.fcp) }
+        } else if large && options.contains("--pipeline") {
+            #if COPY_PIPELINE_BENCHMARK
+            engines += [.serial, .pipeline]
+            #else
+            throw Failure("Build with scripts/benchmark-copy.sh --pipeline")
+            #endif
+        }
         var samples: [Engine: [Double]] = [:]
+        var synced: [Engine: [Double]] = [:]
+        var mismatch = Set<Engine>()
         for round in 0..<rounds {
             for i in engines.indices {
                 let engine = engines[(i + round) % engines.count]
                 try autoreleasepool {
                     let out = try directory(root, UUID().uuidString)
                     let execute = try operation(engine, src, items, out, clone)
+                    let toSync =
+                        large || options.contains("--sync")
+                        ? expected.compactMap { key, item in item.digest == nil ? nil : out.appendingPathComponent(key, isDirectory: false) } : []
                     let start = DispatchTime.now()
                     try execute()
                     let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
+                    if !toSync.isEmpty {
+                        try synchronize(toSync)
+                        synced[engine, default: []].append(Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6)
+                    }
                     let actual = try snapshot(out, ignoreFinderState: engine == .finder)
-                    guard actual == expected else {
+                    if (engine == .cp || engine == .fcp) && actual != expected && actual.keys == expected.keys
+                        && actual.allSatisfy({ key, item in item.digest == expected[key]?.digest })
+                    {
+                        // Different metadata guarantees make this a contents-only comparison.
+                        mismatch.insert(engine)
+                    } else if actual != expected {
                         let key = Set(actual.keys).union(expected.keys).first { actual[$0] != expected[$0] }!
                         throw Failure("\(engine) \(name) verification failed for \(key)")
                     }
@@ -153,11 +263,10 @@ private func measure(_ name: String, _ src: URL, _ root: URL, rounds: Int, finde
         }
         guard try snapshot(src, ignoreFinderState: finder) == expected else { throw Failure("Source changed during \(name)") }
         for engine in engines {
-            let values = samples[engine]!.sorted()
-            let median = (values[(rounds - 1) / 2] + values[rounds / 2]) / 2
-            let raw = samples[engine]!.map { String(format: "%.3f", $0) }.joined(separator: ",")
+            let metadata = mismatch.contains(engine) ? "mismatch" : "verified"
+            let sync = synced[engine].map { " " + summary($0, prefix: "through_fsync_") } ?? ""
             print(
-                "workload=\(name) clone=\(clone ? "allowed" : "off") engine=\(engine.rawValue) median_ms=\(String(format: "%.3f", median)) trials_ms=\(raw)"
+                "workload=\(name) clone=\(clone ? "allowed" : "off") engine=\(engine.rawValue) \(summary(samples[engine]!))\(sync) metadata=\(metadata)"
             )
         }
         fflush(stdout)
@@ -167,10 +276,10 @@ private func measure(_ name: String, _ src: URL, _ root: URL, rounds: Int, finde
 private func run() throws {
     let args = CommandLine.arguments
     let root = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
-    guard args.count == 3, let rounds = Int(args[1]), (1...20).contains(rounds),
+    guard args.count >= 3, ["standard", "small", "large", "all"].contains(args[2]), let rounds = Int(args[1]), (1...20).contains(rounds),
         root.path.range(of: #"^/private/tmp/porpoise-copy\.[A-Za-z0-9]+$"#, options: .regularExpression) != nil
     else { throw Failure("Run scripts/benchmark-copy.sh from the repository") }
-    let finder = args[2] == "1"
+    let finder = options.contains("--finder")
     if finder {
         // Keep the first Automation prompt and Finder launch outside of the samples.
         let warmup = try directory(root, "warmup")
@@ -181,6 +290,26 @@ private func run() throws {
             throw Failure("Finder warmup verification failed")
         }
     }
+    let suite = args[2]
+    if suite == "large" || suite == "all" {
+        for (name, count) in [("2GiB", 1), ("4x512MiB", 4)] {
+            let capacity = try root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0
+            guard capacity > 6 << 30 else { throw Failure("Large benchmark needs 6 GiB free") }
+            let source = try directory(root, name)
+            try populate(source, count: count, bytes: (2 << 30) / count)
+            try measure(name, source, root, rounds: rounds, finder: finder, large: true)
+            try fm.removeItem(at: source)
+        }
+    }
+    if suite == "small" || suite == "all" {
+        let folder = try directory(root, "many")
+        let small = try directory(folder, "tiny")
+        try populate(small, count: 10_000, bytes: 4096)
+        try measure("folder-10000", folder, root, rounds: rounds, finder: finder)
+        try measure("selection-10000", small, root, rounds: rounds, finder: finder)
+        try fm.removeItem(at: folder)
+    }
+    guard suite == "standard" || suite == "all" else { return }
     let folder = try directory(root, "folder")
     let small = try directory(folder, "small")
     try populate(small, count: 1000, bytes: 4096)

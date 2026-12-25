@@ -74,6 +74,52 @@ private final class RiskUI: FileOperationsUI {
         #expect(!probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
     }
 
+    @Test func nativeCopyChecksRefreshTheSourceAndParentAtEveryGate() throws {
+        let scratch = try Scratch(), source = try scratch.file("src/a", "first")
+        let folder = try scratch.folder("dst"), target = folder.appendingPathComponent("a", isDirectory: false)
+        let probe = TransferProbe()
+        var wrapped = probe
+        wrapped.crossVolume = probe.crossVolume
+        func inspect() -> TransferNotice {
+            let current = probe.inspect(.copy, source, target, revalidating: true, forFileJob: true)
+            #expect(current == wrapped.inspect(.copy, source, target, revalidating: true, forFileJob: true))
+            return current
+        }
+        #expect(inspect().canProceed)
+        try scratch.file("dst/a", "other")
+        #expect(inspect().hasConflict)
+        try FileManager.default.removeItem(at: folder)
+        try scratch.file("dst", "no longer a directory")
+        #expect(!inspect().destinationWritable)
+        try FileManager.default.removeItem(at: source)
+        #expect(!inspect().sourceReadable)
+    }
+
+    @Test(arguments: ["native", "crossVolume", "writable", "supportsMetadata"])
+    func onlyUnmodifiedSystemChecksPermitConcurrentValidation(_ variant: String) async throws {
+        let scratch = try Scratch(), source = try scratch.file("src/a", "first"), folder = try scratch.folder("dst")
+        let ui = ScriptedUI(), c = controller(ui, scratch)
+        let original = TransferProbe()
+        c.transferProbe = original
+        switch variant {
+        case "crossVolume": c.transferProbe.crossVolume = original.crossVolume
+        case "writable": c.transferProbe.writable = original.writable
+        case "supportsMetadata": c.transferProbe.supportsMetadata = original.supportsMetadata
+        default: break
+        }
+        let observed = Locked<Bool?>(nil)
+        ui.onJobStarted = { job in
+            let forward = job.onEvent
+            job.onEvent = { [weak job] event in
+                if case .started = event { observed.change { $0 = job?.parallelValidationSafe } }
+                forward(event)
+            }
+        }
+        let results = try await c.perform(.copy, [source], to: folder)
+        #expect(results.count == 1 && scratch.read("dst/a") == "first")
+        #expect(observed.value == (variant == "native"))
+    }
+
     @Test func cachedReviewTracksLateConflictAndMetadataDecisions() throws {
         let scratch = try Scratch(), file = try scratch.file("src/a", "original"), folder = try scratch.folder("dst")
         let activity = Activity(kind: .copy, sources: [file], destination: folder, job: nil)

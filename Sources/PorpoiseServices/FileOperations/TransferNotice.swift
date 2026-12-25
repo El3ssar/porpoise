@@ -67,22 +67,47 @@ public struct TransferNotice: Sendable, Equatable {
 
 /// Worker-only probes. Use the entry's device (including symlinks), but follow the destination folder.
 struct TransferProbe {
+    // Overrides may close over mutable state. Only the original system checks are
+    // safe to run on independent workers, even when an override wraps a default.
+    fileprivate private(set) var systemChecks = true
+    init() {}
+
     var crossVolume: (URL, URL) -> Bool? = { source, folder in
         var entry = stat(), directory = stat()
         guard lstat(source.path, &entry) == 0, stat(folder.path, &directory) == 0 else { return nil }
         return entry.st_dev != directory.st_dev
     }
+    {
+        didSet { systemChecks = false }
+    }
     var writable: (URL) -> Bool = { folder in
+        let path = folder.path
         var info = stat()
-        return stat(folder.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
-            && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0
-            && access(folder.path, W_OK | X_OK) == 0
+        return stat(path, &info) == 0 && TransferProbe.writableDirectory(path, info)
+    }
+    {
+        didSet { systemChecks = false }
     }
     var supportsMetadata: (URL) -> Bool = { folder in
+        TransferProbe.preservesMetadata(folder.path)
+    }
+    {
+        didSet { systemChecks = false }
+    }
+
+    private static func writableDirectory(_ path: String, _ info: stat) -> Bool {
+        info.st_mode & S_IFMT == S_IFDIR
+            && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0
+            && access(path, W_OK | X_OK) == 0
+    }
+
+    private static func preservesMetadata(_ path: String) -> Bool {
         var volume = statfs()
-        guard statfs(folder.path, &volume) == 0 else { return false }
-        let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return type == "apfs" || type == "hfs"
+        guard statfs(path, &volume) == 0 else { return false }
+        return withUnsafeBytes(of: volume.f_fstypename) { bytes in
+            let type = bytes.prefix { $0 != 0 }
+            return type.elementsEqual("apfs".utf8) || type.elementsEqual("hfs".utf8)
+        }
     }
 
     private func removable(_ url: URL, _ info: stat) -> Bool {
@@ -142,17 +167,32 @@ struct TransferProbe {
     ) -> TransferNotice {
         let folder = target.deletingLastPathComponent()
         var entry = stat(), existing = stat()
-        let found = lstat(source.path, &entry) == 0
+        let sourcePath = source.path
+        let found = lstat(sourcePath, &entry) == 0
         let conflict = lstat(target.path, &existing) == 0
         let knownTarget = conflict || errno == ENOENT
-        let crossing = crossVolume(source, folder)
+        // Share the two fresh stat records within this one inspection only. Never
+        // reuse permissions, volume or metadata support across publication gates.
+        let crossing: Bool?
+        let folderPath = folder.path
+        let nativeCopy = kind == .copy && forFileJob && systemChecks
+        var directory = stat()
+        var present = false
+        if nativeCopy {
+            present = stat(folderPath, &directory) == 0
+            crossing = found && present ? entry.st_dev != directory.st_dev : nil
+        } else {
+            crossing = crossVolume(source, folder)
+        }
         let copies = kind == .copy || crossing != false
         let type = entry.st_mode & S_IFMT
         let readable =
             type == S_IFLNK
             || ((type == S_IFREG || type == S_IFDIR)
-                && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
-        let destination = knownTarget && writable(folder) && (!replacing || (conflict && removable(target, existing)))
+                && access(sourcePath, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
+        let destination =
+            knownTarget && (nativeCopy ? present && Self.writableDirectory(folderPath, directory) : writable(folder))
+            && (!replacing || (conflict && removable(target, existing)))
         // A regular FileJob copy never removes its source. Don't walk the tree ahead of
         // inventory or reopen files on each recheck for a move receipt it cannot use.
         // Administrator batches require a verifier even for copies and keep the full probe.
@@ -163,7 +203,8 @@ struct TransferProbe {
             && (!removesTree || removableTree(source, cancellation: scan ?? DiskCancellation()))
         return TransferNotice(
             kind: kind, crossVolume: crossing ?? true, sourceWritable: sourceWritable,
-            destinationWritable: destination, metadataAtRisk: copies && (crossing == nil || !supportsMetadata(folder)),
+            destinationWritable: destination,
+            metadataAtRisk: copies && (crossing == nil || !(nativeCopy ? Self.preservesMetadata(folderPath) : supportsMetadata(folder))),
             verificationAvailable: needsReceipt && found && readable && crossing != nil
                 && canVerify(source, type: type, folder: folder, scan: copies && !revalidating ? scan : nil),
             canUndo: found && destination && (kind == .copy || crossing != nil), sourceReadable: found && readable,
@@ -221,7 +262,7 @@ extension FileOperationsController {
         let cancellation = job.control.asDiskCancellation()
         for source in urls {
             guard !job.isCancelled, !job.isInterrupted else { return }
-            let target = folder.appendingPathComponent(source.exactFileName)
+            let target = folder.appendingPathComponent(source.exactFileName, isDirectory: false)
             if let completed = job.completedTransfers[source], FileJob.itemExists(at: completed) {
                 // Preserve the source index used by FileJob, without requesting a second transfer.
                 var notice = TransferNotice(
@@ -288,5 +329,6 @@ extension FileOperationsController {
             else { throw FileOperationError.failed("Transfer conditions changed. Review the destination and retry.") }
             return current.crossVolume
         }
+        job.parallelValidationSafe = kind == .copy && probe.systemChecks
     }
 }

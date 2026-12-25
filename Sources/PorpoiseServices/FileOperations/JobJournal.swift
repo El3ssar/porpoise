@@ -292,7 +292,14 @@ public final class JournalStore: @unchecked Sendable {
     /// Every read and write, in the order they were asked for: a journal begun from the main thread is written here, not
     /// there, and a job's checkpoints, its removal and a later read still follow it.
     private let queue = DispatchQueue(label: "app.porpoise.jobs.journal", qos: .userInitiated)
-    private var handles: [UUID: FileHandle] = [:]
+    // Both the encoder and streams are confined to the journal queue. Cache the
+    // path, never its existence: removal must still stop subsequent appends.
+    private let eventEncoder = JSONEncoder()
+    private struct EventStream {
+        let baselinePath: String
+        let handle: FileHandle
+    }
+    private var streams: [UUID: EventStream] = [:]
     /// Look up the selected source without decoding the baseline at each checkpoint.
     private var moveItems: [UUID: [JobJournal.Item]] = [:]
     private var recovering: Set<UUID> = []
@@ -316,8 +323,8 @@ public final class JournalStore: @unchecked Sendable {
         Settings.supportFolder.appendingPathComponent("Jobs")
     }
 
-    private func url(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".json") }
-    private func eventsURL(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".events.jsonl") }
+    private func url(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".json", isDirectory: false) }
+    private func eventsURL(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".events.jsonl", isDirectory: false) }
 
     private struct Update: Codable {
         let event: JobEvent
@@ -328,7 +335,7 @@ public final class JournalStore: @unchecked Sendable {
         let renamed: Bool?
     }
 
-    deinit { for handle in handles.values { try? handle.close() } }
+    deinit { for stream in streams.values { try? stream.handle.close() } }
 
     /// Append small checkpoints instead of re-encoding the entire source list for every completed file.
     /// The baseline remains compatible with existing version-1 journals; replay occurs under the same lock.
@@ -383,21 +390,29 @@ public final class JournalStore: @unchecked Sendable {
             event: event, stagingFingerprint: staging, targetFingerprint: target,
             stagingWasAbsent: absent, sourceGeneration: sourceGeneration, renamed: renamed)
         queue.sync {
-            guard FileManager.default.fileExists(atPath: url(id).path) else { return }
-            guard let data = try? JSONEncoder().encode(update) else { return }
+            let stream = streams[id]
+            let baseline = stream?.baselinePath ?? url(id).path
+            guard FileManager.default.fileExists(atPath: baseline) else { return }
+            guard var data = try? eventEncoder.encode(update) else { return }
             if case .started(let i, _) = event, let sourceGeneration,
                 moveItems[id]?.indices.contains(i) == true,
                 moveItems[id]?[i].fingerprint?.directoryStamp == sourceGeneration.directoryStamp
             {
                 moveItems[id]?[i].fingerprint = sourceGeneration
             }
-            let path = eventsURL(id)
-            if handles[id] == nil {
+            let handle: FileHandle
+            if let stream {
+                handle = stream.handle
+            } else {
+                let path = eventsURL(id)
                 if !FileManager.default.fileExists(atPath: path.path) { FileManager.default.createFile(atPath: path.path, contents: nil) }
-                handles[id] = try? FileHandle(forWritingTo: path)
-                _ = try? handles[id]?.seekToEnd()
+                guard let opened = try? FileHandle(forWritingTo: path) else { return }
+                _ = try? opened.seekToEnd()
+                streams[id] = EventStream(baselinePath: baseline, handle: opened)
+                handle = opened
             }
-            try? handles[id]?.write(contentsOf: data + Data([10]))
+            data.append(10)
+            try? handle.write(contentsOf: data)
         }
         // Permanent deletion has no .started event. Its next cancellable boundary
         // follows the previous item's completion.
@@ -409,9 +424,10 @@ public final class JournalStore: @unchecked Sendable {
     private func replay(_ journal: JobJournal) -> JobJournal {
         var journal = journal
         guard let data = try? Data(contentsOf: eventsURL(journal.id)) else { return journal }
+        let decoder = JSONDecoder()
         for line in data.split(separator: 10) {
             // A torn trailing write is not a checkpoint. Earlier complete records still apply.
-            guard let update = try? JSONDecoder().decode(Update.self, from: Data(line)) else { break }
+            guard let update = try? decoder.decode(Update.self, from: Data(line)) else { break }
             if case .started(let i, _) = update.event, journal.items.indices.contains(i),
                 let captured = update.sourceGeneration, let original = journal.items[i].fingerprint,
                 original.generation == nil, let stamp = original.directoryStamp, captured.directoryStamp == stamp
@@ -535,8 +551,8 @@ public final class JournalStore: @unchecked Sendable {
     /// Flush a checkpoint stream without folding it into the baseline.
     public func synchronizeEvents(for id: UUID) throws {
         try queue.sync {
-            guard let handle = handles[id] else { throw POSIXError(.ENOENT) }
-            try handle.synchronize()
+            guard let stream = streams[id] else { throw POSIXError(.ENOENT) }
+            try stream.handle.synchronize()
         }
     }
 
@@ -573,7 +589,7 @@ public final class JournalStore: @unchecked Sendable {
             close(dir)
         }
         moveItems[journal.id] = journal.operation == .move ? journal.items : []
-        try? handles.removeValue(forKey: journal.id)?.close()
+        try? streams.removeValue(forKey: journal.id)?.handle.close()
         try? FileManager.default.removeItem(at: eventsURL(journal.id))
     }
 
@@ -582,7 +598,7 @@ public final class JournalStore: @unchecked Sendable {
             if mixedJobs.remove(id) != nil && !recovering.contains(id) {
                 validations[id] = nil
                 moveItems[id] = nil
-                try? handles.removeValue(forKey: id)?.close()
+                try? streams.removeValue(forKey: id)?.handle.close()
                 return
             }
             removeFiles(id)
@@ -593,7 +609,7 @@ public final class JournalStore: @unchecked Sendable {
         validations[id] = nil
         mixedJobs.remove(id)
         moveItems[id] = nil
-        try? handles.removeValue(forKey: id)?.close()
+        try? streams.removeValue(forKey: id)?.handle.close()
         try? FileManager.default.removeItem(at: url(id))
         try? FileManager.default.removeItem(at: eventsURL(id))
     }
