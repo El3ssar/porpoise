@@ -41,6 +41,54 @@ public enum FilePublication {
     }
     private static func posix() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 
+    /// The caller has accepted the save-panel destination. Write and close a private sibling
+    /// before publishing it. Never treat a link, folder, or new arrival as the approved file.
+    package static func saveRegularFile(at target: URL, write: (FileHandle) throws -> Void) throws {
+        let previous: Identity?
+        do {
+            let existing = try Identity(target)
+            guard existing.type == S_IFREG else { throw CocoaError(.fileWriteFileExists) }
+            previous = existing
+        } catch let error as POSIXError where error.code == .ENOENT {
+            previous = nil
+        }
+
+        let staged = target.deletingLastPathComponent().appendingPathComponent(".porpoise-export-" + UUID().uuidString, isDirectory: false)
+        let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw posix() }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let written = Result {
+            try write(output)
+            try output.synchronize()
+        }
+        // FAT can assign a different file ID on first allocation. Bind the name to the
+        // still-open descriptor after the last write, including a partial or failed one.
+        var bound = stat()
+        guard fstat(output.fileDescriptor, &bound) == 0 else { throw posix() }
+        func ownsStage() -> Bool {
+            guard let actual = try? Identity(staged) else { return false }
+            return actual.device == bound.st_dev && actual.inode == bound.st_ino && actual.type == S_IFREG
+        }
+        do {
+            try written.get()
+            try output.close()
+            guard ownsStage() else { throw CocoaError(.fileWriteUnknown) }
+            guard let previous else { return try renameExclusively(staged, to: target) }
+            guard try Identity(target) == previous else { throw CocoaError(.fileWriteFileExists) }
+            try replace(
+                staged, at: target,
+                dispose: { displaced in
+                    // A writer could have won the race between the check and the swap.
+                    // Throwing asks replace to roll back instead of deleting the new arrival.
+                    guard try previous.sameAfterRename(Identity(displaced)) else { throw CocoaError(.fileWriteFileExists) }
+                    guard unlink(displaced.path) == 0 else { throw posix() }
+                })
+        } catch {
+            if !(error is Retained), ownsStage() { _ = unlink(staged.path) }
+            throw error
+        }
+    }
+
     /// Some drivers ignore unsupported rename flags and still report success. Trust a native flag
     /// only when the volume explicitly advertises it; ENOTSUP remains a per-call fallback too.
     private static func supports(_ capability: UInt32, at url: URL) -> Bool {

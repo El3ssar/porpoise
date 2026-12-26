@@ -182,6 +182,9 @@ public struct JobJournal: Codable, Equatable, Sendable {
         var stagingWasAbsent: Bool?
     }
 
+    /// Replay found a missing or invalid record within the event stream. The prefix is
+    /// useful for review, but cannot establish which destructive steps remain.
+    var damagedEvents: Bool?
     public var version = Self.currentVersion
     public var id: UUID
     public var kind: String
@@ -298,7 +301,21 @@ public final class JournalStore: @unchecked Sendable {
     private struct EventStream {
         let baselinePath: String
         let handle: FileHandle
+        let path: String
+        let inode: ino_t
+        var length: off_t
+
+        func checkPath() throws {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_ino == inode, info.st_size == length,
+                info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
+            else { throw POSIXError(.ESTALE) }
+        }
     }
+    // Never append beyond a failed write. A complete replacement baseline starts
+    // a new stream. Until then synchronization must surface the original error.
+    private var streamFailures: [UUID: Error] = [:]
+    private var fallbackCopies: [UUID: UUID] = [:]
     private var streams: [UUID: EventStream] = [:]
     /// Look up the selected source without decoding the baseline at each checkpoint.
     private var moveItems: [UUID: [JobJournal.Item]] = [:]
@@ -316,6 +333,7 @@ public final class JournalStore: @unchecked Sendable {
     private var failedHandOffs: Set<UUID> = []
     /// Tests: called before each journal file is written, to make it fail.
     var writeFault: ((URL) throws -> Void)?
+    var eventWriteFault: ((FileHandle, Data) throws -> Void)?
 
     public init(folder: URL) { self.folder = folder }
 
@@ -362,11 +380,13 @@ public final class JournalStore: @unchecked Sendable {
 
     /// Append small checkpoints instead of re-encoding the entire source list for every completed file.
     /// The baseline remains compatible with existing version-1 journals; replay occurs under the same lock.
-    public func record(_ event: JobEvent, id: UUID) {
+    @discardableResult
+    public func record(_ event: JobEvent, id: UUID) -> Bool {
         // FileJob calls this on its worker. Only a move that actually copies a tree
         // needs a recursive baseline. Keep traversal outside the store's serial queue.
         var staging, target, sourceGeneration: JobJournal.Fingerprint?
         var absent, renamed: Bool?
+        var removalPending = false
         func moveItem(_ index: Int) -> JobJournal.Item? {
             queue.sync {
                 if moveItems[id] == nil, let journal = load(id) {
@@ -380,7 +400,8 @@ public final class JournalStore: @unchecked Sendable {
         if case .started(let i, let stage) = event, let validate = queue.sync(execute: { validations[id] }),
             !validate.check(i, stage)
         {
-            return
+            // The validation callback has already interrupted the job.
+            return true
         }
         switch event {
         case .started(let i, let stage?):
@@ -397,6 +418,7 @@ public final class JournalStore: @unchecked Sendable {
             guard let item = moveItem(i) else { break }
             var info = stat()
             if lstat(item.source.path, &info) == 0 {
+                removalPending = true
                 // A failed/missing source baseline cannot authorize a removal, even
                 // with a complete target. Skip that walk as well.
                 if item.fingerprint?.generation != nil {
@@ -412,61 +434,145 @@ public final class JournalStore: @unchecked Sendable {
         let update = Update(
             event: event, stagingFingerprint: staging, targetFingerprint: target,
             stagingWasAbsent: absent, sourceGeneration: sourceGeneration, renamed: renamed)
-        queue.sync {
-            let stream = streams[id]
-            let baseline = stream?.baselinePath ?? url(id).path
-            var info = stat()
-            guard stat(baseline, &info) == 0 else { return }
-            guard var data = try? update.encoded(using: eventEncoder) else { return }
-            if case .started(let i, _) = event, let sourceGeneration,
-                moveItems[id]?.indices.contains(i) == true,
-                moveItems[id]?[i].fingerprint?.directoryStamp == sourceGeneration.directoryStamp
-            {
-                moveItems[id]?[i].fingerprint = sourceGeneration
+        let recorded = queue.sync {
+            guard streamFailures[id] == nil else { return false }
+            do {
+                // A failed copy hand-off explicitly keeps the prior journal instead.
+                if let original = fallbackCopies[id] {
+                    try checkBaseline(url(original).path)
+                    return true
+                }
+                try append(update, id: id, beforeRemoval: removalPending)
+                if case .started(let i, _) = event, let sourceGeneration,
+                    moveItems[id]?.indices.contains(i) == true,
+                    moveItems[id]?[i].fingerprint?.directoryStamp == sourceGeneration.directoryStamp
+                {
+                    moveItems[id]?[i].fingerprint = sourceGeneration
+                }
+                return true
+            } catch {
+                failStream(id, error)
+                return false
             }
-            let handle: FileHandle
-            if let stream {
-                handle = stream.handle
-            } else {
-                let path = eventsURL(id)
-                if !FileManager.default.fileExists(atPath: path.path) { FileManager.default.createFile(atPath: path.path, contents: nil) }
-                guard let opened = try? FileHandle(forWritingTo: path) else { return }
-                _ = try? opened.seekToEnd()
-                streams[id] = EventStream(baselinePath: baseline, handle: opened)
-                handle = opened
-            }
-            data.append(10)
-            try? handle.write(contentsOf: data)
         }
+        guard recorded else { return false }
         // Permanent deletion has no .started event. Its next cancellable boundary
         // follows the previous item's completion.
         if case .finished(let index, _) = event, let validate = queue.sync(execute: { validations[id] }), validate.kind == .delete {
             _ = validate.check(index + 1, nil)
         }
+        return true
+    }
+
+    private func checkBaseline(_ path: String) throws {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ENOENT) }
+    }
+
+    /// Trash, deletion, and some directory merges have no start event.
+    /// Wait on the worker for the queued baseline before the first mutation.
+    func readyForMutation(_ id: UUID) -> Bool {
+        queue.sync {
+            guard streamFailures[id] == nil else { return false }
+            do {
+                try checkBaseline(url(fallbackCopies[id] ?? id).path)
+                return true
+            } catch {
+                failStream(id, error)
+                return false
+            }
+        }
+    }
+
+    func checkpointFailed(_ id: UUID) -> Bool {
+        queue.sync { streamFailures[id] != nil }
+    }
+
+    private func failStream(_ id: UUID, _ error: Error) {
+        streamFailures[id] = error
+        try? streams.removeValue(forKey: id)?.handle.close()
+    }
+
+    private func openStream(_ id: UUID, baseline: String) throws -> EventStream {
+        let path = eventsURL(id).path
+        // Kernel append avoids a fallible seek and cannot overwrite earlier bytes.
+        let fd = open(path, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { throw POSIXError(.EINVAL) }
+        if info.st_size > 0 {
+            // A reopened log may end in a partial write. Require recovery to
+            // fold its valid prefix into a fresh baseline before adding records.
+            guard let data = try handle.readToEnd(), data.count == info.st_size, data.last == 10 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try Self.readEvents(data) { _ in }
+        }
+        return EventStream(baselinePath: baseline, handle: handle, path: path, inode: info.st_ino, length: info.st_size)
+    }
+
+    private func append(_ update: Update, id: UUID, beforeRemoval: Bool) throws {
+        let cached = streams[id]
+        let baseline = cached?.baselinePath ?? url(id).path
+        try checkBaseline(baseline)
+        var data = try update.encoded(using: eventEncoder)
+        data.append(10)
+        var stream = try cached ?? openStream(id, baseline: baseline)
+        try stream.checkPath()
+        try eventWriteFault?(stream.handle, data)
+        try stream.handle.write(contentsOf: data)
+        stream.length += off_t(data.count)
+        // A copy-then-remove move needs its placement evidence before FileJob
+        // advances to source verification and removal. Copies stay buffered.
+        if beforeRemoval { try stream.handle.synchronize() }
+        streams[id] = stream
+    }
+
+    private static func readEvents(_ data: Data, apply: (Update) -> Void) throws {
+        let decoder = JSONDecoder()
+        // The newline commits the record. A final unterminated fragment is
+        // never a checkpoint, even if its JSON happens to be parseable.
+        var start = data.startIndex
+        while let end = data[start...].firstIndex(of: 10) {
+            let update = try decoder.decode(Update.self, from: data[start..<end])
+            apply(update)
+            start = end + 1
+        }
     }
 
     private func replay(_ journal: JobJournal) -> JobJournal {
         var journal = journal
-        guard let data = try? Data(contentsOf: eventsURL(journal.id)) else { return journal }
-        let decoder = JSONDecoder()
-        for line in data.split(separator: 10) {
-            // A torn trailing write is not a checkpoint. Earlier complete records still apply.
-            guard let update = try? decoder.decode(Update.self, from: Data(line)) else { break }
-            if case .started(let i, _) = update.event, journal.items.indices.contains(i),
-                let captured = update.sourceGeneration, let original = journal.items[i].fingerprint,
-                original.generation == nil, let stamp = original.directoryStamp, captured.directoryStamp == stamp
-            {
-                journal.items[i].fingerprint = captured
-            }
-            if case .placed(let i, _) = update.event, journal.items.indices.contains(i) {
-                let item = journal.items[i]
-                journal.apply(update.event, evidence: update.targetFingerprint)
-                if update.renamed == true, journal.operation == .move, item.state == .started, item.staging == nil {
-                    journal.items[i].state = .done
+        let path = eventsURL(journal.id)
+        let fd = open(path.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        if fd < 0, errno == ENOENT { return journal }
+        do {
+            guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { throw CocoaError(.fileReadCorruptFile) }
+            let data = try handle.readToEnd() ?? Data()
+            guard data.count == info.st_size else { throw CocoaError(.fileReadCorruptFile) }
+            try Self.readEvents(data) { update in
+                if case .started(let i, _) = update.event, journal.items.indices.contains(i),
+                    let captured = update.sourceGeneration, let original = journal.items[i].fingerprint,
+                    original.generation == nil, let stamp = original.directoryStamp, captured.directoryStamp == stamp
+                {
+                    journal.items[i].fingerprint = captured
                 }
-            } else {
-                journal.apply(update.event, evidence: update.stagingFingerprint, stagingWasAbsent: update.stagingWasAbsent)
+                if case .placed(let i, _) = update.event, journal.items.indices.contains(i) {
+                    let item = journal.items[i]
+                    journal.apply(update.event, evidence: update.targetFingerprint)
+                    if update.renamed == true, journal.operation == .move, item.state == .started, item.staging == nil {
+                        journal.items[i].state = .done
+                    }
+                } else {
+                    journal.apply(update.event, evidence: update.stagingFingerprint, stagingWasAbsent: update.stagingWasAbsent)
+                }
             }
+        } catch {
+            journal.damagedEvents = true
         }
         return journal
     }
@@ -492,8 +598,17 @@ public final class JournalStore: @unchecked Sendable {
         queue.async { self.recovering.remove(id) }
     }
 
-    public func save(_ journal: JobJournal) {
-        queue.sync { try? write(journal) }
+    @discardableResult
+    public func save(_ journal: JobJournal) -> Bool {
+        queue.sync {
+            do {
+                try write(journal)
+                return true
+            } catch {
+                failStream(journal.id, error)
+                return false
+            }
+        }
     }
 
     /// Writes `journal` and waits until it is on disk, or says why it couldn't be.
@@ -511,7 +626,7 @@ public final class JournalStore: @unchecked Sendable {
         queue.async { [self] in
             var journal = make()
             guard let old = replacing else {
-                try? write(journal)
+                do { try write(journal) } catch { failStream(journal.id, error) }
                 return
             }
             replacing = nil
@@ -550,6 +665,11 @@ public final class JournalStore: @unchecked Sendable {
                 removeFiles(old)
             } catch {
                 failedHandOffs.insert(old)
+                if journal.operation == .copy {
+                    fallbackCopies[journal.id] = old
+                } else {
+                    failStream(journal.id, error)
+                }
             }
         }
     }
@@ -575,8 +695,16 @@ public final class JournalStore: @unchecked Sendable {
     /// Flush a checkpoint stream without folding it into the baseline.
     public func synchronizeEvents(for id: UUID) throws {
         try queue.sync {
+            if let error = streamFailures[id] { throw error }
             guard let stream = streams[id] else { throw POSIXError(.ENOENT) }
-            try stream.handle.synchronize()
+            do {
+                try checkBaseline(stream.baselinePath)
+                try stream.checkPath()
+                try stream.handle.synchronize()
+            } catch {
+                failStream(id, error)
+                throw error
+            }
         }
     }
 
@@ -594,17 +722,16 @@ public final class JournalStore: @unchecked Sendable {
         let target = url(journal.id)
         try writeFault?(target)
         let temporary = folder.appendingPathComponent(".\(journal.id.uuidString).\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: temporary.path])
-        }
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         do {
-            let handle = try FileHandle(forWritingTo: temporary)
-            defer { try? handle.close() }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try handle.write(contentsOf: data)
             try handle.synchronize()
+            try handle.close()
             guard rename(temporary.path, target.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } catch {
-            try? FileManager.default.removeItem(at: temporary)
+            unlink(temporary.path)
             throw error
         }
         let dir = open(folder.path, O_RDONLY | O_CLOEXEC)
@@ -614,7 +741,14 @@ public final class JournalStore: @unchecked Sendable {
         }
         moveItems[journal.id] = journal.operation == .move ? journal.items : []
         try? streams.removeValue(forKey: journal.id)?.handle.close()
-        try? FileManager.default.removeItem(at: eventsURL(journal.id))
+        let log = eventsURL(journal.id)
+        guard unlink(log.path) == 0 || errno == ENOENT else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            failStream(journal.id, error)
+            throw error
+        }
+        streamFailures[journal.id] = nil
+        fallbackCopies[journal.id] = nil
     }
 
     public func remove(_ id: UUID) {
@@ -630,12 +764,15 @@ public final class JournalStore: @unchecked Sendable {
     }
 
     private func removeFiles(_ id: UUID) {
+        streamFailures[id] = nil
+        fallbackCopies[id] = nil
         validations[id] = nil
         mixedJobs.remove(id)
         moveItems[id] = nil
         try? streams.removeValue(forKey: id)?.handle.close()
-        try? FileManager.default.removeItem(at: url(id))
-        try? FileManager.default.removeItem(at: eventsURL(id))
+        // Even a malformed journal path must never trigger recursive removal.
+        guard unlink(url(id).path) == 0 || errno == ENOENT else { return }
+        unlink(eventsURL(id).path)
     }
 
     /// Every journal that can be read (newer versions and damaged files are left alone). One whose job was resumed

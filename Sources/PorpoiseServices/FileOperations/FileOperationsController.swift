@@ -272,6 +272,8 @@ public final class FileOperationsController {
             return self?.awaitConflict(info, kind: kind, activity: activity, job: job.control, window: window) ?? .init(.cancel)
         }
         let probe = transferProbe
+        let store = activity.isJournaled ? journals : nil
+        let id = activity.id
         DispatchQueue.global(qos: .userInitiated).async {
             var record: UndoRecord?
             var fatal: Error?
@@ -281,15 +283,23 @@ public final class FileOperationsController {
                 if (kind == .copy || kind == .move), let folder {
                     self.preflight(job, activity: activity, folder: folder, probe: probe, window: window)
                 }
-                record = try job.run()
+                if let store, !store.readyForMutation(id) {
+                    job.interrupt()
+                    job.control.finish()
+                } else {
+                    record = try job.run()
+                }
             } catch {
                 job.control.finish()
                 fatal = error
             }
+            let checkpointFailed = job.isInterrupted && store?.checkpointFailed(id) == true
             TrashService.shared.flush()
             DispatchQueue.main.async {
                 Self.notifyChanged(urls + (folder.map { [$0] } ?? []) + job.results)
-                let backgroundRetry = !activity.reviewedTrash && (kind == .trash || kind == .delete) && !job.denied.isEmpty && !job.isCancelled
+                let backgroundRetry =
+                    !activity.reviewedTrash && (kind == .trash || kind == .delete) && !job.denied.isEmpty && !job.isCancelled
+                    && !job.isInterrupted
                 if !activity.transferNotices.isEmpty && !job.isCancelled { activity.notice = nil }
                 if !backgroundRetry { self.ui?.jobFinished(activity) }
                 if let r = record {
@@ -303,14 +313,27 @@ public final class FileOperationsController {
                         activity.reviewedTrash
                             ? "Reviewed items cannot be moved with administrator access." : "Automation transfers never use administrator access."
                     ] : []
-                let errs =
+                var errs =
                     automationErrors + job.errors + (fatal.map { [($0 as? LocalizedError)?.errorDescription ?? $0.localizedDescription] } ?? [])
+                if checkpointFailed {
+                    activity.retryUnsafe = true
+                    errs.append(
+                        "Porpoise stopped because it couldn't save recovery information. Check available space and review the files before retrying.")
+                }
                 self.ended(activity, errors: errs, cause: job.firstError ?? fatal)
-                // Quitting: nothing more to say or do now; the journal resumes it next time.
                 if activity.reviewedTrash {
                     if case .trashed(let pairs) = record { done?(pairs.map(\.original)) } else { done?([]) }
                 }
-                if job.isInterrupted { return }
+                if job.isInterrupted {
+                    // A live checkpoint failure must settle the caller. Quitting
+                    // and identity-check interruptions keep the usual recovery path.
+                    if checkpointFailed && !self.isInterrupting {
+                        self.ui?.showTransferErrors(activity, window: window)
+                        moved?(job.movedItems)
+                        if !activity.reviewedTrash { done?(job.results) }
+                    }
+                    return
+                }
                 // One sound per action: now, or once the items needing authentication are done too.
                 let deniedLeft = !activity.reviewedTrash && !transfer && !job.denied.isEmpty && !job.isCancelled
                 if record != nil && !deniedLeft { sound?.play() }

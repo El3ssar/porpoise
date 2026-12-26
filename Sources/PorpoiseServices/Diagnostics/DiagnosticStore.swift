@@ -1,4 +1,5 @@
 import Foundation
+import PorpoiseFileSystem
 
 /// A reviewed snapshot. Preview and local export use exactly these immutable bytes; no later events are added.
 public struct DiagnosticExport: Sendable {
@@ -14,10 +15,20 @@ public struct DiagnosticExport: Sendable {
     /// Writes only a new local file. The chosen filename is never added to events or to the export itself.
     /// There is no upload operation and an existing file is never replaced. A failed write is reported to callers.
     public func write(to url: URL) throws {
+        try requireLocalFile(url)
+        try data.write(to: url, options: .withoutOverwriting)
+    }
+
+    /// Only for a destination confirmed through the save panel. Ordinary exports remain create-only.
+    package func saveAfterConfirmation(to url: URL) throws {
+        try requireLocalFile(url)
+        try FilePublication.saveRegularFile(at: url) { try $0.write(contentsOf: data) }
+    }
+
+    private func requireLocalFile(_ url: URL) throws {
         guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost" else {
             throw Failure.localFileRequired
         }
-        try data.write(to: url, options: .withoutOverwriting)
     }
 }
 

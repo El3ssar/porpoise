@@ -38,6 +38,7 @@ extension MainWindowController {
         guard tabs.indices.contains(current) else { return }
         for pane in tab.containers where pane.showsAirDrop { pane.refreshAirDropSelection() }
         if c === view {
+            toolbar.updateSharingAvailability(in: self)
             if showInformation { information.show(hovered: nil, container: c) }
             refreshQuickLook()
         }

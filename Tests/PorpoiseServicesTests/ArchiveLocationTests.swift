@@ -157,6 +157,25 @@ import Testing
         #expect(s.listing("out").isEmpty)
     }
 
+    @MainActor @Test(.isolatedSettings) func dismissingArchivePreviewKeepsIndependentOpenCopyAndArchive() async throws {
+        let s = try Scratch()
+        let file = try archive(s)
+        let target = ArchiveLocation(archive: file, path: "src/top.txt").url
+        let opened = try await ArchiveBrowser.localCopy(target)
+        defer { try? FileManager.default.removeItem(at: opened.deletingLastPathComponent()) }
+        let session = PreviewSource.Session()
+        var result: Result<URL, Error>?
+        session.load(target) { result = $0 }
+        try #require(await poll { result != nil })
+        let preview = try #require(result).get()
+        #expect(try String(contentsOf: preview, encoding: .utf8) == "top")
+        #expect(preview.deletingLastPathComponent() != opened.deletingLastPathComponent())
+        session.cancel()
+        try #require(await poll { !FileManager.default.fileExists(atPath: preview.deletingLastPathComponent().path) })
+        #expect(try String(contentsOf: opened, encoding: .utf8) == "top")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
     @MainActor @Test(.isolatedSettings) func openingExtractsFreshBytesAndCompletesActivityBeforeLaunching() async throws {
         let s = try Scratch()
         let file = try archive(s)

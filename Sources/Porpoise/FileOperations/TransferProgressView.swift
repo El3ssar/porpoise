@@ -110,10 +110,10 @@ final class TransferProgressView: NSView {
 
     func update(_ activity: Activity) {
         self.activity = activity
-        let summary = activity.transferSummary
         let presentation = ActivityPresentation(activity)
-        title.stringValue = activity.title
-        title.toolTip = activity.title
+        let summary = presentation.transfer
+        title.stringValue = presentation.title
+        title.toolTip = presentation.title
         func count(_ done: Int?, _ total: Int?, _ name: String) -> String {
             guard let done, let total else {
                 let state = activity.state.isEnded ? "not counted" : activity.state == .running ? "counting…" : "not counted yet"
@@ -158,7 +158,7 @@ final class TransferProgressView: NSView {
         safety.toolTip = details
         counts.toolTip = counts.stringValue
         current.stringValue =
-            activity.state.isEnded ? presentation.detailLine : summary.currentName.isEmpty ? activity.statusText : summary.currentName
+            activity.state.isEnded || summary.currentName.isEmpty ? presentation.detailLine : summary.currentName
         if activity.state == .failed, let pending = activity.failedSources.first,
             activity.failedSources.count < activity.sources.count
         {
@@ -169,7 +169,7 @@ final class TransferProgressView: NSView {
         }
         current.toolTip = activity.state.isEnded ? presentation.detailLine : summary.currentName
         current.textColor = presentation.hasFailures ? Theme.transferDanger : Theme.viewText
-        progress.fraction = activity.state == .completed && !presentation.hasFailures ? 1 : summary.fraction
+        progress.fraction = summary.fraction
         progress.isPaused = presentation.isPaused
         progress.isIndeterminate = presentation.isIndeterminate
         progress.alphaValue = presentation.isPaused ? 0.5 : 1
@@ -179,25 +179,7 @@ final class TransferProgressView: NSView {
             ? "\(FileFormat.size(summary.doneBytes)) of \(FileFormat.size(summary.totalBytes))" : FileFormat.size(summary.doneBytes)
         percentage.stringValue = "\(Int((summary.fraction * 100).rounded()))%"
         amount.toolTip = amount.stringValue
-        switch activity.state {
-        case .queued: remaining.stringValue = "Queued"
-        case .paused: remaining.stringValue = "Paused"
-        case .waiting: remaining.stringValue = "Waiting for your answer"
-        case .verifying: remaining.stringValue = "Verifying…"
-        case .completed where presentation.hasFailures: remaining.stringValue = "Completed with errors"
-        case .running:
-            if let notice = presentation.notice, notice != activity.transferNoticeText {
-                remaining.stringValue = notice
-            } else if activity.progress?.phase == .preparing {
-                remaining.stringValue = "Preparing…"
-            } else if activity.progress?.phase == .verifying {
-                remaining.stringValue = "Verifying move…"
-            } else {
-                remaining.stringValue = [summary.speedText, summary.timeLeftText].compactMap { $0 }.joined(separator: " · ")
-            }
-        default: remaining.stringValue = activity.state.rawValue.capitalized
-        }
-        if remaining.stringValue.isEmpty { remaining.stringValue = activity.statusText }
+        remaining.stringValue = presentation.compactStatus
         remaining.toolTip = remaining.stringValue
         speedHistory.currentSpeed = summary.bytesPerSecond
         speedHistory.averageSpeed = summary.averageBytesPerSecond
@@ -213,15 +195,8 @@ final class TransferProgressView: NSView {
             disclosure.setAccessibilityValue(0)
             onHeightChanged?()
         }
-        var actions =
-            presentation.hasFailures && !presentation.actions.contains(.failures) ? [.failures] + presentation.actions : presentation.actions
-        if activity.requiresReviewBeforeRetry {
-            actions.removeAll { $0 == .retry }
-        } else if activity.state == .interrupted, !actions.contains(.retry) {
-            actions.insert(.retry, at: 0)
-        }
-        setActions(actions, allowsDismissal: activity.state.isEnded)
-        setAccessibilityLabel(activity.title + ". " + counts.stringValue + ". " + current.stringValue + (details.map { ". " + $0 } ?? ""))
+        setActions(presentation.progressActions, allowsDismissal: activity.state.isEnded)
+        setAccessibilityLabel(presentation.title + ". " + counts.stringValue + ". " + current.stringValue + (details.map { ". " + $0 } ?? ""))
         setAccessibilityValueDescription(
             (presentation.isIndeterminate ? "" : percentage.stringValue + ". ") + remaining.stringValue)
         needsLayout = true

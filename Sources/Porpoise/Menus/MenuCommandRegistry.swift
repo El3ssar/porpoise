@@ -42,7 +42,7 @@ extension ShortcutModifiers {
     private var blockedOverrides: Set<String> = []
     func shortcut(for id: String) -> KeyboardShortcut { dispatchBindings[id]?.first ?? KeyboardShortcut() }
     func shortcut(for action: Selector, tag: Int = 0) -> KeyboardShortcut {
-        shortcut(for: NSStringFromSelector(action) + "#\(tag)#")
+        shortcut(for: Self.id(action, tag: tag))
     }
     var shortcutActions: [ShortcutAction] {
         shortcutActions(tools: Settings.shared.customTools)
@@ -83,8 +83,11 @@ extension ShortcutModifiers {
         }
     }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    static func id(_ action: Selector, tag: Int, value: String = "") -> String {
+        NSStringFromSelector(action) + "#" + String(tag) + "#" + value
+    }
     static func id(_ item: NSMenuItem) -> String {
-        NSStringFromSelector(item.action!) + "#" + String(item.tag) + "#" + ((item.representedObject as? String) ?? "")
+        id(item.action!, tag: item.tag, value: item.representedObject as? String ?? "")
     }
     func refresh(fillDynamic: Bool = true) {
         guard let menu = NSApp.mainMenu else { return }
@@ -193,11 +196,16 @@ extension ShortcutModifiers {
 
     /// View-local compatibility shortcuts must stop firing when their menu action is rebound or disabled.
     func fallbackAllowed(_ selector: Selector, tag: Int = 0) -> Bool {
-        let prefix = NSStringFromSelector(selector) + "#\(tag)#"
+        let prefix = Self.id(selector, tag: tag)
         return !Settings.shared.keyboardShortcuts.overrides.keys.contains { $0.hasPrefix(prefix) && !blockedOverrides.contains($0) }
     }
     static func enabled(_ item: NSMenuItem) -> Bool {
         guard let action = item.action, let target = NSApp.target(forAction: action, to: item.target, from: item) else { return false }
+        return enabled(item, for: target)
+    }
+
+    /// The palette asks AppKit for a target. Bare keyboard shortcuts first walk the focused window's responder chain.
+    static func enabled(_ item: NSMenuItem, for target: Any) -> Bool {
         if let validation = target as? NSMenuItemValidation { return validation.validateMenuItem(item) }
         if let validation = target as? NSUserInterfaceValidations { return validation.validateUserInterfaceItem(item) }
         return item.isEnabled

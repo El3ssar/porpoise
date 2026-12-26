@@ -68,10 +68,7 @@ extension MainWindowController: NSMenuItemValidation {
         var responder = window.firstResponder
         while let r = responder, !r.responds(to: action) { responder = r.nextResponder }
         guard let target = item.target ?? responder ?? (NSApp.responds(to: action) ? NSApp : nil) else { return false }
-        let enabled =
-            (target as? NSMenuItemValidation)?.validateMenuItem(item) ?? (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item)
-            ?? item.isEnabled
-        guard enabled else { return false }
+        guard MenuCommandRegistry.enabled(item, for: target) else { return false }
         return Self.sendMenuAction(action, target, item)
     }
 
@@ -84,6 +81,26 @@ extension MainWindowController: NSMenuItemValidation {
         item.action == #selector(copyFolderForOpenSave(_:)) && handoff.available
     }
 
+    /// Common browser policy, independent of how the action was invoked. Keyboard focus and menu decoration
+    /// stay in validateMenuItem. Recheck at click time because the active pane can change between updates.
+    func canPerformToolbarCommand(_ command: ToolbarCommand) -> Bool {
+        guard tabs.indices.contains(current) else { return false }
+        switch command {
+        case .back: return view.history.canGoBack
+        case .forward: return view.history.canGoForward
+        case .up: return view.canGoUp
+        case .search, .viewMode: return !view.showsAirDrop
+        case .split: return tab.isSplit || tab.canSplit
+        case .link: return tab.linkedRoots != nil || tab.isSplit || tab.canSplit
+        case .share, .airDrop:
+            guard hasSelection else { return false }
+            let selection = view.model.selectedSnapshot
+            return selection.isLocal ? !selection.urls.isEmpty : SharingPreparation.supports(selection.urls)
+        case .menu, .reload, .newTab, .terminal, .commandPalette, .customTools, .action: return true
+        case .location: return false
+        }
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(copyFolderForOpenSave(_:)) {
             return Self.canCopyFolderForOpenSave(item, using: folderHandoff)
@@ -93,7 +110,7 @@ extension MainWindowController: NSMenuItemValidation {
             [
                 #selector(cut(_:)), #selector(copy(_:)), #selector(copyLocation(_:)), #selector(renameItem(_:)),
                 #selector(moveToTrash(_:)), #selector(deleteItem(_:)), #selector(toggleSelectionMode(_:)),
-                #selector(showSearch(_:)), #selector(showFilterBar(_:)), #selector(setViewMode(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)),
+                #selector(showFilterBar(_:)), #selector(zoomIn(_:)), #selector(zoomOut(_:)),
             ].contains(action)
         {
             return false
@@ -134,7 +151,11 @@ extension MainWindowController: NSMenuItemValidation {
         if let r = validateCloudItem(item) { return r }
         switch item.action {
         case #selector(toggleLinkedBrowsing(_:)):
-            item.state = tab.linkedRoots == nil ? .off : .on; return true
+            item.state = tab.linkedRoots == nil ? .off : .on
+            let enabled = canPerformToolbarCommand(.link)
+            item.toolTip = enabled ? nil : Self.noSplitInColumns
+            return enabled
+        case #selector(showSearch(_:)): return canPerformToolbarCommand(.search)
         // File / Edit
         case #selector(compareFiles(_:)):
             return view.url.isFileURL && view.model.selectedItems.count <= 2
@@ -170,7 +191,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(duplicateItem(_:)):
             return !hasSelection ? writable : selectionIsLocal
         case #selector(shareItems(_:)), #selector(airDropItems(_:)):
-            return SharingPreparation.supports(selectedURLs)
+            return canPerformToolbarCommand(.share)
         case #selector(compress(_:)),
             #selector(setTag(_:)):
             return selectionIsLocal
@@ -188,7 +209,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(restoreFromTrash(_:)):
             return hasSelection && view.model.kind == .trash
         // The context menu's items carry their folder; from the menu bar and the palette they act on the selection.
-        case #selector(ctxOpenInNewTab(_:)), #selector(ctxOpenInNewWindow(_:)), #selector(ctxOpenInSplit(_:)):
+        case #selector(ctxOpenInNewTab(_:)), #selector(ctxOpenInNewWindow(_:)):
             return item.representedObject is URL || selectedFolder != nil
         case #selector(openTerminalHere(_:)):
             return !terminalFolders.isEmpty
@@ -203,18 +224,22 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(splitToTabs(_:)), #selector(popOutSplit(_:)), #selector(focusOtherView(_:)): return tab.isSplit
         case #selector(focusLeftPane(_:)): return tab.isSplit && tab.activeIsSecondary
         case #selector(focusRightPane(_:)): return tab.isSplit && !tab.activeIsSecondary
+        case #selector(ctxOpenInSplit(_:)):
+            let enabled = canPerformToolbarCommand(.split)
+            item.toolTip = enabled ? nil : Self.noSplitInColumns
+            return enabled && (item.representedObject is URL || selectedFolder != nil)
         case #selector(toggleSplit(_:)):
             item.title = tab.isSplit ? (tab.activeIsSecondary ? "Close Right View" : "Close Left View") : "Split"
             item.image = Icons.shared.menuIcon(
                 tab.isSplit ? (tab.activeIsSecondary ? "view-right-close" : "view-left-close") : "view-split-left-right")
-            item.toolTip = tab.isSplit || tab.canSplit ? nil : Self.noSplitInColumns
-            return tab.isSplit || tab.canSplit
-        case #selector(ctxOpenInSplit(_:)):
-            item.toolTip = tab.isSplit || tab.canSplit ? nil : Self.noSplitInColumns
-            return tab.isSplit || tab.canSplit
+            let enabled = canPerformToolbarCommand(.split)
+            item.toolTip = enabled ? nil : Self.noSplitInColumns
+            return enabled
 
         // View state (checkmarks)
-        case #selector(setViewMode(_:)): item.state = !view.showsApps && ViewMode.allCases[safe: item.tag] == p.mode ? .on : .off
+        case #selector(setViewMode(_:)):
+            guard canPerformToolbarCommand(.viewMode) else { return false }
+            item.state = !view.showsApps && ViewMode.allCases[safe: item.tag] == p.mode ? .on : .off
         case #selector(showApplicationLibrary(_:)):
             item.state = view.showsApps ? .on : .off
             return AppLibrary.isActive(for: view.url)
@@ -251,9 +276,9 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(zoomOut(_:)): return view.zoomLevel > ZoomLevels.min
 
         // Go / Tabs
-        case #selector(goBack(_:)): return view.history.canGoBack
-        case #selector(goForward(_:)): return view.history.canGoForward
-        case #selector(goUp(_:)): return view.canGoUp
+        case #selector(goBack(_:)): return canPerformToolbarCommand(.back)
+        case #selector(goForward(_:)): return canPerformToolbarCommand(.forward)
+        case #selector(goUp(_:)): return canPerformToolbarCommand(.up)
         case #selector(undoCloseTab(_:)): return !closedTabs.isEmpty
         case #selector(nextTab(_:)), #selector(previousTab(_:)): return tabs.count > 1
 

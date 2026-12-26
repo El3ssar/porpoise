@@ -98,7 +98,6 @@ final class DiagnosticsExportWindowController: SecondaryWindowController {
 
     /// The snapshot's bytes to `url`. The save panel has already asked before replacing a file there.
     func write(to url: URL) throws {
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        try export.write(to: url)
+        try export.saveAfterConfirmation(to: url)
     }
 }

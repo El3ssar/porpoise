@@ -79,6 +79,65 @@ import Testing
         #expect(panel.codePreview.document == nil && provider.downloadCalls.value == 0)
     }
 
+    @Test func offlineFirstItemStillUpdatesTheTitleAndAllowsMovingToTheNextItem() throws {
+        _ = NSApplication.shared
+        let scratch = try Scratch()
+        let root = try scratch.folder("share")
+        let firstURL = try scratch.file("share/unavailable.pdf")
+        let secondURL = try scratch.file("available.pdf")
+        let first = FileItem(url: firstURL, name: "unavailable.pdf", isDirectory: false, contentType: "com.adobe.pdf")
+        let second = FileItem(url: secondURL, name: "available.pdf", isDirectory: false, contentType: "com.adobe.pdf")
+        let controller = makeController(ScriptedUI())
+        controller.mountIdentity = { _ in "online" }
+        let remote = try #require(URL(string: "smb://test.invalid/share"))
+        try #require(controller.rememberShare(remote, at: root))
+        controller.mountIdentity = { _ in nil }
+        let panel = SpacePreviewPanel()
+        defer { panel.close() }
+        var shown: [URL] = []
+        panel.localQuickLook = { shown.append($0) }
+        let buttons = panel.material.subviews.compactMap { $0 as? NSButton }
+        let next = try #require(buttons.first { $0.accessibilityLabel() == "Next selected item" })
+        panel.setPreviewItems([second])
+        #expect(!next.isEnabled)
+        panel.setPreviewItems([first, second])
+        #expect(panel.title == first.name && panel.state == "offline" && next.isEnabled)
+        let labels = panel.material.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(labels.contains(first.name) && labels.contains("1 of 2"))
+        next.performClick(nil)
+        #expect(panel.itemIndex == 1 && panel.title == second.name && !next.isEnabled)
+        #expect(shown == [second.url, second.url])
+    }
+
+    @Test func lateImageProgressCannotReviveACompletedPreviewOfTheSameURL() async throws {
+        _ = NSApplication.shared
+        Settings.shared.previewRemote = true
+        Settings.shared.previewImages = true
+        Settings.shared.infoShowPreview = true
+        let scratch = try Scratch()
+        let local = try scratch.file("unused.png")
+        let root = URL(string: "gdrive://\(UUID().uuidString)/my-drive")!
+        let item = FileItem(url: root.appendingPathComponent("photo.png"), name: "photo.png", isDirectory: false, contentType: "public.png")
+        let provider = PreviewProvider(prefix: local, full: local, listing: [item], failsPreview: true)
+        RemoteFS.registerCloud(provider, for: root)
+        defer { RemoteFS.registerCloud(nil, for: root) }
+        let wc = MainWindowController(urls: [root])
+        defer { wc.window?.close() }
+        try #require(await poll { wc.view.model.rows.count == 1 })
+        wc.view.list.select(item.url)
+        let panel = InformationPanel(frame: NSRect(x: 0, y: 0, width: 300, height: 600))
+        panel.show(hovered: nil, container: wc.view)
+        try #require(await poll { panel.previewStatus.stringValue == "Preview unavailable" })
+        let first = try #require(provider.contexts.value.last)
+        let count = provider.contexts.value.count
+        panel.refresh()
+        try #require(await poll { provider.contexts.value.count > count && panel.previewStatus.stringValue == "Preview unavailable" })
+        let second = try #require(provider.contexts.value.last)
+        first.progress(1, 2)
+        second.progress(3, 4)
+        await expectStays(for: 0.1) { panel.previewStatus.stringValue == "Preview unavailable" }
+    }
+
     @Test func cloudVideoUsesStreamingAndCloseStopsOwnedStream() async throws {
         _ = NSApplication.shared
         let scratch = try Scratch()
@@ -111,6 +170,7 @@ private final class PreviewProvider: CloudFileProvider, @unchecked Sendable {
     let full: URL
     let listing: [FileItem]
     let failsPreview: Bool
+    let contexts = Locked<[CloudTransferContext]>([])
     let progressiveCalls = Counter(), playbackCalls = Counter(), downloadCalls = Counter(), fullPaints = Counter()
     let stream: PreviewStream
     private let gate = Locked<Callback<Void>?>(nil)
@@ -126,6 +186,7 @@ private final class PreviewProvider: CloudFileProvider, @unchecked Sendable {
     func progressivePreview(_ remote: URL, context: CloudTransferContext, onPreview: @escaping @MainActor (URL) async throws -> Void) async throws
         -> URL
     {
+        contexts.append(context)
         progressiveCalls.add()
         if failsPreview { throw CocoaError(.fileReadNoSuchFile) }
         try await onPreview(prefix)

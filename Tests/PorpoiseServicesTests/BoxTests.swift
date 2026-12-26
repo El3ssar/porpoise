@@ -254,6 +254,26 @@ import Testing
         await #expect(throws: BoxError.uncertain) { try await client.upload(local, to: "", named: "uncertain.bin", operationID: lost) }
     }
 
+    @Test func sameSizeReplacementWhileResolvingDownloadNeverReachesPreview() async throws {
+        let server = try FakeBoxServer()
+        let writer = try server.client()
+        try await server.configure(["files": [["id": "74", "name": "preview.txt", "text": "old"]], "pendingDownloadOnce": true])
+        let original = try await writer.metadata("74", kind: .file)
+        let scratch = try Scratch()
+        let replacement = scratch.url.appendingPathComponent("preview.txt")
+        try Data("new".utf8).write(to: replacement)
+        let reader = try server.client(retryWait: { _ in
+            _ = try await writer.upload(replacement, to: "", named: original.name, replacing: original)
+        })
+        await #expect(throws: BoxError.sourceChanged) { try await reader.readRange(original, range: 0..<3) }
+        // A rejected redirect cannot become a cache hit on the next read.
+        await #expect(throws: BoxError.sourceChanged) { try await reader.readRange(original, range: 0..<3) }
+        #expect(try await server.requests().allSatisfy { $0["route"] as? String != "/download" })
+        let current = try await reader.metadata(original.id, kind: .file)
+        #expect(current.revision != original.revision && current.size == original.size)
+        #expect(try await reader.readRange(current, range: 0..<3) == Data("new".utf8))
+    }
+
     @Test func rangedDownloadIntegrityResumeSingleAndParallelNumbers() async throws {
         let server = try FakeBoxServer(connectionMbps: 128, bandwidthMbps: 512)
         let client = try server.client()
@@ -295,6 +315,8 @@ import Testing
         let waits = Locked([TimeInterval]())
         let patient = try server.client(id: client.accountID, retryWait: { waits.append($0) })
         #expect(try await patient.readRange(file, range: 0..<16).count == 16 && waits.value.count == 1)
+        try await server.configure(["wrongRange": true])
+        await #expect(throws: BoxError.invalidResponse) { try await client.readRange(file, range: 1..<16) }
         for flag in ["wrongRange", "corruptDownload", "changeDuringDownload"] {
             let current = try await client.metadata(file.id)
             try await server.configure([flag: true])

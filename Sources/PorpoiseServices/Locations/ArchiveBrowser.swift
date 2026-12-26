@@ -27,6 +27,12 @@ public enum ArchiveBrowser {
 
     /// A fresh extracted file for opening or Quick Look; Activity can supply cancellation and progress.
     @MainActor public static func localCopy(_ url: URL, context: CloudTransferContext = .init()) async throws -> URL {
+        try await materialize(url, context: context).file
+    }
+
+    /// The caller owns the extraction directory. A preview can discard it on dismissal, while a file
+    /// handed to another app must outlive the browser window.
+    @MainActor static func materialize(_ url: URL, context: CloudTransferContext) async throws -> (file: URL, folder: URL) {
         guard let provider = RemoteFS.provider(for: url) as? ArchiveProvider else { throw CocoaError(.fileReadInvalidFileName) }
         return try await provider.localCopy(url, context: context, policy: Settings.shared.transferPolicy)
     }

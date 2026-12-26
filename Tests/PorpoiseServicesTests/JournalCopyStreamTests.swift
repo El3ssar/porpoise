@@ -67,4 +67,68 @@ struct JournalCopyStreamTests {
         #expect(fresh.items[0].state == .skipped)
         #expect(fresh.items.dropFirst().allSatisfy { $0.state == .pending })
     }
+
+    @Test func partialWritePoisonsStreamUntilBaselineReplacement() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("jobs")
+        let source = try scratch.file("src/file"), id = UUID()
+        let journal = JobJournal(id: id, kind: .copy, sources: [source], destination: try scratch.folder("dst"))
+        let log = scratch.path("jobs/\(id.uuidString).events.jsonl")
+        let store = JournalStore(folder: folder)
+        try store.persist(journal)
+        #expect(store.record(.started(index: 0, staging: nil), id: id))
+        store.eventWriteFault = { handle, data in
+            try handle.write(contentsOf: data.dropLast())
+            throw POSIXError(.ENOSPC)
+        }
+        let done = JobEvent.finished(index: 0, outcome: .done)
+        #expect(!store.record(done, id: id))
+        store.eventWriteFault = nil
+        let partial = try Data(contentsOf: log)
+        #expect(partial.last == 125)
+        #expect(!store.record(done, id: id))
+        #expect(throws: POSIXError(.ENOSPC)) { try store.synchronizeEvents(for: id) }
+
+        let fresh = JournalStore(folder: folder)
+        let prefix = try #require(fresh.all().first)
+        #expect(prefix.items.first?.state == .started)
+        #expect(!fresh.record(done, id: id))
+        #expect(try Data(contentsOf: log) == partial)
+        try fresh.persist(prefix)
+        #expect(fresh.record(done, id: id))
+        try fresh.synchronizeEvents(for: id)
+        #expect(JournalStore(folder: folder).all().first?.items.first?.state == .done)
+    }
+
+    @Test func reopenedLogAppendsWithoutOverwritingAndDetectsReplacedStream() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("jobs")
+        let source = try scratch.file("src/file"), id = UUID()
+        let journal = JobJournal(id: id, kind: .copy, sources: [source], destination: try scratch.folder("dst"))
+        let log = scratch.path("jobs/\(id.uuidString).events.jsonl")
+        let store = JournalStore(folder: folder)
+        try store.persist(journal)
+        #expect(store.record(.started(index: 0, staging: nil), id: id))
+        let prefix = try Data(contentsOf: log)
+        let fresh = JournalStore(folder: folder)
+        #expect(fresh.record(.finished(index: 0, outcome: .done), id: id))
+        let data = try Data(contentsOf: log)
+        #expect(data.starts(with: prefix) && data.count > prefix.count)
+        try data.write(to: log, options: .atomic)
+        #expect(!fresh.record(.finished(index: 0, outcome: .failed), id: id))
+        #expect(throws: POSIXError(.ESTALE)) { try fresh.synchronizeEvents(for: id) }
+        #expect(try Data(contentsOf: log) == data)
+    }
+
+    @Test func cannotAppendThroughSymbolicLink() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("jobs")
+        let source = try scratch.file("src/file", "protected"), id = UUID()
+        let journal = JobJournal(id: id, kind: .delete, sources: [source], destination: nil)
+        let store = JournalStore(folder: folder)
+        try store.persist(journal)
+        let log = scratch.path("jobs/\(id.uuidString).events.jsonl")
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: source)
+        #expect(!store.record(.finished(index: 0, outcome: .done), id: id))
+        #expect(throws: (any Error).self) { try store.synchronizeEvents(for: id) }
+        #expect(scratch.read("src/file") == "protected")
+        #expect(store.all().first?.damagedEvents == true)
+    }
 }

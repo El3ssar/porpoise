@@ -66,7 +66,7 @@ final class ArchiveProvider: RemoteProvider, Sendable {
         return try index(checkpoint: checkpoint).extract(location.path, into: localFolder, name: remote.exactFileName, checkpoint: checkpoint)
     }
     /// Opening is a fresh copy, so a changed archive never reopens stale bytes from a remote edit session.
-    func localCopy(_ remote: URL, context: CloudTransferContext, policy: TransferPolicy) async throws -> URL {
+    func localCopy(_ remote: URL, context: CloudTransferContext, policy: TransferPolicy) async throws -> (file: URL, folder: URL) {
         let control = JobControl(policy: policy)
         let folder = Settings.cachesFolder.appendingPathComponent("archive-open/" + UUID().uuidString)
         return try await withTaskCancellationHandler {
@@ -81,7 +81,7 @@ final class ArchiveProvider: RemoteProvider, Sendable {
                                 bytes += delta; context.progress(bytes, max(1, total))
                             }, onStatus: context.status)
                         let local = try Shell.withTransferControl(transport) { try self.download(remote, into: folder) }
-                        continuation.resume(returning: local)
+                        continuation.resume(returning: (local, folder))
                     } catch {
                         try? FileManager.default.removeItem(at: folder)
                         continuation.resume(throwing: error)

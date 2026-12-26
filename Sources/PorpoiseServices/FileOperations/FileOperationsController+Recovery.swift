@@ -136,6 +136,11 @@ extension FileOperationsController {
         plan.fromStore = fromStore
         plan.volumeUUID = volumeUUID
         plan.allowsAuthorization = journal.automationApproval == nil && (journal.allowsAuthorization ?? true)
+        if journal.damagedEvents == true {
+            plan.isDeferred = true
+            plan.notes.append("The recovery log is damaged or unreadable. Review the files manually. Discard forgets only the record.")
+            return plan
+        }
         guard plan.remainingCount > 0 else { return plan }
         if !plan.allowsAuthorization, journal.automationApproval?.permitsRecovery(of: journal) != true {
             plan.isDeferred = true
@@ -467,9 +472,17 @@ extension FileOperationsController {
             done?(out.removedOriginals)
             return
         }
+        // An interrupted journal write also ends the live job with an error.
+        // Its normal callback and the interruption observer must settle once.
+        var completion = done
+        let complete: ([URL]) -> Void = { results in
+            let callback = completion
+            completion = nil
+            callback?(results)
+        }
         var next: Activity?
         journals.handOff(from: plan.id) {
-            next = runRecoveryJob(plan, sources: rest, resumePoints: out.resumePoints, window: window, done: done) { [weak self] job in
+            next = runRecoveryJob(plan, sources: rest, resumePoints: out.resumePoints, window: window, done: complete) { [weak self] job in
                 job.conflictRule = .ask
                 Self.validateHandoff(job, plan: plan)
                 if job.kind == .delete {
@@ -552,11 +565,11 @@ extension FileOperationsController {
                 }
             }
         }
-        if let next, let done {
-            // The normal job callback is skipped on interruption and queue removal.
+        if let next, done != nil {
+            // Quitting and queue removal skip the usual completion callback.
             observeRecoveryEnd(next) { [control = next.control, removed = out.removedOriginals] state in
                 // A later verification has its own control and the job has already called done.
-                if state == .queued || (state == .interrupted && control.isInterrupted) { done(removed) }
+                if state == .queued || (state == .interrupted && control.isInterrupted) { complete(removed) }
             }
         }
     }

@@ -8,6 +8,67 @@ public enum PreviewSource {
     public struct LocalFile: Sendable {
         public let file: URL
         public let cleanup: URL?
+
+        fileprivate func discard() {
+            guard let cleanup else { return }
+            DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: cleanup) }
+        }
+    }
+
+    /// One panel's current file. A local file is ready immediately, cloud providers can publish
+    /// several renditions, and only the server and archive copies belong to this session.
+    @MainActor package final class Session {
+        private var task: Task<Void, Never>?
+        private var copy: LocalFile?
+        private var generation = UUID()
+
+        package init() {}
+
+        /// Call after detaching the previous viewer. A provider may finish even after cancellation.
+        package func cancel() {
+            generation = UUID()
+            task?.cancel()
+            task = nil
+            copy?.discard()
+            copy = nil
+        }
+
+        deinit {
+            task?.cancel()
+            copy?.discard()
+        }
+
+        package func load(_ url: URL, deliver: @escaping @MainActor (Result<URL, Error>) -> Void) {
+            cancel()
+            if url.isFileURL { deliver(.success(url)); return }
+            let request = generation
+            task = Task { @MainActor [weak self] in
+                defer { if self?.generation == request { self?.task = nil } }
+                do {
+                    try Task.checkCancellation()
+                    if PreviewSource.isProgressive(url) {
+                        try await PreviewSource.progressive(url, context: .init()) { [weak self] local in
+                            guard !Task.isCancelled, self?.generation == request, self?.task != nil else { throw CancellationError() }
+                            deliver(.success(local))
+                        }
+                        return
+                    }
+                    let local: LocalFile
+                    if url.scheme == "archive" {
+                        let extracted = try await ArchiveBrowser.materialize(url, context: .init())
+                        local = LocalFile(file: extracted.file, cleanup: extracted.folder)
+                    } else {
+                        local = try await PreviewSource.localFile(for: url, thumbnail: false)
+                    }
+                    guard !Task.isCancelled, let self, self.generation == request else { local.discard(); return }
+                    self.copy = local
+                    deliver(.success(local.file))
+                } catch {
+                    guard !Task.isCancelled, self?.generation == request else { return }
+                    deliver(.failure(error))
+                }
+            }
+        }
     }
 
     /// Fetches what `url`'s preview is made from. Cloud services give their thumbnail (`thumbnail`) or preview;

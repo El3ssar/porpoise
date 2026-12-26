@@ -84,6 +84,9 @@ python3 scripts/coverage.py --min 92
 CI checks the portable workflow, evidence, watchdog and budget-policy fixtures on Ubuntu before queuing macOS jobs.
 Ordinary PRs changing reviewed app inputs or individual test files get a cached debug build and relevant test
 suites, without coverage instrumentation or the separate shipping, UI-acceptance and strict benchmark jobs.
+Every fresh validation also runs the optimized filename benchmark on a separate runner. Full validation
+runs the isolated 2 GiB stream tests in their own job. Retry a failed scale job independently with the same
+inputs and thresholds after investigating the failure. Local isolated coverage runs include stream checks inline.
 Reviewed preview, folder and transfer UI paths have explicit suite groups; other app Swift changes run all app
 tests. Library, resource, support, package, CI-control, unknown, deleted and renamed paths require full checks.
 The selector validates the actual PR merge and reviewed package graph, and logs its selection. This first version
