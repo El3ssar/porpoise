@@ -1,5 +1,6 @@
 import AppKit
 import PorpoiseCore
+import PorpoiseFileSystem
 import PorpoiseServicesTestSupport
 import Testing
 
@@ -9,6 +10,32 @@ import Testing
 @MainActor @Suite(.serialized) struct ActivityRowsTests {
     private func descendants<T: NSView>(_ view: NSView, as type: T.Type) -> [T] {
         (view as? T).map { [$0] } ?? view.subviews.flatMap { descendants($0, as: type) }
+    }
+
+    @Test(.isolatedSettings) func cardReportsDriveFlushWithoutACompletePercentage() throws {
+        let source = URL(fileURLWithPath: "/fixture/source")
+        let folder = URL(fileURLWithPath: "/fixture/target")
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: folder)
+        let activity = Activity(kind: .copy, sources: [source], destination: folder, job: job)
+        activity.state = .running
+        activity.startedAt = Date().addingTimeInterval(-2)
+        var p = try #require(activity.progress)
+        p.totalBytes = 1024
+        p.doneBytes = 1024
+        activity.updateProgress(p, at: 0)
+        let card = TransferProgressView(window: nil)
+        activity.control.withDriveFlush {
+            activity.refreshDriveWait(at: 1)
+            card.update(activity)
+            let labels = descendants(card, as: NSTextField.self).filter { !$0.isHidden }.map(\.stringValue)
+            #expect(labels.contains("Flushing to drive…"))
+            #expect(!labels.contains("100%"))
+            #expect(card.speedHistory.currentSpeed == nil && card.speedHistory.averageSpeed == nil)
+            #expect(descendants(card, as: ThinProgressView.self).first?.isIndeterminate == true)
+        }
+        activity.state = .completed
+        card.update(activity)
+        #expect(descendants(card, as: NSTextField.self).contains { !$0.isHidden && $0.stringValue == "100%" })
     }
 
     @Test(.isolatedSettings) func compactProgressShowsRealCountsCurrentFileAndStateActions() {

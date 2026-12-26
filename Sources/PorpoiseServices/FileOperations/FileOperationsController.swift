@@ -14,13 +14,20 @@ public final class FileOperationsController {
     /// Posts `foldersChanged` for each URL and its parent folder: "paths" has their paths, and "remote" the servers'
     /// folders with their server (`remoteKey`), since a path alone ("/") names a folder on every server.
     public static func notifyChanged(_ urls: [URL]) {
-        let dirs = Set(
-            urls.flatMap { url in
-                url.isFileURL
-                    ? [FilePath.entry(url.path), FilePath.canonical(url.deletingLastPathComponent().path)]
-                    : [url.path, url.deletingLastPathComponent().path]
-            })
-        let remote = Set(urls.filter { !$0.isFileURL }.flatMap { [remoteKey($0), remoteKey($0.deletingLastPathComponent())] })
+        // Completion runs on the main thread. Resolve shared parents in batches, preserving
+        // each entry's leaf even if it is a symlink or has just been removed.
+        let local = urls.filter(\.isFileURL)
+        var dirs = Set(FilePath.keys(local))
+        let parents = Set(local.lazy.map { $0.deletingLastPathComponent().path })
+        dirs.formUnion(parents.lazy.map(FilePath.canonical))
+        var remote = Set<String>()
+        for url in urls where !url.isFileURL {
+            let parent = url.deletingLastPathComponent()
+            dirs.insert(url.path)
+            dirs.insert(parent.path)
+            remote.insert(remoteKey(url))
+            remote.insert(remoteKey(parent))
+        }
         NotificationCenter.default.post(name: foldersChanged, object: nil, userInfo: ["paths": dirs, "remote": remote])
     }
 

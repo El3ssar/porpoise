@@ -13,6 +13,66 @@ struct ActivityPresentationTests {
             pauseUnavailable: pauseUnavailable)
     }
 
+    @Test func blockedOutputHidesStaleEstimatesAndIncludesWaitInNextRate() throws {
+        let a = activity()
+        let job = FileJob(kind: .copy, sources: a.sources, destinationFolder: a.destination)
+        let local = Activity(kind: .copy, sources: a.sources, destination: a.destination, job: job)
+        local.state = .running
+        var p = try #require(local.progress)
+        p.totalBytes = 100_000
+        local.updateProgress(p, at: 0)
+        p.doneBytes = 10_000
+        local.updateProgress(p, at: 1)
+        #expect(local.transferSummary.bytesPerSecond == 10_000)
+        let samples = local.transferSummary.speedSamples.count
+        local.control.withDriveFlush {
+            #expect(!local.refreshDriveWait(at: 1.1))
+            #expect(local.refreshDriveWait(at: 1.5))
+            #expect(!local.refreshDriveWait(at: 5))
+            #expect(ActivityPresentation(local).detailLine == "Flushing to drive…")
+            #expect(local.transferSummary.speedText == nil && local.transferSummary.timeLeftText == nil)
+            #expect(local.transferSummary.speedSamples.count == samples)
+            local.environmentNotice = "Waiting for power"
+            #expect(local.statusText == "Waiting for power")
+            local.environmentNotice = nil
+        }
+        #expect(local.refreshDriveWait(at: 6))
+        #expect(local.statusText == "Waiting for progress…")
+        p.doneBytes += 1_000
+        local.updateProgress(p, at: 11)
+        #expect(local.transferSummary.bytesPerSecond == 100)
+        #expect(local.transferWait == nil)
+        #expect(local.transferSummary.timeLeftText == "Estimating time…")
+    }
+
+    @Test func acceptedBytesAreNotCompletionUntilPublication() throws {
+        let a = activity()
+        let job = FileJob(kind: .move, sources: a.sources, destinationFolder: a.destination)
+        let local = Activity(kind: .move, sources: a.sources, destination: a.destination, job: job)
+        local.state = .running
+        var p = try #require(local.progress)
+        p.totalBytes = 100
+        p.doneBytes = 100
+        local.updateProgress(p, at: 0)
+        #expect(local.statusText == "Finishing…")
+        #expect(local.fraction < 1 && ActivityPresentation.aggregateFraction([local]) < 1)
+        #expect(local.transferSummary.doneBytes == 100 && local.transferSummary.timeLeftText == nil)
+        local.control.withDriveFlush {
+            local.refreshDriveWait(at: 2)
+            #expect(ActivityPresentation(local).isIndeterminate)
+            local.state = .paused
+            #expect(local.transferWait == nil)
+        }
+        local.state = .running
+        p.phase = .verifying
+        local.updateProgress(p, at: 4)
+        #expect(local.statusText.contains("Verifying move"))
+        local.state = .failed
+        #expect(local.fraction < 1)
+        local.state = .completed
+        #expect(local.fraction == 1 && !ActivityPresentation(local).isIndeterminate)
+    }
+
     @Test func lifecycleHasOneTypedActionPolicy() {
         let a = activity()
         a.progress?.totalBytes = 1024; a.progress?.doneBytes = 128

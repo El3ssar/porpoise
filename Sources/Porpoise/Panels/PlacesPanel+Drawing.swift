@@ -21,10 +21,7 @@ extension PlacesPanel {
         Self.capacityQueue.async { [weak self] in
             var result = quotas
             for u in volumes {
-                guard let v = try? u.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]),
-                    let total = v.volumeTotalCapacity, let free = v.volumeAvailableCapacityForImportantUsage
-                else { continue }
-                result[u] = StorageCapacity(free: free, total: Int64(total))
+                result[u] = StorageCapacity.volume(at: u)
             }
             DispatchQueue.main.async {
                 guard let self else { return }

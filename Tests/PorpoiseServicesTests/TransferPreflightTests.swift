@@ -48,6 +48,118 @@ private final class RiskUI: FileOperationsUI {
         return controller
     }
 
+    @Test func ordinaryCopiesSkipMoveProbesButKeepDestinationChecks() async throws {
+        let scratch = try Scratch(), file = try scratch.file("src/a", "first")
+        let tree = try scratch.folder("src/tree"), folder = try scratch.folder("dst")
+        try scratch.file("src/tree/b", "second")
+        let ui = ScriptedUI(), c = controller(ui, scratch)
+        let checks = Locked<[String]>([])
+        c.transferProbe.writable = { url in
+            checks.change { $0.append(url.path) }
+            return true
+        }
+        let copied = try await c.perform(.copy, [file, tree], to: folder)
+        #expect(copied.count == 2 && scratch.read("dst/a") == "first" && scratch.read("dst/tree/b") == "second")
+        #expect(!checks.value.contains(file.deletingLastPathComponent().path))
+        #expect(checks.value.filter { $0 == folder.path }.count > 2)
+        let activity = try #require(c.activities.last)
+        try #require(activity.transferNotices.count == 2)
+        #expect(activity.transferNotices.allSatisfy { $0.canProceed && !$0.canRemoveOriginal && !$0.verificationAvailable })
+
+        // The default inspection used by administrator batches still checks the entire tree.
+        let probe = TransferProbe()
+        let target = folder.appendingPathComponent("another")
+        #expect(probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
+        try #require(mkfifo(scratch.path("src/tree/pipe").path, 0o600) == 0)
+        #expect(!probe.inspect(.copy, tree, target, scan: DiskCancellation()).verificationAvailable)
+    }
+
+    @Test func largeNativeBatchMatchesSerialInspectionInSourceOrder() throws {
+        let scratch = try Scratch(), folder = try scratch.folder("dst")
+        let sources = try (0..<131).map { try scratch.file("src/item-\($0)") }
+        for index in [1, 23, 71, 72, 128] { try scratch.file("dst/item-\(index)") }
+        for index in [4, 33, 99] { try FileManager.default.removeItem(at: sources[index]) }
+        let job = FileJob(kind: .copy, sources: sources, destinationFolder: folder)
+        let ui = ScriptedUI(), c = controller(ui, scratch), probe = TransferProbe()
+        func inspect(_ probe: TransferProbe) -> [TransferNotice]? {
+            c.initialNotices(job, folder: folder, probe: probe, cancellation: DiskCancellation())
+        }
+        let expected = sources.map { source in
+            probe.inspect(.copy, source, folder.appendingPathComponent(source.exactFileName, isDirectory: false), forFileJob: true)
+        }
+        #expect(inspect(probe) == expected)
+        var override = probe
+        var calls = [URL]()
+        override.crossVolume = { source, folder in
+            calls.append(source)
+            return probe.crossVolume(source, folder)
+        }
+        #expect(inspect(override) == expected)
+        #expect(calls == sources)
+        job.cancel()
+        #expect(inspect(probe) == nil)
+    }
+
+    @Test func nativeCopyChecksRefreshTheSourceAndParentAtEveryGate() throws {
+        let scratch = try Scratch(), source = try scratch.file("src/a", "first")
+        let folder = try scratch.folder("dst"), target = folder.appendingPathComponent("a", isDirectory: false)
+        let probe = TransferProbe()
+        var wrapped = probe
+        wrapped.crossVolume = probe.crossVolume
+        func inspect() -> TransferNotice {
+            let current = probe.inspect(.copy, source, target, revalidating: true, forFileJob: true)
+            #expect(current == wrapped.inspect(.copy, source, target, revalidating: true, forFileJob: true))
+            return current
+        }
+        #expect(inspect().canProceed)
+        try scratch.file("dst/a", "other")
+        #expect(inspect().hasConflict)
+        try FileManager.default.removeItem(at: folder)
+        try scratch.file("dst", "no longer a directory")
+        #expect(!inspect().destinationWritable)
+        try FileManager.default.removeItem(at: source)
+        #expect(!inspect().sourceReadable)
+    }
+
+    @Test(arguments: ["native", "crossVolume", "writable", "supportsMetadata"])
+    func onlyUnmodifiedSystemChecksPermitConcurrentValidation(_ variant: String) async throws {
+        let scratch = try Scratch(), source = try scratch.file("src/a", "first"), folder = try scratch.folder("dst")
+        let ui = ScriptedUI(), c = controller(ui, scratch)
+        let original = TransferProbe()
+        c.transferProbe = original
+        switch variant {
+        case "crossVolume": c.transferProbe.crossVolume = original.crossVolume
+        case "writable": c.transferProbe.writable = original.writable
+        case "supportsMetadata": c.transferProbe.supportsMetadata = original.supportsMetadata
+        default: break
+        }
+        let observed = Locked<Bool?>(nil)
+        ui.onJobStarted = { job in
+            let forward = job.onEvent
+            job.onEvent = { [weak job] event in
+                if case .started = event { observed.change { $0 = job?.parallelValidationSafe } }
+                forward(event)
+            }
+        }
+        let results = try await c.perform(.copy, [source], to: folder)
+        #expect(results.count == 1 && scratch.read("dst/a") == "first")
+        #expect(observed.value == (variant == "native"))
+    }
+
+    @Test func cachedReviewTracksLateConflictAndMetadataDecisions() throws {
+        let scratch = try Scratch(), file = try scratch.file("src/a", "original"), folder = try scratch.folder("dst")
+        let activity = Activity(kind: .copy, sources: [file], destination: folder, job: nil)
+        activity.transferNotices = [TransferProbe().inspect(.copy, file, folder.appendingPathComponent("a"), forFileJob: true)]
+        let initial = try #require(activity.transferNoticeText)
+        #expect(activity.transferNoticeText == initial)
+        activity.transferNotices[0].replacing = true
+        #expect(activity.transferNoticeText?.contains("Replace the existing item") == true)
+        activity.transferNotices[0].metadataAtRisk = true
+        #expect(activity.transferNoticeText?.contains("may lose metadata") == true)
+        activity.transferNotices = []
+        #expect(activity.transferNoticeText == nil)
+    }
+
     @Test func verifiedMovePublishesConsequencesBeforeWriting() async throws {
         let scratch = try Scratch(), source = try scratch.file("src/a", "original"), folder = try scratch.folder("dst")
         let ui = ScriptedUI(), c = controller(ui, scratch)

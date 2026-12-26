@@ -1,3 +1,4 @@
+import DiskArbitration
 import Foundation
 import PorpoiseServices
 import PorpoiseServicesTestSupport
@@ -24,10 +25,38 @@ struct DriveRequestsTests {
         }
     }
 
-    private func volume(_ id: UInt64, _ format: String = "apfs", mounted: Bool = false) -> DriveEntry {
+    private func volume(_ id: UInt64, _ format: String = "apfs", mounted: Bool = false, path: String = "/synthetic/Backup") -> DriveEntry {
         DriveEntry(
             attachment: id, name: "Backup", format: format,
-            mountedAt: mounted ? URL(fileURLWithPath: "/synthetic/Backup") : nil, ejectable: true, wholeAttachment: 99)
+            mountedAt: mounted ? URL(fileURLWithPath: path) : nil, ejectable: true, wholeAttachment: 99)
+    }
+
+    @Test func ejectReleasesUnselectedSiblingsOncePerPhysicalDrive() {
+        var partitions = (1...4).map { volume(UInt64($0), mounted: true, path: "/Volumes/USB-\($0)") }
+        partitions[3].wholeAttachment = 100
+        let paths = partitions.compactMap(\.mountedAt)
+        let remote = URL(fileURLWithPath: "/Volumes/USB-10")
+        let groups = EjectGroup.plan([paths[1], paths[0], paths[3], remote, remote], mounted: partitions)
+        #expect(groups.map(\.target) == [paths[1], paths[3], remote])
+        #expect(groups.map { $0.members.map(\.attachment) } == [[1, 2, 3], [4], []])
+    }
+
+    @Test func onlyBusyEjectsHaveBoundedRetries() {
+        let busy = DAReturn(kDAReturnBusy)
+        #expect((0...3).compactMap { PhysicalEject.retryDelay(status: busy, attempt: $0) } == [0.25, 0.75, 1.5])
+        #expect(PhysicalEject.retryDelay(status: (3 << 14) | EBUSY, attempt: 0) == 0.25)
+        #expect(PhysicalEject.retryDelay(status: (3 << 14) | EPERM, attempt: 0) == nil)
+        #expect(PhysicalEject.retryDelay(status: DAReturn(kDAReturnNotPermitted), attempt: 0) == nil)
+    }
+
+    @Test func missingIdentityCannotGroupVolumes() {
+        var first = volume(1, mounted: true)
+        first.wholeAttachment = 0
+        var second = volume(2, mounted: true, path: "/synthetic/Backup2")
+        second.wholeAttachment = 0
+        let disks = [first, second]
+        let groups = EjectGroup.plan(disks.compactMap(\.mountedAt), mounted: disks)
+        #expect(groups.count == 2 && groups.allSatisfy { $0.members.isEmpty })
     }
 
     @Test func mountRequiresFreshNativeConsent() throws {
@@ -104,6 +133,10 @@ struct DriveRequestsTests {
         #expect(!staleFinish)
         let advanced = requests.advanceToEject(latest, liveWhole: 99)
         #expect(advanced)
+        #expect(requests.canRetryEject(latest, liveWhole: 99, mounted: false))
+        #expect(!requests.canRetryEject(latest, liveWhole: 99, mounted: true))
+        #expect(!requests.canRetryEject(latest, liveWhole: 100, mounted: false))
+        #expect(!requests.canRetryEject(original, liveWhole: 99, mounted: false))
         let duplicate = requests.advanceToEject(latest, liveWhole: 99)
         #expect(!duplicate)
         let removedLeaf = requests.disappeared(1)
@@ -124,6 +157,7 @@ struct DriveRequestsTests {
         let original = try #require(requests.nonce)
         let unexpectedEject = requests.advanceToEject(original, liveWhole: 99)
         #expect(!unexpectedEject)
+        #expect(!requests.canRetryEject(original, liveWhole: 99, mounted: false))
         let removed = requests.disappeared(1)
         #expect(removed)
         let replacement = volume(2)

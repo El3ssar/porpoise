@@ -62,6 +62,17 @@ public final class JobControl: @unchecked Sendable {
         }
         try await checkpointAsync()
     }
+    // A worker can block inside a filesystem call and cannot post progress
+    // from there. Never hold the job lock across the actual I/O.
+    private var flushingWorkers = 0
+    package var isFlushing: Bool { condition.withLock { flushingWorkers > 0 } }
+
+    package func withDriveFlush<T>(_ work: () throws -> T) rethrows -> T {
+        condition.withLock { flushingWorkers += 1 }
+        defer { condition.withLock { flushingWorkers -= 1 } }
+        return try work()
+    }
+
     public var isPaused: Bool { condition.withLock { paused || !holds.isEmpty } }
     public func setHold(_ hold: Hold, active: Bool) {
         condition.withLock {
@@ -96,14 +107,20 @@ public final class JobControl: @unchecked Sendable {
     }
 
     public func waitWhilePaused() {
-        condition.lock(); defer { condition.unlock() }
+        condition.withLock { waitLocked() }
+    }
+
+    private func waitLocked() {
         while (paused || !holds.isEmpty) && !cancelled && !interrupted && !ended { condition.wait() }
     }
 
     public func checkpoint() throws {
-        waitWhilePaused()
-        if isInterrupted { throw FileOperationError.interrupted }
-        if isCancelled { throw FileOperationError.cancelled }
+        // Observe the wake-up and its reason together, even with multiple copy lanes.
+        try condition.withLock {
+            waitLocked()
+            if interrupted { throw FileOperationError.interrupted }
+            if cancelled { throw FileOperationError.cancelled }
+        }
     }
 
     /// Async workers never block a cooperative executor while paused.

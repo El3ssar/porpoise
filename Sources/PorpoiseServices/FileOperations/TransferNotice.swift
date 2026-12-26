@@ -2,8 +2,10 @@ import Darwin
 import Foundation
 import PorpoiseCore
 import PorpoiseFileSystem
+import os
 
 /// Guarantees for one source. Source writability refers to removing the directory entry.
+/// Ordinary copies do not request removal or receipt verification, so neither is promised.
 public struct TransferNotice: Sendable, Equatable {
     public let kind: FileOperationKind
     public let crossVolume: Bool
@@ -66,22 +68,47 @@ public struct TransferNotice: Sendable, Equatable {
 
 /// Worker-only probes. Use the entry's device (including symlinks), but follow the destination folder.
 struct TransferProbe {
+    // Overrides may close over mutable state. Only the original system checks are
+    // safe to run on independent workers, even when an override wraps a default.
+    fileprivate private(set) var systemChecks = true
+    init() {}
+
     var crossVolume: (URL, URL) -> Bool? = { source, folder in
         var entry = stat(), directory = stat()
         guard lstat(source.path, &entry) == 0, stat(folder.path, &directory) == 0 else { return nil }
         return entry.st_dev != directory.st_dev
     }
+    {
+        didSet { systemChecks = false }
+    }
     var writable: (URL) -> Bool = { folder in
+        let path = folder.path
         var info = stat()
-        return stat(folder.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
-            && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0
-            && access(folder.path, W_OK | X_OK) == 0
+        return stat(path, &info) == 0 && TransferProbe.writableDirectory(path, info)
+    }
+    {
+        didSet { systemChecks = false }
     }
     var supportsMetadata: (URL) -> Bool = { folder in
+        TransferProbe.preservesMetadata(folder.path)
+    }
+    {
+        didSet { systemChecks = false }
+    }
+
+    private static func writableDirectory(_ path: String, _ info: stat) -> Bool {
+        info.st_mode & S_IFMT == S_IFDIR
+            && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0
+            && access(path, W_OK | X_OK) == 0
+    }
+
+    private static func preservesMetadata(_ path: String) -> Bool {
         var volume = statfs()
-        guard statfs(folder.path, &volume) == 0 else { return false }
-        let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        return type == "apfs" || type == "hfs"
+        guard statfs(path, &volume) == 0 else { return false }
+        return withUnsafeBytes(of: volume.f_fstypename) { bytes in
+            let type = bytes.prefix { $0 != 0 }
+            return type.elementsEqual("apfs".utf8) || type.elementsEqual("hfs".utf8)
+        }
     }
 
     private func removable(_ url: URL, _ info: stat) -> Bool {
@@ -137,29 +164,49 @@ struct TransferProbe {
 
     func inspect(
         _ kind: FileOperationKind, _ source: URL, _ target: URL, replacing: Bool = false,
-        scan: DiskCancellation? = nil, revalidating: Bool = false
+        scan: DiskCancellation? = nil, revalidating: Bool = false, forFileJob: Bool = false
     ) -> TransferNotice {
         let folder = target.deletingLastPathComponent()
         var entry = stat(), existing = stat()
-        let found = lstat(source.path, &entry) == 0
+        let sourcePath = source.path
+        let found = lstat(sourcePath, &entry) == 0
         let conflict = lstat(target.path, &existing) == 0
         let knownTarget = conflict || errno == ENOENT
-        let crossing = crossVolume(source, folder)
+        // Share the two fresh stat records within this one inspection only. Never
+        // reuse permissions, volume or metadata support across publication gates.
+        let crossing: Bool?
+        let folderPath = folder.path
+        let nativeCopy = kind == .copy && forFileJob && systemChecks
+        var directory = stat()
+        var present = false
+        if nativeCopy {
+            present = stat(folderPath, &directory) == 0
+            crossing = found && present ? entry.st_dev != directory.st_dev : nil
+        } else {
+            crossing = crossVolume(source, folder)
+        }
         let copies = kind == .copy || crossing != false
         let type = entry.st_mode & S_IFMT
         let readable =
             type == S_IFLNK
             || ((type == S_IFREG || type == S_IFDIR)
-                && access(source.path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
-        let destination = knownTarget && writable(folder) && (!replacing || (conflict && removable(target, existing)))
+                && access(sourcePath, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0)
+        let destination =
+            knownTarget && (nativeCopy ? present && Self.writableDirectory(folderPath, directory) : writable(folder))
+            && (!replacing || (conflict && removable(target, existing)))
+        // A regular FileJob copy never removes its source. Don't walk the tree ahead of
+        // inventory or reopen files on each recheck for a move receipt it cannot use.
+        // Administrator batches require a verifier even for copies and keep the full probe.
+        let needsReceipt = kind == .move || !forFileJob
         let removesTree = kind == .move && copies && type == S_IFDIR
         let sourceWritable =
-            found && removable(source, entry)
+            needsReceipt && found && removable(source, entry)
             && (!removesTree || removableTree(source, cancellation: scan ?? DiskCancellation()))
         return TransferNotice(
             kind: kind, crossVolume: crossing ?? true, sourceWritable: sourceWritable,
-            destinationWritable: destination, metadataAtRisk: copies && (crossing == nil || !supportsMetadata(folder)),
-            verificationAvailable: found && readable && crossing != nil
+            destinationWritable: destination,
+            metadataAtRisk: copies && (crossing == nil || !(nativeCopy ? Self.preservesMetadata(folderPath) : supportsMetadata(folder))),
+            verificationAvailable: needsReceipt && found && readable && crossing != nil
                 && canVerify(source, type: type, folder: folder, scan: copies && !revalidating ? scan : nil),
             canUndo: found && destination && (kind == .copy || crossing != nil), sourceReadable: found && readable,
             hasConflict: conflict && !FilePath.sameItem(source, target), replacing: replacing)
@@ -208,14 +255,43 @@ extension FileOperationsController {
         return false
     }
 
-    /// Called by the queue worker. Finish the batch review before FileJob can stage the first item.
-    func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
+    /// Parallelize only independent system probes. Keep review, consent and
+    /// subsequent publication checks in their original order and at their original gates.
+    func initialNotices(
+        _ job: FileJob, folder: URL, probe: TransferProbe, cancellation: DiskCancellation
+    ) -> [TransferNotice]? {
         let kind = job.kind, urls = job.sources
+        if kind == .copy, probe.systemChecks, urls.count >= 64, let first = urls.first,
+            job.shareCheck == nil, job.completedTransfers.isEmpty, job.resumePoints.isEmpty,
+            !job.isCancelled, !job.isInterrupted
+        {
+            let target = folder.appendingPathComponent(first.exactFileName, isDirectory: false)
+            let workers = FileJob.copyWorkerLimit(source: first, destination: target)
+            let parent = first.deletingLastPathComponent()
+            if workers > 1, urls.allSatisfy({ $0.deletingLastPathComponent() == parent }) {
+                let control = job.control
+                let slices = OSAllocatedUnfairLock(initialState: Array(repeating: [TransferNotice](), count: workers))
+                DispatchQueue.concurrentPerform(iterations: workers) { lane in
+                    let range = (lane * urls.count / workers)..<((lane + 1) * urls.count / workers)
+                    var notices = [TransferNotice]()
+                    notices.reserveCapacity(range.count)
+                    let native = TransferProbe()
+                    for source in urls[range] {
+                        guard !control.isCancelled, !control.isInterrupted else { return }
+                        let target = folder.appendingPathComponent(source.exactFileName, isDirectory: false)
+                        notices.append(native.inspect(.copy, source, target, scan: cancellation, forFileJob: true))
+                    }
+                    slices.withLock { [notices] in $0[lane] = notices }
+                }
+                let notices = slices.withLock { $0.flatMap { $0 } }
+                return notices.count == urls.count ? notices : nil
+            }
+        }
         var inspected: [TransferNotice] = []
-        let cancellation = job.control.asDiskCancellation()
+        inspected.reserveCapacity(urls.count)
         for source in urls {
-            guard !job.isCancelled, !job.isInterrupted else { return }
-            let target = folder.appendingPathComponent(source.exactFileName)
+            guard !job.isCancelled, !job.isInterrupted else { return nil }
+            let target = folder.appendingPathComponent(source.exactFileName, isDirectory: false)
             if let completed = job.completedTransfers[source], FileJob.itemExists(at: completed) {
                 // Preserve the source index used by FileJob, without requesting a second transfer.
                 var notice = TransferNotice(
@@ -224,10 +300,17 @@ extension FileOperationsController {
                 notice.alreadyCompleted = true
                 inspected.append(notice)
             } else {
-                inspected.append(probe.inspect(kind, source, target, scan: cancellation))
+                inspected.append(probe.inspect(kind, source, target, scan: cancellation, forFileJob: true))
             }
         }
-        let notices = inspected
+        return inspected
+    }
+
+    /// Called by the queue worker. Finish the batch review before FileJob can stage the first item.
+    func preflight(_ job: FileJob, activity: Activity, folder: URL, probe: TransferProbe, window: AnyObject?) {
+        let kind = job.kind, urls = job.sources
+        let cancellation = job.control.asDiskCancellation()
+        guard let notices = initialNotices(job, folder: folder, probe: probe, cancellation: cancellation) else { return }
         let risks = notices.indices.filter { notices[$0].needsConfirmation }
         let affected = risks.map { urls[$0] }
         let allowed = reviewTransfer(activity, sources: affected, window: window) { activity in
@@ -267,7 +350,7 @@ extension FileOperationsController {
             guard !initial.alreadyCompleted else {
                 throw FileOperationError.failed("The completed destination disappeared. Review the transfer before retrying.")
             }
-            let current = probe.inspect(kind, source, target, replacing: replacing, scan: cancellation, revalidating: true)
+            let current = probe.inspect(kind, source, target, replacing: replacing, scan: cancellation, revalidating: true, forFileJob: true)
             for notice in [initial, current] {
                 guard notice.destinationWritable, kind != .move || notice.sourceWritable else {
                     throw POSIXError(.EACCES)
@@ -282,5 +365,6 @@ extension FileOperationsController {
             else { throw FileOperationError.failed("Transfer conditions changed. Review the destination and retry.") }
             return current.crossVolume
         }
+        job.parallelValidationSafe = kind == .copy && probe.systemChecks
     }
 }

@@ -27,6 +27,27 @@ import Testing
         #expect(dropbox.index(of: two) == nil)
     }
 
+    @Test func batchChangesPreserveAliasLeavesMissingItemsAndRemoteKeys() throws {
+        let s = try Scratch(), file = try s.file("real/file", "x"), alias = s.path("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: s.path("real"))
+        try FileManager.default.createSymbolicLink(at: s.path("real/link"), withDestinationURL: file)
+        let local = ["file", "link", "missing", "file"].map { alias.appendingPathComponent($0) }
+        let remote = try #require(URL(string: "sftp://example.invalid/documents/item?version=1"))
+        let parent = FilePath.canonical(s.path("real").path)
+        let observed = Locked<(Set<String>, Set<String>)>(([], []))
+        let observer = NotificationCenter.default.addObserver(forName: FileOperationsController.foldersChanged, object: nil, queue: nil) { note in
+            guard let paths = note.userInfo?["paths"] as? Set<String>, paths.contains(parent),
+                let keys = note.userInfo?["remote"] as? Set<String>
+            else { return }
+            observed.change { $0 = (paths, keys) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        FileOperationsController.notifyChanged(local + [remote])
+        let (paths, keys) = observed.value
+        #expect(paths == [parent, parent + "/file", parent + "/link", parent + "/missing", "/documents/item", "/documents"])
+        #expect(keys == ["sftp://example.invalid/documents/item", "sftp://example.invalid/documents"])
+    }
+
     @Test func changesUseTheSameParentIdentityBeforeAndAfterDeletion() throws {
         let s = try Scratch(), file = try s.file("real/file", "x"), alias = s.path("alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: s.path("real"))

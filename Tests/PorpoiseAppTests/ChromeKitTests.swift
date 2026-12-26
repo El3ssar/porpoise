@@ -30,8 +30,22 @@ import Testing
             && abs(a.blueComponent - expected.blueComponent) < 0.06
     }
 
+    @Test func volumeSpaceUsesTheSameAvailableBytesAsTheStatusBar() throws {
+        let scratch = try Scratch()
+        let actual = try #require(StorageCapacity.volume(at: scratch.url))
+        let status = try scratch.url.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        let total = try #require(status.volumeTotalCapacity)
+        #expect(actual.total == Int64(total))
+        // Concurrent system writes can change free space between the two reads.
+        let free = Int64(try #require(status.volumeAvailableCapacity))
+        #expect(abs(actual.free - free) < 64 << 20)
+    }
+
     /// One table: under 80 % the accent, then amber, red past 95 %, whatever draws the bar.
     @Test func capacityBarsUseOneThresholdTable() throws {
+        let external = StorageCapacity(free: 54_283_730_944, total: 62_877_990_912)
+        #expect(external.used == 8_594_259_968 && external.severity == .normal)
+        #expect(StorageCapacity(free: 0, total: 100).severity == .full)
         #expect(StorageCapacity(used: 50, total: 100).severity == .normal)
         #expect(StorageCapacity(used: 85, total: 100).severity == .nearlyFull)
         #expect(StorageCapacity(used: 97, total: 100).severity == .full)

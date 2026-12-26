@@ -28,7 +28,7 @@ public struct ActivityPresentation {
 
     public init(_ activity: Activity) {
         title = Self.title(of: activity)
-        notice = activity.environmentNotice ?? activity.notice
+        notice = activity.environmentNotice ?? activity.transferWait ?? activity.notice
         detailLine = (activity.state == .completed ? Self.summary(activity) : Self.status(of: activity))
             .replacingOccurrences(of: " — ", with: " · ")
         actions = Self.actions(for: activity)
@@ -37,7 +37,7 @@ public struct ActivityPresentation {
         showsProgress = activity.state.isActive || activity.state == .queued
         isIndeterminate =
             !activity.state.isEnded
-            && (activity.progress?.phase == .preparing || activity.progress?.phase == .verifying
+            && (activity.transferWait != nil || activity.progress?.phase == .preparing || activity.progress?.phase == .verifying
                 || (activity.fraction <= 0 && activity.state.isActive)
                 || activity.state == .queued)
         isPaused = activity.state == .paused
@@ -50,7 +50,7 @@ public struct ActivityPresentation {
             total > 0
             ? activities.reduce(0.0) { $0 + Double($1.progress?.doneBytes ?? 0) } / total
             : activities.reduce(0.0) { $0 + $1.fraction } / Double(activities.count)
-        return min(1, max(0, fraction))
+        return min(activities.contains(where: \.pendingTransfer) ? 0.99 : 1, max(0, fraction))
     }
 
     public static func quotedRange(in title: String) -> NSRange? {
@@ -118,6 +118,7 @@ public struct ActivityPresentation {
         case .verifying: return "Verifying the copies…"
         case .running:
             if let notice = a.environmentNotice { return notice }
+            if let wait = a.transferWait { return wait }
             if let p, p.phase == .preparing {
                 return
                     "Preparing… \(FileFormat.count(p.totalFiles)) \(p.totalFiles == 1 ? "file" : "files") · \(FileFormat.count(p.totalFolders)) \(p.totalFolders == 1 ? "folder" : "folders") · \(FileFormat.size(p.totalBytes))"
