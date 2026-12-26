@@ -51,6 +51,19 @@ public final class FileJob: @unchecked Sendable {
         return !isInterrupted && !isCancelled
     }
 
+    // A buffered write can succeed before the filesystem reports the actual I/O error.
+    var flushCopyOutput: (Int32) throws -> Void = { fd in
+        var fs = statfs()
+        guard fstatfs(fd, &fs) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard CopyStorage.requiresFlush(fs) else { return }
+        while fsync(fd) != 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+    }
+    {
+        didSet { requiresSerialCopy = true }
+    }
+
     // A removable device may report a deferred write error only when closing the file.
     var closeCopyOutput: (Int32) -> Int32 = { Darwin.close($0) } {
         didSet { requiresSerialCopy = true }
@@ -1159,11 +1172,11 @@ public final class FileJob: @unchecked Sendable {
             publish()
             return
         }
-        // FAT-family file IDs can change on first allocation. Use our open output
-        // descriptor as the ownership witness even for a tiny file on these volumes.
+        // Keep a descriptor through final sync even for tiny files on the USB
+        // filesystems. It also witnesses FAT file IDs changing on allocation.
         guard
             acceptsMetadataLoss || size >= resumableSize || control.policy.bytesPerSecond > 0
-                || CopyNamePreflight.isPackedMetadataVolume(dest.deletingLastPathComponent())
+                || CopyStorage.needsStagedWrites(dest.deletingLastPathComponent())
         else {
             return try copyRecursively(src, to: dest)
         }
@@ -1282,6 +1295,9 @@ public final class FileJob: @unchecked Sendable {
         if !copyMetadata(src, dest), validateTransfer != nil, !allowMetadataFailure() {
             throw FileOperationError.failed("Could not preserve metadata for “\(src.exactFileName)”. The original was kept.")
         }
+        // Metadata can dirty the file again after a resume checkpoint.
+        // Recheck both identities after the potentially blocking flush.
+        try flushCopyOutput(output)
         try checkSource(atPath: true)
         try refreshOutput()
         // Never retry close. The descriptor number can already belong to another worker.

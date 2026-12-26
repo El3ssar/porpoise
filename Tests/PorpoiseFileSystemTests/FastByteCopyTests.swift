@@ -6,6 +6,36 @@ import Testing
 @testable import PorpoiseFileSystem
 
 struct FastByteCopyTests {
+    @Test func finalSyncPolicyTargetsSupportedUSBFormats() {
+        for format in ["msdos", "exfat", "volisle", "extbridge"] { #expect(CopyStorage.requiresFlush(format: format)) }
+        for format in ["apfs", "smbfs", "nfs", ""] { #expect(!CopyStorage.requiresFlush(format: format)) }
+    }
+
+    @Test(arguments: [false, true])
+    func failedFinalSyncKeepsSourceAndPreviousDestination(_ overwrite: Bool) throws {
+        let scratch = try Scratch()
+        let source = try scratch.file("incoming", "new bytes")
+        let folder = try scratch.folder("out")
+        if overwrite { try scratch.file("out/incoming", "original") }
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: folder)
+        job.conflictRule = .replace
+        job.allowsClone = false
+        job.resumableSize = 1
+        var flushed = false
+        job.flushCopyOutput = { fd in
+            var info = stat()
+            #expect(fstat(fd, &info) == 0 && info.st_size == 9)
+            flushed = true
+            throw POSIXError(.EIO)
+        }
+        let undo = try job.run()
+        #expect(flushed && job.errors.count == 1 && job.failedSources == [source])
+        #expect(undo == nil && job.results.isEmpty && job.completedTransfers.isEmpty)
+        #expect(scratch.read("incoming") == "new bytes")
+        #expect(scratch.listing("out") == (overwrite ? ["incoming"] : []))
+        if overwrite { #expect(scratch.read("out/incoming") == "original") }
+    }
+
     @Test(arguments: [false, true])
     func delayedWriteFailurePreventsPublication(_ overwrite: Bool) throws {
         let scratch = try Scratch()

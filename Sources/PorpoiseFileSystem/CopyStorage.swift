@@ -17,6 +17,22 @@ enum CopyStorage {
         case local(device: UInt64, solidState: Bool, apfs: Bool)
     }
 
+    static func requiresFlush(format: String) -> Bool {
+        switch format {
+        case "msdos", "exfat", "volisle", "extbridge": return true
+        default: return false
+        }
+    }
+
+    static func requiresFlush(_ volume: statfs) -> Bool {
+        withUnsafeBytes(of: volume.f_fstypename) { requiresFlush(format: String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)) }
+    }
+
+    static func needsStagedWrites(_ folder: URL) -> Bool {
+        var fs = statfs()
+        return statfs(folder.path, &fs) == 0 && requiresFlush(fs)
+    }
+
     static func route(source: URL, destination: URL) -> Route {
         guard source.isFileURL, destination.isFileURL else { return plan(.unknown, .unknown) }
         let parent = destination.deletingLastPathComponent()
