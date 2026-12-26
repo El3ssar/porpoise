@@ -15,7 +15,7 @@ public final class BoxClient: @unchecked Sendable {
     public let directory: URL
     /// How the pause before a retry is spent (`CloudAuthorizedClient.defaultWait`; tests record it instead).
     let retryWait: @Sendable (TimeInterval) async throws -> Void
-    let links = BoxLinks()
+    let links = CloudDownloadLinks()
     private let lock = NSLock()
     private var offline = false
     private var source: BoxContentSource?

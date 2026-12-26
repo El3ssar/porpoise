@@ -27,6 +27,53 @@ import Testing
         }
     }
 
+    @MainActor @Test func aReplacedPreviewDiscardsALateServerCopyAndKeepsTheLocalFile() async throws {
+        let scratch = try Scratch()
+        let current = try scratch.file("current.txt", "keep")
+        let root = URL(string: "sftp://preview-\(UUID().uuidString.lowercased()).invalid/")!
+        let server = GatedPreviewServer()
+        RemoteFS.use(server, for: root)
+        defer { server.open(); RemoteFS.use(nil, for: root) }
+
+        let session = PreviewSource.Session()
+        session.load(root.appendingPathComponent("late.txt")) { _ in Issue.record("Replaced request delivered a result") }
+        try await awaitCallback { server.whenStarted($0) }
+        var shown: URL?
+        session.load(current) { shown = try? $0.get() }
+        #expect(shown == current)
+        server.open()
+        try #require(await poll { server.downloaded != nil })
+        let directory = try #require(server.downloaded).deletingLastPathComponent()
+        try #require(await poll { !FileManager.default.fileExists(atPath: directory.path) })
+        session.cancel()
+        #expect(try String(contentsOf: current, encoding: .utf8) == "keep")
+    }
+
+    @MainActor @Test func eachPanelOwnsItsServerCopyUntilCancellationOrRelease() async throws {
+        let root = URL(string: "sftp://preview-\(UUID().uuidString.lowercased()).invalid/")!
+        let server = MemoryServer(root: root)
+        server.add("photo.jpg", size: 4)
+        RemoteFS.use(server, for: root)
+        defer { RemoteFS.use(nil, for: root) }
+
+        let first = PreviewSource.Session()
+        var second: PreviewSource.Session? = PreviewSource.Session()
+        let remote = root.appendingPathComponent("photo.jpg")
+        var a: URL?, b: URL?
+        first.load(remote) { a = try? $0.get() }
+        second?.load(remote) { b = try? $0.get() }
+        try #require(await poll { a != nil && b != nil })
+        let firstFolder = try #require(a).deletingLastPathComponent()
+        let otherFile = try #require(b)
+        let secondFolder = otherFile.deletingLastPathComponent()
+        #expect(firstFolder != secondFolder)
+        first.cancel()
+        try #require(await poll { !FileManager.default.fileExists(atPath: firstFolder.path) })
+        #expect(try Data(contentsOf: otherFile).count == 4)
+        second = nil
+        try #require(await poll { !FileManager.default.fileExists(atPath: secondFolder.path) })
+    }
+
     /// A copy cancelled while another is downloading is never fetched (thumbnails scrolled away before their turn).
     @Test(.timeLimit(.minutes(2))) func aCancelledCopyWaitingItsTurnIsNeverFetched() async throws {
         let root = URL(string: "sftp://preview-\(UUID().uuidString.prefix(8).lowercased()).invalid/")!
@@ -91,6 +138,8 @@ private final class GatedPreviewServer: RemoteProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
     private var started: Callback<Void>?
+    private var copy: URL?
+    var downloaded: URL? { lock.withLock { copy } }
     private var asked: [String] = []
     var names: [String] { lock.withLock { asked } }
 
@@ -122,6 +171,7 @@ private final class GatedPreviewServer: RemoteProvider, @unchecked Sendable {
         try FileManager.default.createDirectory(at: localFolder, withIntermediateDirectories: true)
         let local = localFolder.appendingPathComponent(remote.lastPathComponent)
         try Data(count: 4).write(to: local)
+        lock.withLock { copy = local }
         return local
     }
     func list(_ folder: URL) throws -> [FileItem] { [] }

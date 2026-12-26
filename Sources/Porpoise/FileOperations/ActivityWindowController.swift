@@ -127,7 +127,7 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
 
     /// Only jobs that still have work or a decision belong to the popup. Do not clear service history here.
     static func keepsVisible(_ activity: Activity) -> Bool {
-        !activity.state.isEnded || activity.state == .interrupted || ActivityPresentation(activity).hasFailures
+        !activity.state.isEnded || activity.state == .interrupted || activity.hasTransferFailures
     }
 
     static func ordered(_ all: [Activity]) -> [Activity] {

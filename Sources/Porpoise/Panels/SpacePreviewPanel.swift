@@ -25,8 +25,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         image: NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share")!, target: nil, action: nil)
     private let fullScreen = NSButton(
         image: NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Full Screen")!, target: nil, action: nil)
-    private var task: Task<Void, Never>?
-    private var cleanup: URL?
+    private let source = PreviewSource.Session()
     private var generation = UUID()
     private var items: [FileItem] = []
     private(set) var itemIndex = 0
@@ -89,7 +88,6 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     private var currentLocal: URL?
     required init?(coder: NSCoder) { fatalError() }
-    deinit { task?.cancel() }
 
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         super.setFrame(frameRect, display: flag)
@@ -183,31 +181,33 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     private func clearContent() {
         generation = UUID()
-        task?.cancel(); task = nil
         code.cancel(); code.isHidden = true
         playback.stop(); video.player = nil; video.isHidden = true
         folderIcon.image = nil; folderIcon.isHidden = true
         quickLook?.previewItem = nil; quickLook?.close(); quickLook?.removeFromSuperview(); quickLook = nil
         currentLocal = nil
-        if let cleanup { try? FileManager.default.removeItem(at: cleanup) }
-        cleanup = nil
+        source.cancel()
+    }
+
+    private func showOfflineShare() {
+        clearContent()
+        shareEpoch = nil
+        status.stringValue = "This share is offline."
+        status.isHidden = false
+        state = "offline"
+        share.isEnabled = false
+        openWith.isEnabled = false
     }
 
     private func loadCurrent() {
-        clearContent()
-        guard let item = items[safe: itemIndex] else { return }
-        shareEpoch = FileOperationsController.shareReadGeneration(item.url)
-        guard shareEpoch != nil else {
-            status.stringValue = "This share is offline."
-            status.isHidden = false
-            state = "offline"
-            share.isEnabled = false
-            openWith.isEnabled = false
-            return
-        }
+        guard let item = items[safe: itemIndex] else { return clearContent() }
+        // A disconnected item is still part of the selection. Keep the next reachable item navigable.
         title = item.name; heading.stringValue = item.name
         indexLabel.stringValue = "\(itemIndex + 1) of \(items.count)"
         previous.isEnabled = itemIndex > 0; next.isEnabled = itemIndex + 1 < items.count
+        guard let epoch = FileOperationsController.shareReadGeneration(item.url) else { return showOfflineShare() }
+        clearContent()
+        shareEpoch = epoch
         share.isEnabled = SharingPreparation.supports([item.url])
         openWith.isEnabled = item.url.isFileURL || !item.isDirectory
         status.stringValue = "Loading preview…"; status.isHidden = false
@@ -237,32 +237,12 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
             playback.start { try await cloud.playback(item.url) }
             return
         }
-        if item.url.isFileURL { present(item.url, item: item); return }
-        task = Task { @MainActor [weak self] in
-            do {
-                if item.url.scheme == "archive" {
-                    let local = try await ArchiveBrowser.localCopy(item.url)
-                    try Task.checkCancellation()
-                    guard let self, self.generation == id else { return }
-                    self.present(local, item: item)
-                } else if PreviewSource.isProgressive(item.url) {
-                    try await PreviewSource.progressive(item.url, context: .init()) { [weak self] local in
-                        try Task.checkCancellation()
-                        guard let self, self.generation == id else { return }
-                        self.present(local, item: item)
-                    }
-                } else {
-                    let local = try await PreviewSource.localFile(for: item.url, thumbnail: false)
-                    guard let self, !Task.isCancelled, self.generation == id else {
-                        if let cleanup = local.cleanup { try? FileManager.default.removeItem(at: cleanup) }
-                        return
-                    }
-                    self.cleanup = local.cleanup
-                    self.present(local.file, item: item)
-                }
-            } catch {
-                guard let self, !Task.isCancelled, self.generation == id else { return }
-                self.status.stringValue = "Preview unavailable"; self.state = "unavailable"
+        source.load(item.url) { [weak self] result in
+            guard let self, self.generation == id else { return }
+            guard self.availableItem != nil else { return self.showOfflineShare() }
+            switch result {
+            case .success(let local): self.present(local, item: item)
+            case .failure: self.status.stringValue = "Preview unavailable"; self.state = "unavailable"
             }
         }
     }
@@ -283,10 +263,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         code.isHidden = true
         guard let shareEpoch, FileOperationsController.shareReadGeneration(local) == shareEpoch,
             FileOperationsController.allowsShareRead(local, kind: "quickLook")
-        else {
-            status.isHidden = false; status.stringValue = "This share is offline."; state = "offline"
-            return
-        }
+        else { return showOfflineShare() }
         if let localQuickLook { localQuickLook(local); state = "quicklook"; return }
         if quickLook == nil {
             guard let view = QLPreviewView(frame: body.bounds, style: .normal) else {

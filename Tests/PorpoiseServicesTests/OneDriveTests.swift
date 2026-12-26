@@ -240,6 +240,8 @@ import Testing
         // An expired download URL is fetched again once.
         try await server.configure(["expireDownloadOnce": true])
         #expect(try await client.readRange(file, range: 0..<16).count == 16)
+        try await server.configure(["wrongRange": true])
+        await #expect(throws: OneDriveError.invalidResponse) { try await client.readRange(file, range: 1..<16) }
         for flag in ["wrongRange", "corruptDownload", "changeDuringDownload"] {
             let current = try await client.metadata(file.id)
             try await server.configure([flag: true])

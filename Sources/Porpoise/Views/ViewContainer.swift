@@ -160,9 +160,10 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
     var showsActiveEdge = false { didSet { activeEdge.isHidden = !showsActiveEdge } }
     private let activeEdge = NSView()
     private var hoverItem: FileItem?
-    private var searchQuery: SearchRunner? { didSet { searchGeneration += 1 } }
+    private var searchQuery: SearchRunner?
+    private var searchState = PaneSearchState()
     /// Which search is running: results of an earlier one (stopped, or replaced) are dropped when they land.
-    private(set) var searchGeneration = 0
+    var searchGeneration: Int { searchState.version.generation }
     #if PORPOISE_TEST_HOOKS
     /// Select an isolated search backend in integration tests, before the real runner starts.
     var receivedSearchForTesting: ((SearchRunner, [FileItem], Bool) -> Void)?
@@ -695,7 +696,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             list.compactPendingAnchor = nil
             list.compactPendingScrollItem = nil
         }
-        searchAnchor = nil
+        searchState.scrollAnchor = nil
         pendingVisit?.scroll = .superseded
     }
 
@@ -1233,7 +1234,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         // A pending offset belongs to the old layout.
         if m != model.props.mode {
             list.onCompactLayoutReady = nil
-            searchAnchor = nil
+            searchState.scrollAnchor = nil
             pendingVisit?.scroll = .superseded
             pendingColumnSelection = nil
         }
@@ -1366,54 +1367,21 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         searchBar.focus()
     }
 
-    private var searchBatchRevision = 0
-    private typealias SearchAnchor = (key: String, horizontal: Bool, offset: CGFloat)
-    private var searchAnchor: SearchAnchor?
-
-    // A mount can replace the runner before all previously selected hits return.
-    private var pendingSearchSelection = PendingSearchSelection()
-    private var searchSelectionIntent: UInt64?
+    private var searchSelection: PaneSearchState.Selection {
+        .init(urls: model.selection, current: model.currentURL, anchor: model.anchorURL)
+    }
 
     private func discardSupersededRestoration() {
-        guard let searchSelectionIntent, searchSelectionIntent != model.selectionIntentRevision else { return }
-        clearSearchRestoration()
+        if searchState.discardIfSuperseded(by: model.selectionIntentRevision) { list.onCompactLayoutReady = nil }
     }
 
-    private func clearSearchRestoration() {
-        pendingSearchSelection = PendingSearchSelection()
-        searchAnchor = nil
-        searchSelectionIntent = nil
-        list.onCompactLayoutReady = nil
-    }
-
-    /// Only confirmed hits belong in the live selection.
-    private struct PendingSearchSelection {
-        var urls = Set<URL>()
-        var current: URL?
-        var anchor: URL?
-
-        @MainActor mutating func remember(_ model: DirectoryModel) {
-            urls.formUnion(model.selection)
-            current = model.currentURL ?? current
-            anchor = model.anchorURL ?? anchor
-        }
-
-        @MainActor mutating func restore(in model: DirectoryModel, done: Bool) {
-            guard !urls.isEmpty || current != nil || anchor != nil else { return }
-            let visible = Set(model.rows.map(\.item.url))
-            if let current, visible.contains(current) {
-                model.currentURL = current
-                self.current = nil
-            }
-            if let anchor, visible.contains(anchor) {
-                model.anchorURL = anchor
-                self.anchor = nil
-            }
+    private func restoreSearchSelection(done: Bool) {
+        guard let confirmed = searchState.takeConfirmed(visible: model.rows.lazy.map(\.item.url), done: done) else { return }
+        restoringSelection {
             // Selection observers read focus and the range anchor synchronously.
-            let restored = urls.intersection(visible)
-            urls.subtract(restored)
-            model.selection.formUnion(restored)
-            if done { self = PendingSearchSelection() }
+            if let current = confirmed.current { model.currentURL = current }
+            if let anchor = confirmed.anchor { model.anchorURL = anchor }
+            model.selection.formUnion(confirmed.urls)
         }
     }
 
@@ -1430,29 +1398,30 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
 
     // Keep the anchor in the pane so input can supersede it while rows are prepared.
     private func rememberSearchPosition() {
-        guard searchAnchor == nil, model.isSearching else { return }
+        guard searchState.scrollAnchor == nil, model.isSearching else { return }
         let horizontal = list.mode == .compact
         let visible = list.visibleRect
         let start = horizontal ? visible.minX : visible.minY
         guard start > 1, let i = list.candidateIndexes(in: visible).first else { return }
         let frame = list.frames[i]
-        searchAnchor = (list.key(ofRow: i), horizontal, (horizontal ? frame.minX : frame.minY) - start)
+        searchState.scrollAnchor = .init(key: list.key(ofRow: i), horizontal: horizontal, offset: (horizontal ? frame.minX : frame.minY) - start)
     }
 
     private func restoreSearchPosition(done: Bool) {
         list.onCompactLayoutReady = nil
-        guard let anchor = searchAnchor else { return }
+        guard let anchor = searchState.scrollAnchor else { return }
         // The last batch can still have no frames while column widths are measured.
         // Recheck input after measurement, just as we do after row preparation.
         if list.isPreparingCompact {
+            let version = searchState.version
             list.onCompactLayoutReady = { [weak self] in
-                guard let self else { return }
+                guard let self, self.searchState.version == version else { return }
                 self.discardSupersededRestoration()
                 self.restoreSearchPosition(done: done)
             }
             return
         }
-        searchAnchor = nil
+        searchState.scrollAnchor = nil
         guard anchor.horizontal == (list.mode == .compact) else { return }
         if let i = list.row(forKey: anchor.key) {
             if anchor.horizontal {
@@ -1467,7 +1436,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             }
         }
         // The item may be missing or the document may still clamp the origin.
-        if !done { searchAnchor = anchor }
+        if !done { searchState.scrollAnchor = anchor }
     }
 
     private var mountRestartGeneration: Int?
@@ -1498,7 +1467,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         // Retire even an unresolved anchor before stopping the runner. Keyboard
         // input can change focus without changing the clip on a partial batch.
         // discardSearchRows may take a fresh snapshot of the visible rows only.
-        clearSearchRestoration()
+        searchState.cancel()
+        list.onCompactLayoutReady = nil
         // A replacement query can contain the same URL as the retired one.
         if model.isSearching {
             list.compactPendingScroll = nil
@@ -1522,20 +1492,26 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         retireSearch(keepingRows: bar.cloudService != nil)
     }
 
-    func retireSearch(keepingRows: Bool = false) {
+    /// False if a synchronous observer took over while the old rows were retired.
+    @discardableResult
+    func retireSearch(keepingRows: Bool = false) -> Bool {
         cancelSearch()
+        let generation = searchGeneration
         if keepingRows {
             model.cancelPendingSearchRows()
         } else {
             discardSearchRows()
         }
+        guard searchGeneration == generation, cloudSearch == nil else { return false }
         statusBar.progress = nil
+        return true
     }
 
     private func discardSearchRows() {
         discardSupersededRestoration()
         list.onCompactLayoutReady = nil
-        searchBatchRevision += 1
+        searchState.invalidateRows()
+        let version = searchState.version
         list.stopTransitions()
         if model.isSearching, let matches = model.searchMatches {
             rememberSearchPosition()
@@ -1544,16 +1520,19 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 model.currentURL = nil
                 model.anchorURL = nil
                 model.selection = []
+                // A selection observer may have closed search or started another query.
+                guard searchState.version == version, cloudSearch == nil else { return }
             }
             model.searchMatches = nil
             model.searchResults = []
+            guard searchState.version == version, cloudSearch == nil else { return }
             listState.show(nil)
         }
-        searchSelectionIntent = model.selectionIntentRevision
+        searchState.trackIntent(model.selectionIntentRevision)
     }
 
     private func restoreFolder() {
-        searchAnchor = nil
+        searchState.scrollAnchor = nil
         statusBar.progress = nil
         guard model.isSearching else {
             // Cancel a first batch still being sorted before any results were visible.
@@ -1606,27 +1585,20 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         let refreshing =
             contents && model.isSearching && bar.cloudService == nil
             && searchQuery?.sameQuery(text: text, scope: scope, contents: true, everywhere: everywhere, pattern: bar.pattern) == true
-        var pending = PendingSearchSelection()
-        var pendingAnchor: SearchAnchor?
+        var snapshot: PaneSearchState?
         if refreshing {
             discardSupersededRestoration()
-            pending = pendingSearchSelection
-            pending.remember(model)
-            // A partial batch may still lack the anchored hit or clamp its offset.
-            // Preserve that request across cancellation only for the same query.
-            pendingAnchor = searchAnchor
+            searchState.remember(searchSelection)
+            snapshot = searchState
         }
-        if searchQuery != nil || cloudSearch != nil { searchBarEditing(bar) }
+        if searchQuery != nil || cloudSearch != nil {
+            guard retireSearch(keepingRows: bar.cloudService != nil) else { return }
+        }
         if bar.cloudService != nil { return searchCloud(text, everywhere: everywhere, contents: contents) }
         discardSupersededRestoration()
-        pendingSearchSelection = pending
-        // Otherwise keep the visible position captured by discardSearchRows().
-        if let pendingAnchor { searchAnchor = pendingAnchor }
-        searchSelectionIntent = model.selectionIntentRevision
-
+        let generation = searchState.begin(restoring: snapshot, intent: model.selectionIntentRevision)
         statusBar.progress = 0.1
         searchError = nil
-        let generation = searchGeneration + 1
         if contents { list.stopTransitions() }
         #if PORPOISE_TEST_HOOKS
         weak var source: SearchRunner?
@@ -1637,7 +1609,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             #endif
             guard let self, self.searchGeneration == generation, done || !items.isEmpty, let runner = self.searchQuery else { return }
             let matches = runner.matches
-            let revision = self.searchBatchRevision
+            let version = self.searchState.version
             // Sorted off the main thread: typing and scrolling stay smooth with thousands of results.
             #if PORPOISE_TEST_HOOKS
             self.willSortSearchForTesting?(items)
@@ -1647,11 +1619,11 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 #if PORPOISE_TEST_HOOKS
                 self.beforeSearchCommitForTesting?(items)
                 #endif
-                guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                guard self.searchState.version == version else { return }
                 self.list.onCompactLayoutReady = nil
                 self.discardSupersededRestoration()
                 self.rememberSearchPosition()
-                self.searchSelectionIntent = self.model.selectionIntentRevision
+                self.searchState.trackIntent(self.model.selectionIntentRevision)
                 self.list.stopTransitions()
                 if !self.model.isSearching { self.model.showSearchView() }
                 self.model.searchMatches = matches
@@ -1659,20 +1631,21 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 #if PORPOISE_TEST_HOOKS
                 self.didSearchCommitForTesting?(items)
                 #endif
-                guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                guard self.searchState.version == version else { return }
                 self.model.whenSearchRowsReady { [weak self] in
-                    guard let self, self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+                    guard let self, self.searchState.version == version else { return }
                     self.discardSupersededRestoration()
                     if contents {
-                        self.restoringSelection { self.pendingSearchSelection.restore(in: self.model, done: done) }
+                        self.restoreSearchSelection(done: done)
+                        guard self.searchState.version == version else { return }
                     }
-                    self.searchSelectionIntent = self.model.selectionIntentRevision
+                    self.searchState.trackIntent(self.model.selectionIntentRevision)
                     self.restoreSearchPosition(done: done)
                     self.refreshListState()
                 }
             }
             // Tag sorting can deliver synchronously and supersede this batch before returning.
-            guard self.searchGeneration == generation, self.searchBatchRevision == revision else { return }
+            guard self.searchState.version == version else { return }
             self.statusBar.progress = done ? nil : 0.5
             if done {
                 let count = FileFormat.itemCount(items.count)
@@ -1705,7 +1678,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             self.statusBar.progress = 0.1
             if contents && self.model.isSearching {
                 self.discardSupersededRestoration()
-                self.pendingSearchSelection.remember(self.model)
+                self.searchState.remember(self.searchSelection)
             }
             self.discardSearchRows()
         }

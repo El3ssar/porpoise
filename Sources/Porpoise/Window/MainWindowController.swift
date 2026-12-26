@@ -236,6 +236,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
                 $0.list.needsDisplay = true
             }
         }
+        observe(ViewContainer.listingReloaded) { me, note in
+            // A restored selection may precede the matching rows and won't emit another selection change.
+            guard me.tabs.indices.contains(me.current), note.object as? ViewContainer === me.view, me.hasSelection else { return }
+            me.toolbar.updateSharingAvailability(in: me)
+        }
         observe(.hoverChanged) { me, n in
             guard me.tabs.indices.contains(me.current), let c = n.object as? ViewContainer, c === me.view else { return }
             if me.showInformation && Settings.shared.infoShowHovered {
@@ -250,21 +255,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     var allContainers: [ViewContainer] { tabs.flatMap(\.containers) }
 
     private func wireToolbar() {
-        toolbar.linkFolders.onClick = { [weak self] in self?.toggleLinkedBrowsing(nil) }
-        toolbar.back.onClick = { [weak self] in self?.view.goBack() }
-        toolbar.forward.onClick = { [weak self] in self?.view.goForward() }
-        toolbar.up.onClick = { [weak self] in self?.goUp(nil) }
         toolbar.back.menuProvider = { [weak self] in self?.historyMenu(back: true) }
         toolbar.forward.menuProvider = { [weak self] in self?.historyMenu(back: false) }
         toolbar.viewMode.onClick = { [weak self] in self?.cycleViewMode() }
         toolbar.viewMode.menuProvider = { [weak self] in self?.viewSettingsMenu() }
-        toolbar.split.onClick = { [weak self] in self?.toggleSplit(nil) }
         toolbar.split.menuProvider = { [weak self] in
             guard let self, self.tab.isSplit else { return nil }
             return self.splitMenu()
         }
-        // A toggle: with the button as sender, showSearch(_:) closes an open search bar.
-        toolbar.search.onClick = { [weak self] in self.map { $0.showSearch($0.toolbar.search) } }
         toolbar.hamburger.onClick = { [weak self] in
             guard let self else { return }
             self.hamburgerMenu().popUp(positioning: nil, at: CGPoint(x: 0, y: self.toolbar.hamburger.bounds.height + 4), in: self.toolbar.hamburger)
@@ -377,17 +375,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
             lastSyncedView = v
             refreshQuickLook()
         }
-        toolbar.back.isEnabled = v.history.canGoBack
-        toolbar.forward.isEnabled = v.history.canGoForward
-        // Same rule as goUp(_:) and its menu item.
-        toolbar.up.isEnabled = v.canGoUp
-        toolbar.viewMode.isEnabled = !v.showsAirDrop
-        toolbar.search.isEnabled = !v.showsAirDrop
+        toolbar.updateAvailability(in: self)
         toolbar.viewMode.iconName = v.showsApps ? ViewMode.icons.iconName : v.model.props.mode.iconName
         toolbar.viewMode.toolTip = v.showsApps ? "App Library — Choose a File View" : "Change View Mode"
         toolbar.viewMode.setAccessibilityLabel(v.showsApps ? "App Library, choose a file view" : "Change View Mode")
-        toolbar.linkFolders.isToggled = t.linkedRoots != nil
-        toolbar.linkFolders.iconName = t.missingCounterpart == nil ? "insert-link" : "edit-unlink"
+        toolbar.updateLinkedBrowsing(linked: t.linkedRoots != nil, missingCounterpart: t.missingCounterpart != nil)
         for (index, navigator) in t.navigators.enumerated() {
             navigator.missingTail = t.missingCounterpart != nil && (index == 1) == t.missingOnRight
             if let roots = t.linkedRoots {

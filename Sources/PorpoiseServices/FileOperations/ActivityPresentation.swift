@@ -2,6 +2,8 @@ import Foundation
 import PorpoiseCore
 
 extension Activity {
+    public var hasTransferFailures: Bool { state == .failed || !errors.isEmpty || verification?.ok == false }
+
     /// Local Undo and recovery checks have their own records. Replaying their
     /// source URLs as a fresh transfer would bypass those records.
     public var requiresReviewBeforeRetry: Bool {
@@ -17,29 +19,39 @@ public struct ActivityPresentation {
     public let title: String
     public let detailLine: String
     /// The current network, power or transfer wait, without repeated progress amounts.
-    public let notice: String?
+    public var notice: String? { transfer.notice }
+    public let transfer: TransferSummary
+    public let compactStatus: String
+    public let progressActions: [ActivityAction]
     public let actions: [ActivityAction]
-    public let fraction: Double
+    public var fraction: Double { transfer.fraction }
     public let hasFailures: Bool
     public let showsProgress: Bool
-    public let isIndeterminate: Bool
+    public var isIndeterminate: Bool { transfer.isIndeterminate }
     public let isPaused: Bool
     public var compactAction: ActivityAction? { actions.first { $0 == .failures } ?? actions.first { $0 == .pause || $0 == .resume || $0 == .retry } }
 
     public init(_ activity: Activity) {
         title = Self.title(of: activity)
-        notice = activity.environmentNotice ?? activity.transferWait ?? activity.notice
-        detailLine = (activity.state == .completed ? Self.summary(activity) : Self.status(of: activity))
-            .replacingOccurrences(of: " — ", with: " · ")
-        actions = Self.actions(for: activity)
-        fraction = min(1, max(0, activity.fraction))
-        hasFailures = activity.state == .failed || !activity.errors.isEmpty || activity.verification?.ok == false
+        transfer = activity.transferSummary
+        let hasFailures = activity.hasTransferFailures
+        self.hasFailures = hasFailures
+        if activity.state == .completed {
+            detailLine = Self.summary(activity).replacingOccurrences(of: " — ", with: " · ")
+            compactStatus = hasFailures ? "Completed with errors" : "Completed"
+        } else {
+            let status = Self.status(of: activity, transfer: transfer)
+            detailLine = status.detail.replacingOccurrences(of: " — ", with: " · ")
+            compactStatus = status.compact
+        }
+        let actions = Self.actions(for: activity)
+        self.actions = actions
+        // The progress card also offers manual recovery of interrupted work,
+        // unless its sources must first go through Undo or journal review.
+        var offered = hasFailures && !actions.contains(.failures) ? [.failures] + actions : actions
+        if activity.state == .interrupted && !activity.requiresReviewBeforeRetry { offered.insert(.retry, at: 0) }
+        progressActions = offered
         showsProgress = activity.state.isActive || activity.state == .queued
-        isIndeterminate =
-            !activity.state.isEnded
-            && (activity.transferWait != nil || activity.progress?.phase == .preparing || activity.progress?.phase == .verifying
-                || (activity.fraction <= 0 && activity.state.isActive)
-                || activity.state == .queued)
         isPaused = activity.state == .paused
     }
 
@@ -50,7 +62,7 @@ public struct ActivityPresentation {
             total > 0
             ? activities.reduce(0.0) { $0 + Double($1.progress?.doneBytes ?? 0) } / total
             : activities.reduce(0.0) { $0 + $1.fraction } / Double(activities.count)
-        return min(activities.contains(where: \.pendingTransfer) ? 0.99 : 1, max(0, fraction))
+        return min(activities.contains(where: \.unconfirmedTransfer) ? 0.99 : 1, max(0, fraction))
     }
 
     public static func quotedRange(in title: String) -> NSRange? {
@@ -106,48 +118,56 @@ public struct ActivityPresentation {
     }
 
     static func status(of a: Activity) -> String {
-        if a.state != .completed, let outcome = localOutcome(a) { return outcome }
-        let progress = a.progress, state = a.state, rate = a.rate, notice = a.environmentNotice ?? a.notice, errors = a.errors
-        let verification = a.verification, comparisonMethodTitle = a.comparisonMethodTitle
-        let p = progress
+        status(of: a, transfer: a.transferSummary).detail
+    }
+
+    /// Resolve both labels from one state transition. The compact line omits
+    /// amounts and preflight text already shown elsewhere on the card.
+    private static func status(of a: Activity, transfer: TransferSummary) -> (detail: String, compact: String) {
+        let state = a.state, errors = a.errors, p = a.progress
+        if state != .completed, let outcome = localOutcome(a) { return (outcome, state.rawValue.capitalized) }
         let amounts = p.map { $0.totalBytes > 0 ? "\(FileFormat.size($0.doneBytes)) of \(FileFormat.size($0.totalBytes))" : "" } ?? ""
         switch state {
-        case .queued: return "Waiting for other operations to finish"
-        case .paused: return ["Paused", amounts].filter { !$0.isEmpty }.joined(separator: " — ")
-        case .waiting: return "Waiting for your answer"
-        case .verifying: return "Verifying the copies…"
+        case .queued: return ("Waiting for other operations to finish", "Queued")
+        case .paused: return (["Paused", amounts].filter { !$0.isEmpty }.joined(separator: " — "), "Paused")
+        case .waiting: return ("Waiting for your answer", "Waiting for your answer")
+        case .verifying: return ("Verifying the copies…", "Verifying…")
         case .running:
-            if let notice = a.environmentNotice { return notice }
-            if let wait = a.transferWait { return wait }
+            if let wait = transfer.wait { return (wait, wait) }
+            let message = transfer.notice.flatMap { $0 == a.transferNoticeText ? nil : $0 }
             if let p, p.phase == .preparing {
-                return
+                let detail =
                     "Preparing… \(FileFormat.count(p.totalFiles)) \(p.totalFiles == 1 ? "file" : "files") · \(FileFormat.count(p.totalFolders)) \(p.totalFolders == 1 ? "folder" : "folders") · \(FileFormat.size(p.totalBytes))"
+                return (detail, message ?? "Preparing…")
             }
             if let p, p.phase == .verifying {
-                return "Verifying move… \(FileFormat.size(p.verifiedBytes)) checked"
+                return ("Verifying move… \(FileFormat.size(p.verifiedBytes)) checked", message ?? "Verifying move…")
             }
             var parts: [String] = []
-            if let notice { parts.append(notice) }
+            if let notice = transfer.notice { parts.append(notice) }
             if let p, p.totalFiles > 0 {
                 parts.append("\(FileFormat.count(p.doneFiles)) of \(FileFormat.count(p.totalFiles)) \(p.totalFiles == 1 ? "file" : "files")")
             }
             if !amounts.isEmpty { parts.append(amounts) }
-            if notice == nil, rate.hasSpeedEstimate { parts.append(rate.speedText) }
-            if notice == nil, let p, p.totalBytes > 0 || p.totalFiles > 0 { parts.append(rate.timeLeftText) }
-            return parts.joined(separator: " — ")
+            if let speed = transfer.speedText { parts.append(speed) }
+            if let eta = transfer.timeLeftText, let p, p.totalBytes > 0 || p.totalFiles > 0 { parts.append(eta) }
+            let detail = parts.joined(separator: " — ")
+            let compact = message ?? [transfer.speedText, transfer.timeLeftText].compactMap { $0 }.joined(separator: " · ")
+            return (detail, compact.isEmpty ? detail : compact)
         case .completed:
             let base = errors.isEmpty ? "Done" : "Done, with \(FileFormat.count(errors.count)) \(errors.count == 1 ? "error" : "errors")"
+            let comparisonMethodTitle = a.comparisonMethodTitle
             var summary: [String] = []
             if a.control.excludedCount > 0 { summary.append("Excluded \(a.control.excludedCount) items") }
             if let p, p.replacedItems > 0 { summary.append("Replaced \(FileFormat.count(p.replacedItems))") }
             if let p, p.skippedIdenticalItems > 0 {
                 summary.append("Skipped \(FileFormat.count(p.skippedIdenticalItems)) identical (\(comparisonMethodTitle))")
             }
-            return [([base] + summary).joined(separator: " · "), verification?.summary].compactMap { $0 }.joined(separator: ". ")
-        case .failed: return errors.first ?? "Failed"
+            return ([([base] + summary).joined(separator: " · "), a.verification?.summary].compactMap { $0 }.joined(separator: ". "), "Completed")
+        case .failed: return (errors.first ?? "Failed", "Failed")
         case .cancelled:
-            return errors.first ?? ((p?.retainedCopies ?? 0) > 0 ? "Cancelled — copy complete; original kept" : "Cancelled")
-        case .interrupted: return "Interrupted. Review remaining work before retrying."
+            return (errors.first ?? ((p?.retainedCopies ?? 0) > 0 ? "Cancelled — copy complete; original kept" : "Cancelled"), "Cancelled")
+        case .interrupted: return ("Interrupted. Review remaining work before retrying.", "Interrupted")
         }
     }
 

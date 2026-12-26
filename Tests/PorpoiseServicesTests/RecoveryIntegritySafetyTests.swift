@@ -29,6 +29,81 @@ struct RecoveryIntegritySafetyTests {
         var errorDescription: String? { "the disk is full" }
     }
 
+    @Test(arguments: [FileOperationKind.copy, .move, .delete])
+    func failedBaselineStopsBeforeMutatingAnything(_ kind: FileOperationKind) async throws {
+        let source = try s.folder("src/folder")
+        try s.file("src/folder/file", "before")
+        let folder = try s.folder("dst")
+        if kind == .copy { try s.file("dst/folder/file", "keep") }
+        c.volumeRoots = { [] }
+        c.journals.writeFault = { _ in throw WriteFailure() }
+        var completions = [[URL]](), receipts = [[URL: URL]]()
+        c.runWithMoveReceipts(
+            kind, [source], to: kind == .delete ? nil : folder, window: nil,
+            moved: { receipts.append($0) }, done: { completions.append($0) })
+        await ui.nextJobFinished()
+        #expect(completions == [[]] && receipts == [[:]])
+        #expect(c.activities.last?.state == .interrupted && c.activities.last?.requiresReviewBeforeRetry == true)
+        #expect(ui.errors.contains { $0.contains("save recovery information") })
+        #expect(s.read("src/folder/file") == "before")
+        if kind == .copy { #expect(s.read("dst/folder/file") == "keep") } else { #expect(s.listing("dst").isEmpty) }
+    }
+
+    @Test func reviewedTrashKeepsItsOwnReceiptsAndSettlesOnce() async throws {
+        let scratch = try Scratch(physical: true)
+        let src = try scratch.file("file", "protected")
+        let receipt = scratch.path("receipt")
+        c.volumeRoots = { [] }
+        c.prepareJob = { job in
+            job.trashItem = { url in
+                try FileManager.default.moveItem(at: url, to: receipt)
+                return receipt
+            }
+        }
+        c.journals.writeFault = { _ in throw WriteFailure() }
+        var completions = [[URL]]()
+        let review = try ReviewedTrash(ReviewedTrash.Items([src]))
+        c.runWithMoveReceipts(.trash, [src], window: nil, reviewedTrash: review, moved: nil, done: { completions.append($0) })
+        await ui.nextJobFinished()
+        #expect(completions == [[src]])
+        #expect(scratch.read("receipt") == "protected" && ui.errors.isEmpty)
+    }
+
+    @Test func failedPlacementCheckpointKeepsTheOriginalAndPublishedCopy() async throws {
+        let src = try s.file("src/file", "protected")
+        let dst = try s.folder("dst")
+        c.volumeRoots = { [] }
+        c.transferProbe.crossVolume = { _, _ in true }
+        c.transferProbe.supportsMetadata = { _ in true }
+        c.journals.eventWriteFault = { _, data in
+            if String(decoding: data, as: UTF8.self).contains("\"placed\"") { throw WriteFailure() }
+        }
+        let results = try await c.perform(.move, [src], to: dst)
+        #expect(results.isEmpty)
+        #expect(c.activities.last?.state == .interrupted)
+        #expect(ui.errors.contains { $0.contains("save recovery information") })
+        #expect(s.read("src/file") == "protected" && s.read("dst/file") == "protected")
+        #expect(c.journals.all().first?.items.first?.state == .started)
+    }
+
+    @Test func damagedRecordBeforeValidCheckpointIsReviewOnly() throws {
+        let src = try s.file("src/file", "protected")
+        let journal = JobJournal(id: UUID(), kind: .delete, sources: [src], destination: nil)
+        try c.journals.persist(journal)
+        let path = s.path("journals/\(journal.id.uuidString).events.jsonl")
+        let bytes = Data("invalid\n{\"event\":{\"finished\":{\"index\":0,\"outcome\":\"done\"}}}\n".utf8)
+        try bytes.write(to: path)
+        let plan = try #require(c.recoveryPlans().first)
+        #expect(!plan.canResume && plan.isDeferred && plan.notes.contains { $0.contains("damaged") })
+        #expect(!c.journals.record(.finished(index: 0, outcome: .done), id: journal.id))
+        #expect(try Data(contentsOf: path) == bytes)
+        c.discard(plan)
+        #expect(c.journals.all().count == 1)
+        c.discard(plan, confirmDeferred: true)
+        #expect(c.journals.all().isEmpty)
+        #expect(s.read("src/file") == "protected")
+    }
+
     /// A journal as an interrupted copy of `src` leaves it: `offset` good bytes of it in `staging`.
     private func interruptedCopy(_ src: URL, to dst: URL, staging: URL, offset: Int) throws -> JobJournal {
         try Data(contentsOf: src).prefix(offset).write(to: staging)

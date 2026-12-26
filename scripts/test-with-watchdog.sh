@@ -170,10 +170,12 @@ if ((alone)); then
         save_profile isolated
     fi
     set -- "$@" --skip "$timing"
-    # The 2 GiB cases measure the process footprint. Run the exact tests in
-    # isolation with shipping optimization before excluding their debug copies.
+    # Run the 2 GiB cases with shipping optimization. Full CI requires the
+    # separate stream-scale job. Local runs keep the same checks inline.
     if [[ "${PORPOISE_ISOLATE_STREAM:-0}" == 1 ]]; then
-        "$here/test-stream-scale.sh" || exit 1
+        if [[ "${PORPOISE_STREAM_GATE:-}" != separate ]]; then
+            "$here/test-stream-scale.sh" || exit 1
+        fi
         # ICU reports millions of progress callbacks on the long-line tests.
         # Measure the unchanged one-second deadline in the same optimized build.
         set -- "$@" --skip 'StreamedTextTests/(generatedLogPastSigned32BitOffset|unanchoredPatternsOnLongLines)'

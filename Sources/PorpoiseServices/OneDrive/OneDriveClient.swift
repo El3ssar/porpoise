@@ -16,7 +16,7 @@ public final class OneDriveClient: @unchecked Sendable {
     public let directory: URL
     /// How the pause before a retry is spent (`CloudAuthorizedClient.defaultWait`; tests record it instead).
     let retryWait: @Sendable (TimeInterval) async throws -> Void
-    let links = OneDriveLinks()
+    let links = CloudDownloadLinks()
     private let lock = NSLock()
     private var offline = false
     private var source: OneDriveContentSource?

@@ -73,6 +73,63 @@ struct ActivityPresentationTests {
         #expect(local.fraction == 1 && !ActivityPresentation(local).isIndeterminate)
     }
 
+    @Test func transferCardAndStatusShareOneSnapshotAcrossWaitAndLateFailure() {
+        let a = activity()
+        let job = FileJob(kind: .copy, sources: a.sources, destinationFolder: a.destination)
+        let local = Activity(kind: .copy, sources: a.sources, destination: a.destination, job: job)
+        local.progress?.totalBytes = 512
+        local.progress?.doneBytes = 512
+        local.state = .running
+        let pending = ActivityPresentation(local)
+        #expect(pending.detailLine == "Finishing…" && pending.compactStatus == pending.detailLine)
+        #expect(pending.isIndeterminate && pending.transfer.timeLeftText == nil)
+
+        local.environmentNotice = "Waiting for power"
+        let waiting = ActivityPresentation(local)
+        #expect(waiting.compactStatus == "Waiting for power" && waiting.detailLine == waiting.compactStatus)
+        local.state = .waiting
+        #expect(ActivityPresentation(local).compactStatus == "Waiting for your answer")
+        local.state = .paused
+        #expect(ActivityPresentation(local).compactStatus == "Paused")
+        local.environmentNotice = nil
+        local.state = .completed
+        local.errors = ["Could not publish the staged file"]
+        let ended = ActivityPresentation(local)
+        #expect(!ended.isIndeterminate && ended.fraction < 1)
+        #expect(ended.progressActions.contains(.failures) && ended.compactStatus == "Completed with errors")
+        #expect(ended.detailLine.contains(local.errors[0]))
+        #expect(pending.isIndeterminate && pending.compactStatus == "Finishing…")
+    }
+
+    @Test func remotePublicationNeedsConfirmedSuccessBeforeShowingFullProgress() {
+        let remote = activity(destination: URL(string: "sftp://fixture.invalid/target")!)
+        remote.progress?.totalBytes = 100
+        remote.progress?.doneBytes = 100
+        for state: Activity.State in [.running, .paused, .waiting, .verifying, .interrupted, .cancelled, .failed] {
+            remote.state = state
+            #expect(remote.fraction == 0.99)
+            #expect(ActivityPresentation.aggregateFraction([remote]) == 0.99)
+            #expect(remote.transferSummary.fraction == 0.99)
+            #expect(remote.transferSummary.doneBytes == 100)
+        }
+        remote.errors = ["Upload could not be committed"]
+        remote.state = .completed
+        #expect(ActivityPresentation(remote).fraction == 0.99)
+        remote.errors = []
+        #expect(ActivityPresentation(remote).fraction == 1)
+    }
+
+    @Test func progressActionsRespectReviewEvenWhenInterrupted() {
+        let a = activity()
+        a.state = .interrupted
+        #expect(ActivityPresentation(a).progressActions == [.retry, .reveal])
+        a.retryUnsafe = true
+        a.errors = ["Review the remaining items"]
+        #expect(ActivityPresentation(a).progressActions == [.failures])
+        a.state = .failed
+        #expect(ActivityPresentation(a).progressActions == [.failures])
+    }
+
     @Test func lifecycleHasOneTypedActionPolicy() {
         let a = activity()
         a.progress?.totalBytes = 1024; a.progress?.doneBytes = 128
@@ -193,6 +250,8 @@ struct ActivityPresentationTests {
         b.progress?.totalBytes = Int64.max; b.progress?.doneBytes = Int64.max / 2
         #expect(abs(ActivityPresentation.aggregateFraction([a, b]) - 0.5) < 0.00001)
         a.progress?.totalBytes = 1; a.progress?.doneBytes = 2
+        #expect(ActivityPresentation.aggregateFraction([a]) < 1 && ActivityPresentation(a).fraction < 1)
+        a.state = .completed
         #expect(ActivityPresentation.aggregateFraction([a]) == 1 && ActivityPresentation(a).fraction == 1)
     }
 

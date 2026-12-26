@@ -10,12 +10,13 @@ import QuickLookThumbnailing
 final class InformationPanel: NSView, ThumbnailOwner {
     private let preview = PreviewImageView()
     let codePreview = CodePreviewView(frame: .zero)
-    private var codeCleanup: URL?
+    private let codeSource = PreviewSource.Session()
     private let previewSpinner = NSProgressIndicator()
     private var shareEpoch: UInt64?
     let previewStatus = NSTextField(wrappingLabelWithString: "")
     private var playbackSession: CloudPlaybackSession?
-    private var drivePreview: Task<Void, Never>?
+    private var imagePreviewTask: Task<Void, Never>?
+    private var imageRequest: UUID?
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let grid = NSStackView()
     private let detailsScroll = NSScrollView()
@@ -130,8 +131,7 @@ final class InformationPanel: NSView, ThumbnailOwner {
         playerWork?.cancel()
         hoverWork?.cancel()
         detailWork?.cancel()
-        drivePreview?.cancel()
-        if let codeCleanup { try? FileManager.default.removeItem(at: codeCleanup) }
+        imagePreviewTask?.cancel()
     }
 
     override func draw(_ dirty: NSRect) {}
@@ -423,7 +423,7 @@ final class InformationPanel: NSView, ThumbnailOwner {
     /// Nothing to show.
     private func clear() {
         stopPlayer()
-        drivePreview?.cancel(); drivePreview = nil
+        cancelImagePreview()
         previewStatus.stringValue = ""
         previewStatus.toolTip = nil
         previewSpinner.stopAnimation(nil)
@@ -495,7 +495,7 @@ final class InformationPanel: NSView, ThumbnailOwner {
     }
 
     private func showSummary(of urls: [URL]) {
-        drivePreview?.cancel(); drivePreview = nil
+        cancelImagePreview()
         previewStatus.stringValue = ""
         previewSpinner.stopAnimation(nil)
         preview.image = Icons.shared.image("document-multiple", size: 128) ?? Icons.shared.image("folder", size: 128)
@@ -515,8 +515,15 @@ final class InformationPanel: NSView, ThumbnailOwner {
         addRow("Size:", FileFormat.size(files.reduce(Int64(0)) { $0 + $1.size }))
     }
 
+    private func cancelImagePreview() {
+        imageRequest = nil
+        imagePreviewTask?.cancel()
+        imagePreviewTask = nil
+        previewStatus.toolTip = nil
+    }
+
     private func showPreview(of item: FileItem, allowsCode: Bool = true) {
-        drivePreview?.cancel(); drivePreview = nil
+        cancelImagePreview()
         previewStatus.stringValue = ""
         previewSpinner.stopAnimation(nil)
         let big = Self.previewSize
@@ -535,10 +542,22 @@ final class InformationPanel: NSView, ThumbnailOwner {
         if PreviewSource.isProgressive(item.url), item.utType?.conforms(to: .audiovisualContent) != true {
             previewSpinner.startAnimation(nil)
             previewStatus.stringValue = "Loading preview…"
-            drivePreview = Task { @MainActor [weak self] in
+            // Progress may already be queued on the main actor when a request finishes,
+            // or when the same URL is refreshed. Only the live request may update the panel.
+            let requestID = UUID()
+            imageRequest = requestID
+            imagePreviewTask = Task { @MainActor [weak self] in
+                defer {
+                    if self?.imageRequest == requestID {
+                        self?.imageRequest = nil
+                        self?.imagePreviewTask = nil
+                    }
+                }
                 do {
-                    let paint: (URL) async throws -> Void = { [weak self] local in
+                    try Task.checkCancellation()
+                    let paint: @MainActor (URL) async throws -> Void = { [weak self] local in
                         try Task.checkCancellation()
+                        guard self?.imageRequest == requestID else { throw CancellationError() }
                         let image: NSImage?
                         if let loaded = NSImage(contentsOf: local) {
                             image = loaded
@@ -551,23 +570,23 @@ final class InformationPanel: NSView, ThumbnailOwner {
                                 }
                             }
                         }
-                        guard !Task.isCancelled, let self, self.shownURLs == [item.url] else { return }
+                        guard !Task.isCancelled, let self, self.imageRequest == requestID, self.shownURLs == [item.url] else { return }
                         if let image {
                             self.preview.image = local.pathExtension == "pdf" ? Thumbnails.paperPreview(image) : image
                             self.preview.isPicture = true
                         }
                     }
                     let context = CloudTransferContext(progress: { [weak self] bytes, total in
-                        Task { @MainActor in
-                            guard let self, self.shownURLs == [item.url] else { return }
+                        Task { @MainActor [weak self] in
+                            guard let self, self.imageRequest == requestID, self.shownURLs == [item.url] else { return }
                             self.previewStatus.stringValue = total > 0 ? "Loading \(min(100, bytes * 100 / total))%" : "Loading preview…"
                         }
                     })
                     try await PreviewSource.progressive(item.url, context: context, onPreview: paint)
-                    guard !Task.isCancelled, let self, self.shownURLs == [item.url] else { return }
+                    guard !Task.isCancelled, let self, self.imageRequest == requestID, self.shownURLs == [item.url] else { return }
                     self.previewSpinner.stopAnimation(nil); self.previewStatus.stringValue = ""
                 } catch {
-                    guard !Task.isCancelled, let self, self.shownURLs == [item.url] else { return }
+                    guard !Task.isCancelled, let self, self.imageRequest == requestID, self.shownURLs == [item.url] else { return }
                     self.previewSpinner.stopAnimation(nil); self.previewStatus.stringValue = "Preview unavailable"
                     self.previewStatus.toolTip = error.localizedDescription
                 }
@@ -587,10 +606,9 @@ final class InformationPanel: NSView, ThumbnailOwner {
         codePreview.onCompletion = nil
         codePreview.isHidden = true
         preview.isHidden = false
+        codeSource.cancel()
         needsLayout = true
         onPreviewLayoutChange?()
-        if let codeCleanup { try? FileManager.default.removeItem(at: codeCleanup) }
-        codeCleanup = nil
     }
 
     private func showCodePreview(_ item: FileItem) {
@@ -606,29 +624,15 @@ final class InformationPanel: NSView, ThumbnailOwner {
         preview.isHidden = true
         needsLayout = true
         onPreviewLayoutChange?()
-        if item.url.isFileURL { codePreview.load(item.url, filename: item.name); return }
-        drivePreview = Task { @MainActor [weak self] in
-            do {
-                if item.url.scheme == "archive" {
-                    let local = try await ArchiveBrowser.localCopy(item.url)
-                    guard let self, !Task.isCancelled, self.shownURLs == [item.url] else { return }
-                    self.codePreview.load(local, filename: item.name)
-                } else if PreviewSource.isProgressive(item.url) {
-                    try await PreviewSource.progressive(item.url, context: .init()) { [weak self] local in
-                        guard let self, !Task.isCancelled, self.shownURLs == [item.url] else { throw CancellationError() }
-                        self.codePreview.load(local, filename: item.name)
-                    }
-                } else {
-                    let local = try await PreviewSource.localFile(for: item.url, thumbnail: false)
-                    guard let self, !Task.isCancelled, self.shownURLs == [item.url] else {
-                        if let cleanup = local.cleanup { try? FileManager.default.removeItem(at: cleanup) }
-                        return
-                    }
-                    self.codeCleanup = local.cleanup
-                    self.codePreview.load(local.file, filename: item.name)
-                }
-            } catch {
-                guard let self, !Task.isCancelled, self.shownURLs == [item.url] else { return }
+        codeSource.load(item.url) { [weak self] result in
+            guard let self, self.shownURLs == [item.url] else { return }
+            guard let epoch = self.shareEpoch, FileOperationsController.shareReadGeneration(item.url) == epoch else {
+                return self.showOfflineShare()
+            }
+            switch result {
+            case .success(let local):
+                self.codePreview.load(local, filename: item.name)
+            case .failure:
                 self.clearCodePreview()
                 self.previewStatus.stringValue = "Preview unavailable"
             }

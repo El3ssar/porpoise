@@ -356,11 +356,12 @@ final class FileOperationsDialogs: FileOperationsUI {
             guard FileOperationsController.shared.activities.contains(where: { $0 === activity }), activity.state == .completed
             else { return }
             let owner = (activity.originWindow as? NSWindow)?.windowController as? MainWindowController
-            owner?.view.statusBar.showMessage(ActivityPresentation.summary(activity), duration: 4)
+            let outcome = ActivityPresentation.summary(activity)
+            owner?.view.statusBar.showMessage(outcome, duration: 4)
             guard let announcementTarget = owner?.window ?? NSApp else { return }
             NSAccessibility.post(
                 element: announcementTarget, notification: .announcementRequested,
-                userInfo: [.announcement: activity.title + ". " + activity.statusText, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                userInfo: [.announcement: activity.title + ". " + outcome, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
 

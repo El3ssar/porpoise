@@ -16,8 +16,8 @@ import sys
 import zipfile
 
 DOC_FILES = {'CHANGELOG.md', 'CONTRIBUTING.md'}
-GATES = {'tests', 'shipping-build', 'performance-budgets', 'ui-acceptance'}
-GATE_JOBS = {'tests', 'shipping-build', 'performance-budgets / compare', 'ui-acceptance / ui-acceptance', 'build-and-test'}
+GATES = {'tests', 'filename-scale', 'stream-scale', 'shipping-build', 'performance-budgets', 'ui-acceptance'}
+GATE_JOBS = {'tests', 'filename-scale', 'stream-scale', 'shipping-build', 'performance-budgets / compare', 'ui-acceptance / ui-acceptance', 'build-and-test'}
 
 
 def documentation(path):

@@ -8,6 +8,46 @@ import Testing
 
 @Suite(.serialized)
 struct FilePublicationTests {
+    @Test func failedExportKeepsOriginalAndRemovesPartialOutput() throws {
+        let s = try Scratch(), target = try s.file("report.json", "original")
+        #expect(throws: POSIXError(.ENOSPC)) {
+            try FilePublication.saveRegularFile(at: target) { output in
+                try output.write(contentsOf: Data("partial".utf8))
+                throw POSIXError(.ENOSPC)
+            }
+        }
+        #expect(s.read("report.json") == "original")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.url.path) == ["report.json"])
+    }
+
+    @Test(arguments: [false, true])
+    func exportNeverReplacesANewArrival(_ existed: Bool) throws {
+        let s = try Scratch(), target = s.path("report.json")
+        if existed { try s.file("report.json", "original") }
+        #expect(throws: (any Error).self) {
+            try FilePublication.saveRegularFile(at: target) { output in
+                try output.write(contentsOf: Data("report".utf8))
+                try Data("new arrival".utf8).write(to: target, options: .atomic)
+            }
+        }
+        #expect(s.read("report.json") == "new arrival")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.url.path) == ["report.json"])
+    }
+
+    @Test func exportRejectsEditsToTheOriginalInode() throws {
+        let s = try Scratch(), target = try s.file("report.json", "original")
+        #expect(throws: (any Error).self) {
+            try FilePublication.saveRegularFile(at: target) { output in
+                try output.write(contentsOf: Data("report".utf8))
+                let editor = try FileHandle(forWritingTo: target)
+                try editor.write(contentsOf: Data("edited in place".utf8))
+                try editor.close()
+            }
+        }
+        #expect(s.read("report.json") == "edited in place")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.url.path) == ["report.json"])
+    }
+
     @Test func apfsPublicationUsesItsNativeRenameCapabilities() throws {
         let s = try Scratch(), disk = try DiskImage(in: s)
         let incoming = disk.volume.appendingPathComponent("incoming"), target = disk.volume.appendingPathComponent("target")
@@ -29,6 +69,21 @@ struct FilePublicationTests {
     @Test(arguments: ["ExFAT", "MS-DOS FAT32"])
     func copyMoveAndReplaceOnScratchVolumes(_ fileSystem: String) throws {
         let s = try Scratch(), disk = try DiskImage(name: "PPPUB", megabytes: 64, fileSystem: fileSystem, in: s)
+        // First allocation can change the initially empty staging file's identity.
+        let report = disk.volume.appendingPathComponent("report.json")
+        for value in ["first", "replacement"] {
+            try FilePublication.saveRegularFile(at: report) { try $0.write(contentsOf: Data(value.utf8)) }
+            #expect(try Data(contentsOf: report) == Data(value.utf8))
+        }
+        #expect(throws: POSIXError(.ENOSPC)) {
+            try FilePublication.saveRegularFile(at: report) { output in
+                try output.write(contentsOf: Data("partial".utf8))
+                throw POSIXError(.ENOSPC)
+            }
+        }
+        #expect(try Data(contentsOf: report) == Data("replacement".utf8))
+        #expect(try CopyVerification.directoryNames(disk.volume.path).filter { $0.hasPrefix(".porpoise-export-") }.isEmpty)
+
         let file = try s.file("file", "first")
         let tree = try s.folder("tree")
         let child = try s.file("tree/sub/child", "tree bytes")

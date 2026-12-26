@@ -178,6 +178,7 @@ sys.exit(scenario.get('status', 0))
         env.pop('PORPOISE_DENY_KEYCHAIN_DYLIB', None)
         env.pop('PORPOISE_TEST_PARALLELISM', None)
         env.pop('PORPOISE_BUILD_JOBS', None)
+        env.pop('PORPOISE_STREAM_GATE', None)
         env.update(environment or {})
         return subprocess.run(['bash', str(self.root / 'test-with-watchdog.sh'), *arguments],
                               cwd=self.root, env=env, capture_output=True, text=True, timeout=20)
@@ -310,6 +311,15 @@ sys.exit(scenario.get('status', 0))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('Test completion verified:'), 3)
             self.assertEqual((self.root / 'default.profdata').read_text(), 'LocalIndexPolicyTestsButtonsMath')
+
+        # Only the CI invocation backed by the independent required job can
+        # omit a local optimized build. Inline failures must still fail closed.
+        scale.write_text('#!/bin/sh\nexit 1\n')
+        for mode, expected in [('', 1), ('separate', 0)]:
+            result = self.watchdog({'output': run_output('Buttons', 1), 'split': True},
+                                   arguments=('--enable-code-coverage',),
+                                   environment={'PORPOISE_ISOLATE_STREAM': '1', 'PORPOISE_STREAM_GATE': mode})
+            self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_discovery_failure_is_not_a_green_run(self):
         result = self.watchdog({'output': run_output('Buttons', 1), 'discovery_status': 2})

@@ -37,7 +37,7 @@ let oneDriveChunk = 32 * 320 * 1024
 extension OneDriveClient {
     /// A pre-authenticated download URL for `item` at its revision. It's a bearer capability: kept in memory only.
     func downloadLink(_ item: OneDriveItem, renew: Bool = false) async throws -> URL {
-        let key = item.id + "\n" + (item.revision ?? "")
+        let key = CloudDownloadLinks.Key(id: item.id, revision: item.revision, size: item.size, checksum: item.quickXorHash)
         if !renew, let cached = links.url(key) { return cached }
         struct Linked: Decodable {
             var url: String?
@@ -53,46 +53,18 @@ extension OneDriveClient {
         else { throw OneDriveError.invalidResponse }
         links.keep(url, for: key); return url
     }
-    /// Exact byte ranges for the shared range engine and the streaming proxy, from the download URL without the bearer.
-    /// An expired URL is fetched again once; a changed revision never reads.
-    func stream(_ item: OneDriveItem, range: Range<Int64>, receive: @escaping CloudRangeDownload.Receive) async throws -> HTTPURLResponse {
-        guard item.canDownload, let total = item.size, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total else {
-            throw OneDriveError.invalidResponse
-        }
-        do {
-            var link = try await downloadLink(item), renewed = false, attempt = 0
-            while true {
-                try Task.checkCancellation()
-                var request = URLRequest(url: link)
-                request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
-                var delivered = false
-                let response = try await http.stream(request) { bytes, head in
-                    guard head.statusCode == 206 else { return }
-                    delivered = true; try await receive(bytes, head)
-                }
-                if response.statusCode == 206 { reached(nil); return response }
-                if [401, 403, 404, 410].contains(response.statusCode), !renewed {
-                    renewed = true; link = try await downloadLink(item, renew: true); continue
-                }
-                attempt += 1
-                guard !delivered, [429, 500, 502, 503, 504].contains(response.statusCode), attempt < 4 else {
-                    throw response.statusCode == 200 ? OneDriveError.invalidResponse : OneDriveError.http(response.statusCode)
-                }
-                try await Task.sleep(nanoseconds: UInt64(CloudAuthorizedClient.delay(response, attempt: attempt - 1) * 1_000_000_000))
-            }
-        } catch { reached(error); throw error }
+
+    private func signedRange(_ item: OneDriveItem) -> CloudSignedRange {
+        CloudSignedRange(
+            http: http, total: item.canDownload ? item.size : nil,
+            invalidResponse: OneDriveError.invalidResponse, httpError: { OneDriveError.http($0) },
+            resolve: { try await self.downloadLink(item, renew: $0) }, wait: retryWait, reached: { self.reached($0) })
     }
+
     public func readRange(_ item: OneDriveItem, range: Range<Int64>) async throws -> Data {
-        guard range.count <= 1 << 20 else { throw OneDriveError.invalidResponse }
-        var output = Data()
-        let response = try await stream(item, range: range) { bytes, response in
-            guard response.value(forHTTPHeaderField: "Content-Range") == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(item.size!)",
-                output.count + bytes.count <= range.count
-            else { throw OneDriveError.invalidResponse }
-            output.append(bytes)
-        }
-        guard response.statusCode == 206, output.count == range.count else { throw OneDriveError.invalidResponse }; return output
+        try await signedRange(item).read(range)
     }
+
     public func streamingPreview(_ item: OneDriveItem, contentType: String) throws -> CloudStreamingPreview {
         guard item.canDownload, let size = item.size, item.revision != nil else { throw OneDriveError.invalidLocation }
         return try CloudStreamingPreview(size: size, contentType: contentType) { [weak self] range in
@@ -120,7 +92,7 @@ extension OneDriveClient {
                 },
                 fetch: { range, receive in
                     guard let range else { throw OneDriveError.invalidResponse }
-                    return try await self.stream(item, range: range, receive: receive)
+                    return try await self.signedRange(item).stream(range, receive: receive)
                 },
                 verify: {
                     let fresh = try await self.metadata(item.id)
@@ -247,18 +219,6 @@ extension OneDriveClient {
             try journal.save(record)
         }
         throw OneDriveError.uncertain
-    }
-}
-
-/// Download URLs by item and revision, for a few minutes (Graph's last about an hour). Memory only.
-final class OneDriveLinks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var links: [String: (URL, Date)] = [:]
-    func url(_ key: String) -> URL? { lock.withLock { links[key].flatMap { $0.1 > Date() ? $0.0 : nil } } }
-    func keep(_ url: URL, for key: String) {
-        lock.withLock {
-            links = links.filter { $0.value.1 > Date() }; links[key] = (url, Date().addingTimeInterval(600))
-        }
     }
 }
 

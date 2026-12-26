@@ -21,7 +21,7 @@ def step(workflow, name):
 
 class ProfileTests(unittest.TestCase):
     def aggregate(self, **changes):
-        values = dict(PROFILE='full', PROOF='false', PROOF_STATUS='success', TESTS='success',
+        values = dict(PROFILE='full', PROOF='false', PROOF_STATUS='success', TESTS='success', FILENAME='success', STREAM='success',
                       SHIPPING='success', PERFORMANCE='success', UI='success')
         values.update(changes)
         script = textwrap.dedent(step(CI, 'Require every CI gate').split('        run: |\n', 1)[1])
@@ -32,26 +32,39 @@ class ProfileTests(unittest.TestCase):
 
     def test_full_gate_requires_every_product_gate(self):
         self.assertEqual(self.aggregate(), 0)
-        for key in ['TESTS', 'SHIPPING', 'PERFORMANCE', 'UI', 'PROOF_STATUS']:
+        for key in ['TESTS', 'FILENAME', 'STREAM', 'SHIPPING', 'PERFORMANCE', 'UI', 'PROOF_STATUS']:
             for result in ['failure', 'cancelled', 'skipped', '']:
                 with self.subTest(key=key, result=result):
                     self.assertNotEqual(self.aggregate(**{key: result}), 0)
 
     def test_fast_gate_requires_tests_and_explicitly_skipped_full_gates(self):
-        fast = dict(PROFILE='filtered', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
+        fast = dict(PROFILE='filtered', STREAM='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
         self.assertEqual(self.aggregate(**fast), 0)
-        for key in ['TESTS', 'PROOF_STATUS']:
+        for key in ['TESTS', 'FILENAME', 'PROOF_STATUS']:
             for result in ['failure', 'cancelled', 'skipped', '']:
                 with self.subTest(key=key, result=result):
                     self.assertNotEqual(self.aggregate(**dict(fast, **{key: result})), 0)
-        for key in ['SHIPPING', 'PERFORMANCE', 'UI']:
+        for key in ['STREAM', 'SHIPPING', 'PERFORMANCE', 'UI']:
             for result in ['failure', 'cancelled', 'success', '']:
                 with self.subTest(key=key, result=result):
                     self.assertNotEqual(self.aggregate(**dict(fast, **{key: result})), 0)
         self.assertNotEqual(self.aggregate(PROFILE=''), 0)
 
+    def test_optimized_checks_have_independent_required_jobs(self):
+        aggregate = CI.split('  build-and-test:', 1)[1]
+        dependencies = aggregate.split('needs: [', 1)[1].split(']', 1)[0].split(', ')
+        for key in ['filename', 'stream']:
+            job = key + '-scale'
+            body = re.split(r'\n  [a-z-]+:', CI.split(f'\n  {job}:\n', 1)[1], 1)[0]
+            self.assertIn(f'run: scripts/test-{job}.sh', body)
+            self.assertIn("needs.proof.outputs.passed != 'true'", body)
+            self.assertEqual("needs.proof.outputs.profile == 'full'" in body, key == 'stream')
+            self.assertIn(job, dependencies)
+            self.assertIn(key.upper() + ': ${{ needs.' + job + '.result }}', aggregate)
+        self.assertIn('PORPOISE_STREAM_GATE=separate', step(CI, 'Tests'))
+
     def test_only_successful_proof_lookup_can_replace_checks(self):
-        empty = dict(PROOF='true', TESTS='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
+        empty = dict(PROOF='true', TESTS='skipped', FILENAME='skipped', STREAM='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
         self.assertEqual(self.aggregate(**empty), 0)
         self.assertNotEqual(self.aggregate(**dict(empty, PROOF_STATUS='failure')), 0)
 

@@ -57,6 +57,7 @@ final class ToolbarView: NSView {
         addSubview(pairGroup)
         pairGroup.content.addSubview(linkFolders)
         linkFolders.iconName = "insert-link"
+        linkFolders.onClick = { [weak self] in self?.perform(.link) }
         linkFolders.identifier = .init("Porpoise.toolbar.link")
 
         navGroup.content.addSubview(back)
@@ -68,11 +69,14 @@ final class ToolbarView: NSView {
         for command in ToolbarCommand.allCases where ![.back, .forward, .up, .viewMode, .location, .split, .search, .menu].contains(command) {
             let button = FlatButton(icon: nil, tooltip: command.title)
             button.iconSize = 18
-            button.onClick = { [weak self] in self?.perform(command) }
             extraButtons[command] = button
         }
         for command in ToolbarCommand.allCases {
-            button(for: command)?.identifier = NSUserInterfaceItemIdentifier(command.toolbarIdentifier.rawValue)
+            guard let button = button(for: command) else { continue }
+            button.identifier = NSUserInterfaceItemIdentifier(command.toolbarIdentifier.rawValue)
+            if command.menuBinding != nil || command == .customTools || command == .action {
+                button.onClick = { [weak self] in self?.perform(command) }
+            }
             if let extra = extraButtons[command] { extra.iconName = command.iconName }
         }
         fieldGroups[0].identifier = .init("Porpoise.toolbar.location.primary")
@@ -157,30 +161,47 @@ final class ToolbarView: NSView {
     }
 
     func refreshShortcutTooltips() {
-        typealias W = MainWindowController
-        func update(_ view: NSView, title: String, action: Selector, tag: Int = 0) {
-            let shortcut = MenuCommandRegistry.shared.shortcut(for: action, tag: tag)
-            let tooltip = shortcut.isEmpty ? title : title + " (" + shortcut.display + ")"
+        func update(_ view: FlatButton, command: ToolbarCommand) {
+            guard let binding = command.menuBinding else { return }
+            let title = command == .split ? splitTooltipTitle : command.title
+            let shortcut = MenuCommandRegistry.shared.shortcut(for: binding.action, tag: binding.tag)
+            let tooltip: String
+            if (command == .split || command == .link), !view.isEnabled {
+                tooltip = MainWindowController.noSplitInColumns
+            } else {
+                tooltip = shortcut.isEmpty ? title : title + " (" + shortcut.display + ")"
+            }
             guard view.toolTip != tooltip else { return }
             view.toolTip = tooltip; view.setAccessibilityHelp(tooltip)
         }
-        update(back, title: "Back", action: #selector(W.goBack(_:)))
-        update(forward, title: "Forward", action: #selector(W.goForward(_:)))
-        update(up, title: "Up", action: #selector(W.goUp(_:)))
-        update(search, title: "Search", action: #selector(W.showSearch(_:)))
-        update(split, title: splitTooltipTitle, action: #selector(W.toggleSplit(_:)))
-        update(linkFolders, title: "Linked Browsing", action: #selector(W.toggleLinkedBrowsing(_:)))
-        for (command, button) in extraButtons {
-            switch command {
-            case .reload: update(button, title: command.title, action: #selector(W.reloadView(_:)))
-            case .newTab: update(button, title: command.title, action: #selector(W.newTab(_:)))
-            case .terminal: update(button, title: command.title, action: #selector(W.togglePanel(_:)), tag: 3)
-            case .commandPalette: update(button, title: command.title, action: #selector(AppDelegate.showCommandPalette(_:)))
-            case .link: update(button, title: command.title, action: #selector(W.toggleLinkedBrowsing(_:)))
-            case .share: update(button, title: command.title, action: #selector(W.shareItems(_:)))
-            case .airDrop: update(button, title: command.title, action: #selector(W.airDropItems(_:)))
-            default: break
-            }
+        for command in ToolbarCommand.allCases {
+            if let button = button(for: command) { update(button, command: command) }
+        }
+        update(linkFolders, command: .link)
+    }
+
+    func updateAvailability(in owner: MainWindowController) {
+        for command in [ToolbarCommand.back, .forward, .up, .split, .link, .viewMode, .search] {
+            button(for: command)?.isEnabled = owner.canPerformToolbarCommand(command)
+        }
+        linkFolders.isEnabled = owner.canPerformToolbarCommand(.link)
+        updateSharingAvailability(in: owner)
+    }
+
+    /// The customized toolbar still exposes this command when the pane divider has no room for a button.
+    func updateLinkedBrowsing(linked: Bool, missingCounterpart: Bool) {
+        let buttons: [FlatButton?] = [linkFolders, extraButtons[.link]]
+        for case let button? in buttons {
+            button.isToggled = linked
+            button.iconName = missingCounterpart ? "edit-unlink" : "insert-link"
+            button.setAccessibilityLabel(missingCounterpart ? "Linked Browsing, matching folder missing" : ToolbarCommand.link.title)
+        }
+    }
+
+    func updateSharingAvailability(in owner: MainWindowController) {
+        let enabled = owner.canPerformToolbarCommand(.share)
+        for command in [ToolbarCommand.share, .airDrop] where extraButtons[command]?.isEnabled != enabled {
+            extraButtons[command]?.isEnabled = enabled
         }
     }
 
@@ -201,25 +222,30 @@ final class ToolbarView: NSView {
     func buttonForTesting(_ command: ToolbarCommand) -> FlatButton? { button(for: command) }
 
     func perform(_ command: ToolbarCommand) {
-        guard let controller = window?.windowController as? MainWindowController else { return }
+        guard let controller = window?.windowController as? MainWindowController,
+            controller.canPerformToolbarCommand(command), let button = button(for: command)
+        else { return }
         switch command {
-        case .reload: controller.reloadView(nil)
-        case .newTab: controller.newTab(nil)
-        case .terminal:
-            let item = NSMenuItem(); item.tag = 3; controller.togglePanel(item)
-        case .commandPalette: AppDelegate.shared.showCommandPalette(nil)
-        case .link: controller.toggleLinkedBrowsing(nil)
-        case .customTools: controller.showToolbarCustomTools(extraButtons[command])
-        case .share: controller.shareItems(extraButtons[command])
-        case .airDrop: controller.airDropItems(extraButtons[command])
-        case .action: if let button = extraButtons[command] { controller.showActionMenu(from: button) }
-        default: break
+        case .customTools: controller.showToolbarCustomTools(button)
+        case .action: controller.showActionMenu(from: button)
+        default:
+            guard let binding = command.menuBinding else { return }
+            // Address the clicked browser even when another window has focus. Search toggles and sharing
+            // anchors its picker when the sender is a button. Panel actions require a tagged menu item.
+            let target: NSObject = command == .commandPalette ? AppDelegate.shared : controller
+            if binding.tag != 0 {
+                let item = NSMenuItem(title: command.title, action: binding.action, keyEquivalent: "")
+                item.tag = binding.tag
+                NSApp.sendAction(binding.action, to: target, from: item)
+            } else {
+                NSApp.sendAction(binding.action, to: target, from: button)
+            }
         }
     }
 
     /// After Split in the default layout: Search, then Dolphin's menu, or Finder's Share and Action ⋯ with the Mac keys.
     private var defaultTrailingButtons: [FlatButton] {
-        Settings.shared.shortcutKeySet == .dolphin ? [search, hamburger] : [search, extraButtons[.share], extraButtons[.action]].compactMap { $0 }
+        Settings.shared.defaultToolbarCommands.drop(while: { $0 != .split }).dropFirst().compactMap { button(for: $0) }
     }
     private func restoreDefaultGroups() {
         customGroups.values.forEach { $0.isHidden = true }
@@ -318,6 +344,28 @@ final class ToolbarView: NSView {
             return
         }
         window?.performDrag(with: event)
+    }
+}
+
+extension ToolbarCommand {
+    /// Share the menu's action and tag for dispatch, shortcut overrides and accessibility help.
+    @MainActor var menuBinding: (action: Selector, tag: Int)? {
+        typealias W = MainWindowController
+        switch self {
+        case .back: return (#selector(W.goBack(_:)), 0)
+        case .forward: return (#selector(W.goForward(_:)), 0)
+        case .up: return (#selector(W.goUp(_:)), 0)
+        case .search: return (#selector(W.showSearch(_:)), 0)
+        case .split: return (#selector(W.toggleSplit(_:)), 0)
+        case .link: return (#selector(W.toggleLinkedBrowsing(_:)), 0)
+        case .reload: return (#selector(W.reloadView(_:)), 0)
+        case .newTab: return (#selector(W.newTab(_:)), 0)
+        case .terminal: return (#selector(W.togglePanel(_:)), 3)
+        case .commandPalette: return (#selector(AppDelegate.showCommandPalette(_:)), 0)
+        case .share: return (#selector(W.shareItems(_:)), 0)
+        case .airDrop: return (#selector(W.airDropItems(_:)), 0)
+        case .menu, .viewMode, .location, .action, .customTools: return nil
+        }
     }
 }
 

@@ -74,10 +74,12 @@ public final class Activity: Identifiable {
     // Completion of write() only accounts for bytes accepted by the OS.
     // Publication, flushing and move verification can all still fail.
     var pendingTransfer: Bool { localTransfer && state.isActive }
+    // A provider can accept all bytes before its commit succeeds, even when
+    // there's no local FileJob. Only confirmed success permits a full bar.
+    var unconfirmedTransfer: Bool { (kind == .copy || kind == .move) && (state != .completed || hasTransferFailures) }
     public var fraction: Double {
         let logical = progress?.fraction ?? 0
-        let unfinished = localTransfer && (state != .completed || !errors.isEmpty || verification?.ok == false)
-        return unfinished ? min(0.99, logical) : logical
+        return unconfirmedTransfer ? min(0.99, logical) : logical
     }
 
     var transferWait: String? {
@@ -318,8 +320,8 @@ extension FileOperationsController {
         job.publicationCheckpoint = { try stages.publicationCheckpoint($0) }
         let id = activity.id
         let journaled = activity.isJournaled
-        job.onEvent = { [weak activity] e in
-            if journaled { store.record(e, id: id) }
+        job.onEvent = { [weak activity, control = job.control] e in
+            if journaled, !store.record(e, id: id) { control.interrupt() }
             if case .placed(let i, let target) = e { DispatchQueue.main.async { activity?.placed[i] = target } }
         }
     }

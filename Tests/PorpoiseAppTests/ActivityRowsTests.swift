@@ -38,6 +38,35 @@ import Testing
         #expect(descendants(card, as: NSTextField.self).contains { !$0.isHidden && $0.stringValue == "100%" })
     }
 
+    @Test(.isolatedSettings) func uncertainRemoteCommitNeverShowsOrAnnouncesCompletion() throws {
+        let activity = Activity(
+            kind: .move, sources: [URL(fileURLWithPath: "/fixture/source")], destination: URL(string: "sftp://fixture.invalid/target"), job: nil)
+        activity.progress?.totalBytes = 1024
+        activity.progress?.doneBytes = 1024
+        activity.state = .failed
+        activity.retryUnsafe = true
+        activity.errors = ["Unable to confirm publication on the server"]
+        let card = TransferProgressView(window: nil)
+        card.update(activity)
+        let bar = try #require(descendants(card, as: ThinProgressView.self).first)
+        #expect(bar.fraction == 0.99)
+        #expect(descendants(card, as: NSTextField.self).contains { !$0.isHidden && $0.stringValue == "99%" })
+        #expect(card.accessibilityValueDescription() == "99%. Failed")
+        #expect(card.accessibilityLabel()?.contains(activity.errors[0]) == true)
+        #expect(!descendants(card, as: NSButton.self).contains { $0.title == "Retry" })
+    }
+
+    @Test(.isolatedSettings) func successfulUncountedMoveUsesSameCompletionForBarPercentageAndVoiceOver() throws {
+        let activity = Activity(kind: .move, sources: [URL(fileURLWithPath: "/fixture/source")], destination: nil, job: nil)
+        activity.state = .completed
+        let card = TransferProgressView(window: nil)
+        card.update(activity)
+        let bar = try #require(descendants(card, as: ThinProgressView.self).first)
+        #expect(!bar.isIndeterminate && bar.fraction == 1)
+        #expect(descendants(card, as: NSTextField.self).contains { !$0.isHidden && $0.stringValue == "100%" })
+        #expect(card.accessibilityValueDescription() == "100%. Completed")
+    }
+
     @Test(.isolatedSettings) func compactProgressShowsRealCountsCurrentFileAndStateActions() {
         _ = NSApplication.shared
         let activity = Activity(

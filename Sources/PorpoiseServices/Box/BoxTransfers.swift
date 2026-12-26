@@ -56,10 +56,8 @@ extension BoxClient {
     /// The pre-authenticated download URL for `item` at its revision (the API answers with a redirect to it, which is
     /// read, not followed). It's a bearer capability: kept in memory only. https://developer.box.com/reference/get-files-id-content/
     func downloadLink(_ item: BoxItem, renew: Bool = false) async throws -> URL {
-        let key = item.id + "\n" + (item.revision ?? "")
+        let key = CloudDownloadLinks.Key(id: item.id, revision: item.revision, size: item.size, checksum: item.sha1)
         if !renew, let cached = links.url(key) { return cached }
-        let fresh = try await metadata(item.id, kind: .file)
-        guard fresh.revision == item.revision, fresh.size == item.size, fresh.sha1 == item.sha1 else { throw BoxError.sourceChanged }
         for attempt in 0..<4 {
             let (data, response) = try await send(request(api(itemPath(item.id, .file) + "/content")), idempotent: true, client: unredirected)
             if response.statusCode == 202 {
@@ -69,50 +67,27 @@ extension BoxClient {
             guard (300...399).contains(response.statusCode), let raw = response.value(forHTTPHeaderField: "Location"), let url = URL(string: raw),
                 url.scheme == "https" || configuration.isAPI(url), url.user == nil
             else { try Self.check(data, response); throw BoxError.invalidResponse }
+            // Box resolves /content against the latest version, including after a
+            // 202 wait. Check the revision after resolution, before caching the
+            // redirect or delivering preview bytes. This still costs one lookup.
+            let fresh = try await metadata(item.id, kind: .file)
+            guard fresh.revision == item.revision, fresh.size == item.size, fresh.sha1 == item.sha1 else { throw BoxError.sourceChanged }
             links.keep(url, for: key); return url
         }
         throw BoxError.http(202)
     }
-    /// Exact byte ranges for the shared range engine and the streaming proxy, from the download URL without the bearer.
-    /// An expired URL is fetched again once; a changed revision never reads.
-    func stream(_ item: BoxItem, range: Range<Int64>, receive: @escaping CloudRangeDownload.Receive) async throws -> HTTPURLResponse {
-        guard item.canDownload, let total = item.size, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total else {
-            throw BoxError.invalidResponse
-        }
-        do {
-            var link = try await downloadLink(item), renewed = false, attempt = 0
-            while true {
-                try Task.checkCancellation()
-                var request = URLRequest(url: link)
-                request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
-                var delivered = false
-                let response = try await http.stream(request) { bytes, head in
-                    guard head.statusCode == 206 else { return }
-                    delivered = true; try await receive(bytes, head)
-                }
-                if response.statusCode == 206 { reached(nil); return response }
-                if [401, 403, 404, 410].contains(response.statusCode), !renewed {
-                    renewed = true; link = try await downloadLink(item, renew: true); continue
-                }
-                attempt += 1
-                guard !delivered, [429, 500, 502, 503, 504].contains(response.statusCode), attempt < 4 else {
-                    throw response.statusCode == 200 ? BoxError.invalidResponse : BoxError.http(response.statusCode)
-                }
-                try await Task.sleep(nanoseconds: UInt64(CloudAuthorizedClient.delay(response, attempt: attempt - 1) * 1_000_000_000))
-            }
-        } catch { reached(error); throw error }
+
+    private func signedRange(_ item: BoxItem) -> CloudSignedRange {
+        CloudSignedRange(
+            http: http, total: item.canDownload ? item.size : nil,
+            invalidResponse: BoxError.invalidResponse, httpError: { BoxError.http($0) },
+            resolve: { try await self.downloadLink(item, renew: $0) }, wait: retryWait, reached: { self.reached($0) })
     }
+
     public func readRange(_ item: BoxItem, range: Range<Int64>) async throws -> Data {
-        guard range.count <= 1 << 20 else { throw BoxError.invalidResponse }
-        var output = Data()
-        let response = try await stream(item, range: range) { bytes, response in
-            guard response.value(forHTTPHeaderField: "Content-Range") == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(item.size!)",
-                output.count + bytes.count <= range.count
-            else { throw BoxError.invalidResponse }
-            output.append(bytes)
-        }
-        guard response.statusCode == 206, output.count == range.count else { throw BoxError.invalidResponse }; return output
+        try await signedRange(item).read(range)
     }
+
     public func streamingPreview(_ item: BoxItem, contentType: String) throws -> CloudStreamingPreview {
         guard item.canDownload, let size = item.size, item.revision != nil else { throw BoxError.invalidLocation }
         return try CloudStreamingPreview(size: size, contentType: contentType) { [weak self] range in
@@ -140,7 +115,7 @@ extension BoxClient {
                 },
                 fetch: { range, receive in
                     guard let range else { throw BoxError.invalidResponse }
-                    return try await self.stream(item, range: range, receive: receive)
+                    return try await self.signedRange(item).stream(range, receive: receive)
                 },
                 verify: {
                     let fresh = try await self.metadata(item.id, kind: .file)
@@ -302,18 +277,6 @@ extension BoxClient {
             return try await finish { try await send(commit, idempotent: false) }
         }
         throw BoxError.uncertain
-    }
-}
-
-/// Download URLs by item and revision, for a few minutes. Memory only.
-final class BoxLinks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var links: [String: (URL, Date)] = [:]
-    func url(_ key: String) -> URL? { lock.withLock { links[key].flatMap { $0.1 > Date() ? $0.0 : nil } } }
-    func keep(_ url: URL, for key: String) {
-        lock.withLock {
-            links = links.filter { $0.value.1 > Date() }; links[key] = (url, Date().addingTimeInterval(600))
-        }
     }
 }
 

@@ -51,6 +51,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-proof.py
+  # Independent optimized builds keep timing and footprint measurements away from
+  # instrumented tests. A failed scale check can be retried on its own runner.
+  filename-scale:
+    needs: proof
+    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-filename-scale.sh
+
+  stream-scale:
+    needs: proof
+    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile == 'full' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: scripts/test-stream-scale.sh
+
   tests:
     needs: proof
     if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' }}
@@ -116,14 +140,11 @@ jobs:
             test -n "$TEST_FILTER"
             scripts/test-with-watchdog.sh --filter "$TEST_FILTER"
           else
-            PORPOISE_ISOLATE_STREAM=1 scripts/test-with-watchdog.sh --enable-code-coverage
+            PORPOISE_ISOLATE_STREAM=1 PORPOISE_STREAM_GATE=separate scripts/test-with-watchdog.sh --enable-code-coverage
           fi
       - name: Coverage of the logic layers
         if: needs.proof.outputs.profile == 'full'
         run: python3 scripts/coverage.py --min 92
-      - name: Compare optimized filename scans in isolation
-        if: ${{ !cancelled() }}
-        run: scripts/test-filename-scale.sh
       - name: Record verified source timestamps
         if: ${{ !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         run: python3 scripts/cache-source-times.py save
@@ -192,7 +213,7 @@ jobs:
   # Preserve the existing required-check name: it must cover every required job.
   build-and-test:
     if: always() && !inputs.release_benchmark
-    needs: [proof, tests, shipping-build, performance-budgets, ui-acceptance]
+    needs: [proof, tests, filename-scale, stream-scale, shipping-build, performance-budgets, ui-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -203,6 +224,8 @@ jobs:
       - name: Require every CI gate
         env:
           TESTS: ${{ needs.tests.result }}
+          FILENAME: ${{ needs.filename-scale.result }}
+          STREAM: ${{ needs.stream-scale.result }}
           SHIPPING: ${{ needs.shipping-build.result }}
           PERFORMANCE: ${{ needs.performance-budgets.result }}
           UI: ${{ needs.ui-acceptance.result }}
@@ -214,11 +237,11 @@ jobs:
           if [ "$PROOF" = true ]; then
             echo 'Reused trusted full CI evidence.' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$PROFILE" = filtered ]; then
-            { test "$TESTS" = success && test "$SHIPPING" = skipped && test "$PERFORMANCE" = skipped && test "$UI" = skipped; } || exit 1
+            { test "$TESTS" = success && test "$FILENAME" = success && test "$STREAM" = skipped && test "$SHIPPING" = skipped && test "$PERFORMANCE" = skipped && test "$UI" = skipped; } || exit 1
             echo 'Fast PR checks passed. Full coverage, shipping, UI and performance validation run on main before release.' >> "$GITHUB_STEP_SUMMARY"
           else
             test "$PROFILE" = full
-            { test "$TESTS" = success && test "$SHIPPING" = success && test "$PERFORMANCE" = success && test "$UI" = success; } || exit 1
+            { test "$TESTS" = success && test "$FILENAME" = success && test "$STREAM" = success && test "$SHIPPING" = success && test "$PERFORMANCE" = success && test "$UI" = success; } || exit 1
           fi
       - name: Attest the tested source tree
         if: needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile == 'full'

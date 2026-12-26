@@ -115,6 +115,82 @@ import Testing
         #expect(!Settings.shared.alwaysShowTabBar)
     }
 
+    @Test func toolbarBindingsMatchTheRegistryAcrossKeySets() throws {
+        let previous = NSApp.mainMenu
+        defer { NSApp.mainMenu = previous; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
+        for preset in ShortcutKeySet.allCases {
+            _ = try viewMenu(preset)
+            let registry = MenuCommandRegistry.shared
+            let commands = registry.commands.map(\.id)
+            let local: Set<ToolbarCommand> = [.viewMode, .location, .customTools, .menu, .action]
+            for command in ToolbarCommand.allCases {
+                if local.contains(command) {
+                    #expect(command.menuBinding == nil)
+                    continue
+                }
+                let binding = try #require(command.menuBinding)
+                let id = MenuCommandRegistry.id(binding.action, tag: binding.tag)
+                #expect(commands.contains(id), "No matching menu item for \(command.rawValue)")
+                if command == .terminal { #expect(id == "togglePanel:#3#") }
+            }
+        }
+    }
+
+    @Test func toolbarUsesTheActivePaneAndButtonSender() async throws {
+        let previous = NSApp.mainMenu
+        defer { NSApp.mainMenu = previous; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
+        let s = try Scratch()
+        _ = try s.file("a.txt", "a")
+        let (wc, window) = try await browser(s, .mac)
+        defer { window.close() }
+        Settings.shared.toolbarCommands = [.link, .location, .share, .airDrop, .split, .search]
+        wc.toolbar.layoutSubtreeIfNeeded()
+        let share = try #require(wc.toolbar.buttonForTesting(.share))
+        let airDrop = try #require(wc.toolbar.buttonForTesting(.airDrop))
+        let link = try #require(wc.toolbar.buttonForTesting(.link))
+        #expect(!share.isEnabled && !airDrop.isEnabled)
+        wc.view.list.select(s.path("a.txt"))
+        #expect(share.isEnabled && airDrop.isEnabled)
+        wc.view.model.selection = []
+        #expect(!share.isEnabled && !airDrop.isEnabled)
+
+        #expect(wc.toolbar.search.accessibilityPerformPress())
+        #expect(!wc.view.searchBar.isHidden)
+        #expect(wc.toolbar.search.accessibilityPerformPress())
+        #expect(wc.view.searchBar.isHidden)
+
+        let open = NSMenuItem(title: "Open in Split View", action: #selector(W.ctxOpenInSplit(_:)), keyEquivalent: "")
+        open.representedObject = s.url
+        wc.show(.columns)
+        #expect(!wc.toolbar.split.isEnabled && !link.isEnabled)
+        #expect(!wc.validateMenuItem(open) && open.toolTip == W.noSplitInColumns)
+        wc.toolbar.perform(.link)
+        #expect(!wc.tab.isSplit && !wc.view.preservesMissingLocation)
+        wc.show(.icons)
+        #expect(wc.toolbar.split.isEnabled && link.isEnabled)
+        #expect(wc.validateMenuItem(open) && open.toolTip == nil)
+
+        let buttons: [FlatButton] = [link, wc.toolbar.linkFolders]
+        #expect(link.accessibilityPerformPress())
+        try #require(wc.tab.isSplit && wc.tab.linkedRoots != nil)
+        for button in buttons {
+            #expect(button.accessibilitySubrole() == .toggle && button.accessibilityValueDescription() == "on")
+            #expect(button.iconName == "insert-link")
+        }
+        wc.tab.missingCounterpart = LinkedPanePlaceholder()
+        wc.syncToActiveView()
+        for button in buttons {
+            #expect(button.iconName == "edit-unlink" && button.accessibilityValueDescription() == "on")
+            #expect(button.accessibilityLabel() == "Linked Browsing, matching folder missing")
+        }
+        #expect(link.accessibilityPerformPress())
+        #expect(wc.tab.linkedRoots == nil && wc.tab.missingCounterpart == nil)
+        for button in buttons {
+            #expect(button.iconName == "insert-link" && button.accessibilityValueDescription() == "off")
+            #expect(button.accessibilityLabel() == ToolbarCommand.link.title)
+        }
+    }
+
     /// The Mac key set's toolbar ends with Share and Action ⋯; Dolphin's with its menu. Action opens the selection's
     /// context menu (the folder's without one).
     @Test func macToolbarHasShareAndActionDolphinsHasItsMenu() async throws {

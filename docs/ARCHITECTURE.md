@@ -42,9 +42,9 @@ never AppKit or SwiftUI.
 |---|---|
 | `Settings` | `Settings` and `@Pref` (UserDefaults; `Settings.store` is replaceable), settings enums, `PanelSize`, migration |
 | `FileOperations` | `FileOperationsController`: jobs, undo/redo, Trash origins and Put Back, clipboard bookkeeping, remote transfers, the administrator retry; `FileOperationsUI` and `FileClipboard` |
-| `Locations` | `DirectoryModel` (what a view shows), `PlacesModel`, recent locations, search (bundled fd/ripgrep in folders, Spotlight everywhere) and queries, tags, comments, cloud state, archives, the app library, Trash info, icon names (`IconTheme`), path completion |
+| `Locations` | `DirectoryModel` (what a view shows), `PlacesModel`, recent locations, search (indexed snapshots, folder scans with fd/ripgrep and Spotlight fallback) and queries, tags, comments, cloud state, archives, the app library, Trash info, icon names (`IconTheme`), path completion |
 | `Remote` | `RemoteFS` and the SSH/FTP/ADB providers, Keychain, Android tools, network mounts and browsing, `RemoteOpener` |
-| `Cloud` | Shared account lifecycle, OAuth, metadata/range caches, offline copies, previews, edits and transfer contracts; `CompositeCloudBackend` routes Drive, Dropbox, OneDrive and Box adapters. `DemoCloudBackend` supplies isolated fixtures. |
+| `Cloud` | Shared account lifecycle, OAuth, metadata/range caches, offline copies, previews, edits and transfer contracts. `CloudSignedRange` handles Box and OneDrive data requests. Each provider authenticates and resolves links separately. `CompositeCloudBackend` routes Drive, Dropbox, OneDrive and Box adapters. `DemoCloudBackend` supplies isolated fixtures. |
 | `Drive`, `Dropbox`, `OneDrive`, `Box` | Provider OAuth/account stores, HTTP clients, content sources and mutations. `DriveProvider` is a blocking compatibility adapter; new Drive listing uses client pages. |
 | `Index`, `Git`, `Diagnostics` | Incremental search indexing; read-only Git status/diff; bounded local events and projected MetricKit crash/hang summaries. |
 | `Media` | `VideoPreview` (ffmpeg to HLS) and its local HTTP server |
@@ -85,7 +85,8 @@ File → Move to Trash (⌘⌫):
    boundary for questions; the app implements it in `FileOperationsDialogs`.
 3. **Execution and progress.** Local work runs through FileSystem's `FileJob` on a worker
    queue. `JobControl` owns pause/cancel/policy checkpoints. Job events update `Activity`
-   records; app callbacks and `activityChanged` drive compact Transfers. The internal
+   records. `ActivityPresentation` and `TransferSummary` derive the state, actions and displayed progress
+   for compact Transfers without changing the engine’s byte counters. The internal
    `Activity` type name does not imply a separate Activity/history window.
 4. **Results.** Completion publishes folder changes, records the appropriate Undo and
    Trash-origin state, and presents errors through the supplied UI hooks. Recovery and
