@@ -28,7 +28,13 @@ public final class Activity: Identifiable {
         return incomingItem.size > 0 ? min(1, Double(max(0, (progress?.doneBytes ?? 0) - incomingStartBytes)) / Double(incomingItem.size)) : fraction
     }
     public internal(set) var state: State = .queued {
-        didSet { if state != oldValue { speedHistory.interrupt() } }
+        didSet {
+            if state != oldValue {
+                speedHistory.interrupt()
+                driveWait = nil
+                lastProgressTime = state == .running && oldValue == .paused ? ProcessInfo.processInfo.systemUptime : nil
+            }
+        }
     }
     public internal(set) var progress: JobProgress?
     public internal(set) var rate = TransferRate()
@@ -61,7 +67,44 @@ public final class Activity: Identifiable {
     var remoteResults: [URL] = []
     var retryTransfer: (() -> Void)?
 
-    public var fraction: Double { progress?.fraction ?? 0 }
+    var localTransfer: Bool { job != nil && (kind == .copy || kind == .move) }
+    private var lastProgressTime: TimeInterval?
+    private var driveWait: String?
+
+    // Completion of write() only accounts for bytes accepted by the OS.
+    // Publication, flushing and move verification can all still fail.
+    var pendingTransfer: Bool { localTransfer && state.isActive }
+    public var fraction: Double {
+        let logical = progress?.fraction ?? 0
+        let unfinished = localTransfer && (state != .completed || !errors.isEmpty || verification?.ok == false)
+        return unfinished ? min(0.99, logical) : logical
+    }
+
+    var transferWait: String? {
+        guard state == .running, localTransfer, let p = progress, p.phase == .transferring,
+            environmentNotice == nil, notice == nil || notice == transferNoticeText
+        else { return nil }
+        if let driveWait { return driveWait }
+        return p.totalBytes > 0 && p.doneBytes >= p.totalBytes ? "Finishing…" : nil
+    }
+
+    /// Called only on the main queue. A blocked worker cannot emit a progress callback.
+    /// Keep synthetic timer ticks out of the byte counts, speed samples and journal.
+    @discardableResult
+    func refreshDriveWait(at time: TimeInterval) -> Bool {
+        let previous = driveWait
+        driveWait = nil
+        guard state == .running, localTransfer, progress?.phase == .transferring,
+            environmentNotice == nil, notice == nil || notice == transferNoticeText,
+            let lastProgressTime, time - lastProgressTime >= 0.5
+        else { return previous != nil }
+        if control.isFlushing {
+            driveWait = "Flushing to drive…"
+        } else if time - lastProgressTime >= 3 && control.policy.bytesPerSecond == 0 {
+            driveWait = "Waiting for progress…"
+        }
+        return previous != driveWait
+    }
 
     func creditProgress(bytes: Int64) {
         if progress == nil {
@@ -73,6 +116,14 @@ public final class Activity: Identifiable {
 
     /// Logical completion credits never enter the current session's measured throughput.
     func updateProgress(_ p: JobProgress, at time: TimeInterval) {
+        // After a long I/O gap discard the stale ETA. The new rate still includes
+        // the time spent waiting for the drive, without counting pauses.
+        if driveWait != nil, let previous = progress, let lastProgressTime, time - lastProgressTime >= 3 {
+            rate.reset()
+            rate.add(bytes: previous.transferredBytes, at: lastProgressTime, items: previous.doneFiles)
+        }
+        driveWait = nil
+        lastProgressTime = time
         if progress?.phase != p.phase { speedHistory.interrupt() }
         progress = p
         if state == .running && p.phase != .transferring { rate.reset() }
@@ -253,6 +304,7 @@ extension FileOperationsController {
         activity.state = .running
         activity.startedAt = Date()
         guard let job = activity.job else { return }
+        if activity.localTransfer { monitorDriveWait(activity) }
         job.onIncoming = { [weak activity] item, startBytes in
             DispatchQueue.main.async {
                 activity?.incomingItem = item
@@ -269,6 +321,14 @@ extension FileOperationsController {
         job.onEvent = { [weak activity] e in
             if journaled { store.record(e, id: id) }
             if case .placed(let i, let target) = e { DispatchQueue.main.async { activity?.placed[i] = target } }
+        }
+    }
+
+    private func monitorDriveWait(_ activity: Activity) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak activity] in
+            guard let self, let activity, activity.pendingTransfer else { return }
+            if activity.refreshDriveWait(at: ProcessInfo.processInfo.systemUptime) { self.activityDidChange() }
+            self.monitorDriveWait(activity)
         }
     }
 

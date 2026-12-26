@@ -62,6 +62,17 @@ public final class JobControl: @unchecked Sendable {
         }
         try await checkpointAsync()
     }
+    // A worker can block inside a filesystem call and cannot post progress
+    // from there. Never hold the job lock across the actual I/O.
+    private var flushingWorkers = 0
+    package var isFlushing: Bool { condition.withLock { flushingWorkers > 0 } }
+
+    package func withDriveFlush<T>(_ work: () throws -> T) rethrows -> T {
+        condition.withLock { flushingWorkers += 1 }
+        defer { condition.withLock { flushingWorkers -= 1 } }
+        return try work()
+    }
+
     public var isPaused: Bool { condition.withLock { paused || !holds.isEmpty } }
     public func setHold(_ hold: Hold, active: Bool) {
         condition.withLock {

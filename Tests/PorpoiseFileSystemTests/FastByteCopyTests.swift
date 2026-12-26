@@ -22,13 +22,20 @@ struct FastByteCopyTests {
         job.allowsClone = false
         job.resumableSize = 1
         var flushed = false
+        let control = job.control
+        job.copyMetadata = { _, _ in
+            #expect(control.isFlushing)
+            return true
+        }
         job.flushCopyOutput = { fd in
+            #expect(control.isFlushing)
             var info = stat()
             #expect(fstat(fd, &info) == 0 && info.st_size == 9)
             flushed = true
             throw POSIXError(.EIO)
         }
         let undo = try job.run()
+        #expect(!control.isFlushing)
         #expect(flushed && job.errors.count == 1 && job.failedSources == [source])
         #expect(undo == nil && job.results.isEmpty && job.completedTransfers.isEmpty)
         #expect(scratch.read("incoming") == "new bytes")

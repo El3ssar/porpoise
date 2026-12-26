@@ -9,6 +9,28 @@ import Testing
 
 @MainActor @Suite(.isolatedSettings, .serialized)
 struct TransferExperienceTests {
+    @Test func silentLocalWorkerTriggersRefreshWithoutFurtherProgressCallbacks() async throws {
+        let source = URL(fileURLWithPath: "/fixture/file")
+        let folder = URL(fileURLWithPath: "/fixture/out")
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: folder)
+        let activity = Activity(kind: .copy, sources: [source], destination: folder, job: job)
+        let controller = makeController(ScriptedUI())
+        controller.began(activity)
+        defer { activity.state = .completed }
+        var p = try #require(activity.progress)
+        p.totalBytes = 10_000
+        p.doneBytes = 500
+        activity.updateProgress(p, at: ProcessInfo.processInfo.systemUptime - 4)
+        for _ in 0..<40 where activity.transferWait == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(activity.transferWait == "Waiting for progress…")
+        #expect(activity.progress?.doneBytes == 500)
+        p.doneBytes = 1000
+        controller.progressed(activity, p)
+        #expect(activity.transferWait == nil)
+    }
+
     @Test func preparationTimeDoesNotPrimeTheTransferEstimate() {
         let activity = Activity(kind: .copy, sources: [URL(fileURLWithPath: "/fixture/file")], destination: nil, job: nil)
         activity.state = .running

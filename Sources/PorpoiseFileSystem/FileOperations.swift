@@ -52,16 +52,14 @@ public final class FileJob: @unchecked Sendable {
     }
 
     // A buffered write can succeed before the filesystem reports the actual I/O error.
-    var flushCopyOutput: (Int32) throws -> Void = { fd in
-        var fs = statfs()
-        guard fstatfs(fd, &fs) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        guard CopyStorage.requiresFlush(fs) else { return }
+    var flushCopyOutput: ((Int32) throws -> Void)? {
+        didSet { requiresSerialCopy = true }
+    }
+
+    private func syncOutput(_ fd: Int32) throws {
         while fsync(fd) != 0 {
             if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         }
-    }
-    {
-        didSet { requiresSerialCopy = true }
     }
 
     // A removable device may report a deferred write error only when closing the file.
@@ -1259,9 +1257,7 @@ public final class FileJob: @unchecked Sendable {
         var lastReport = Date()
         func reportPoint() throws {
             guard report else { return }
-            while fsync(output) != 0 {
-                if errno != EINTR { throw posix("sync") }
-            }
+            try control.withDriveFlush { try syncOutput(output) }
             onEvent(.copied(index: currentIndex, point: ResumePoint(staging: dest, offset: offset)))
             lastReport = Date()
         }
@@ -1292,12 +1288,20 @@ public final class FileJob: @unchecked Sendable {
         // attributes from a replacement that appeared while copying or handling a prompt.
         try refreshOutput()
         try checkSource(atPath: true)
-        if !copyMetadata(src, dest), validateTransfer != nil, !allowMetadataFailure() {
+        var fs = statfs()
+        guard fstatfs(output, &fs) == 0 else { throw posix("statfs") }
+        let needsFlush = CopyStorage.requiresFlush(fs) || flushCopyOutput != nil
+        // On removable filesystems the metadata call itself can drain buffered
+        // data. Keep any permission prompt outside the drive wait.
+        let preserved = needsFlush ? control.withDriveFlush { copyMetadata(src, dest) } : copyMetadata(src, dest)
+        if !preserved, validateTransfer != nil, !allowMetadataFailure() {
             throw FileOperationError.failed("Could not preserve metadata for “\(src.exactFileName)”. The original was kept.")
         }
         // Metadata can dirty the file again after a resume checkpoint.
         // Recheck both identities after the potentially blocking flush.
-        try flushCopyOutput(output)
+        if needsFlush {
+            try control.withDriveFlush { try (flushCopyOutput ?? syncOutput)(output) }
+        }
         try checkSource(atPath: true)
         try refreshOutput()
         // Never retry close. The descriptor number can already belong to another worker.
