@@ -6,6 +6,31 @@ import Testing
 @testable import PorpoiseFileSystem
 
 struct FastByteCopyTests {
+    @Test(arguments: [false, true])
+    func delayedWriteFailurePreventsPublication(_ overwrite: Bool) throws {
+        let scratch = try Scratch()
+        let source = try scratch.file("incoming", "new bytes")
+        let folder = try scratch.folder("out")
+        if overwrite { try scratch.file("out/incoming", "original") }
+        let job = FileJob(kind: .copy, sources: [source], destinationFolder: folder)
+        job.conflictRule = .replace
+        job.allowsClone = false
+        job.resumableSize = 1
+        var closes = 0
+        job.closeCopyOutput = { fd in
+            closes += 1
+            _ = Darwin.close(fd)
+            errno = EIO
+            return -1
+        }
+        let undo = try job.run()
+        #expect(closes == 1 && job.errors.count == 1 && job.failedSources == [source])
+        #expect(undo == nil && job.results.isEmpty && job.completedTransfers.isEmpty)
+        #expect(scratch.read("incoming") == "new bytes")
+        #expect(scratch.listing("out") == (overwrite ? ["incoming"] : []))
+        if overwrite { #expect(scratch.read("out/incoming") == "original") }
+    }
+
     @Test func aResumePointReferringToTheSourceCannotTruncateIt() throws {
         let scratch = try Scratch()
         let source = try scratch.file("input", "source bytes")

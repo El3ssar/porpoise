@@ -51,6 +51,11 @@ public final class FileJob: @unchecked Sendable {
         return !isInterrupted && !isCancelled
     }
 
+    // A removable device may report a deferred write error only when closing the file.
+    var closeCopyOutput: (Int32) -> Int32 = { Darwin.close($0) } {
+        didSet { requiresSerialCopy = true }
+    }
+
     package var copyMetadata: (URL, URL) -> Bool = { source, destination in
         copyfile(source.path, destination.path, nil, copyfile_flags_t(COPYFILE_METADATA | COPYFILE_STAT)) == 0
     }
@@ -1215,7 +1220,8 @@ public final class FileJob: @unchecked Sendable {
             output = open(dest.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard output >= 0 else { throw posix("create") }
         }
-        defer { close(output) }
+        var outputOpen = true
+        defer { if outputOpen { close(output) } }
         var opened = stat()
         guard fstat(output, &opened) == 0 else { throw posix("stat") }
         createdOutput = opened
@@ -1227,7 +1233,7 @@ public final class FileJob: @unchecked Sendable {
         }
         // On interruption the caller must also compare the path with the last
         // descriptor identity before removing a partial copy.
-        defer { try? refreshOutput() }
+        defer { if outputOpen { try? refreshOutput() } }
         try checkOutput(dest)
         progress.doneBytes += offset
         progress.nonTransferredBytes += offset
@@ -1277,6 +1283,10 @@ public final class FileJob: @unchecked Sendable {
             throw FileOperationError.failed("Could not preserve metadata for “\(src.exactFileName)”. The original was kept.")
         }
         try checkSource(atPath: true)
+        try refreshOutput()
+        // Never retry close. The descriptor number can already belong to another worker.
+        outputOpen = false
+        guard closeCopyOutput(output) == 0 else { throw posix("close") }
     }
 
     /// "Write Into": transfers the children one by one; a failing child doesn't stop the others.
