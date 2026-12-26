@@ -26,29 +26,35 @@ struct DriveRequests {
     enum Action { case mount, eject }
     private(set) var pending: DriveEntry?
     private(set) var nonce: UUID?
-    private var awaitingUnmount = false
+    private enum Stage { case mounting, unmounting, ejecting }
+    private var stage: Stage?
     mutating func begin(_ action: Action, selected: DriveEntry, current: DriveEntry?, confirmed: Bool) -> Bool {
         guard pending == nil, confirmed, selected.attachment != 0, selected == current,
             action == .mount ? selected.canMount : selected.canEject
         else { return false }
         nonce = UUID()
-        awaitingUnmount = action == .eject
+        stage = action == .eject ? .unmounting : .mounting
         pending = selected
         return true
     }
     mutating func advanceToEject(_ operation: UUID, liveWhole: UInt64?) -> Bool {
-        guard nonce == operation, awaitingUnmount, let liveWhole,
+        guard nonce == operation, stage == .unmounting, let liveWhole,
             pending?.wholeAttachment == liveWhole
         else { return false }
-        awaitingUnmount = false
+        stage = .ejecting
         return true
+    }
+
+    func canRetryEject(_ operation: UUID, liveWhole: UInt64?, mounted: Bool) -> Bool {
+        guard nonce == operation, stage == .ejecting, let liveWhole, !mounted else { return false }
+        return pending?.wholeAttachment == liveWhole
     }
 
     @discardableResult mutating func finish(_ operation: UUID) -> Bool {
         guard nonce == operation else { return false }
         nonce = nil
         pending = nil
-        awaitingUnmount = false
+        stage = nil
         return true
     }
 
@@ -113,7 +119,7 @@ struct DriveRequests {
         }
     }
 
-    private static func identity(_ disk: DADisk) -> UInt64? {
+    static func identity(_ disk: DADisk) -> UInt64? {
         let media = DADiskCopyIOMedia(disk)
         guard media != 0 else { return nil }
         defer { IOObjectRelease(media) }
@@ -122,7 +128,7 @@ struct DriveRequests {
         return id
     }
 
-    private static func entry(_ disk: DADisk) -> DriveEntry? {
+    static func entry(_ disk: DADisk) -> DriveEntry? {
         guard let d = DADiskCopyDescription(disk) as? [String: Any],
             d[kDADiskDescriptionDeviceInternalKey as String] as? Bool == false,
             d[kDADiskDescriptionVolumeNetworkKey as String] as? Bool != true,
@@ -238,28 +244,13 @@ struct DriveRequests {
             let nonce = requests.nonce
         else { notice = "Drive changed. Select it again."; return }
         notice = nil
-        let op = DriveOperation(nonce)
         if action == .mount {
-            DADiskMount(disk, nil, 0, driveFinished, op.context)
-        } else if let expected = entry.wholeAttachment, let whole = DADiskCopyWholeDisk(disk),
-            let live = fresh(whole, id: expected)
-        {
-            DADiskUnmount(live, DADiskUnmountOptions(kDADiskUnmountOptionWhole), driveUnmounted, op.context)
+            DADiskMount(disk, nil, 0, driveFinished, DriveOperation(nonce).context)
         } else {
-            finish(nonce, error: "Couldn’t identify the whole drive.")
+            PhysicalEject.start(entry, disk: disk) { [weak self] failure in
+                self?.finish(nonce, error: failure?.localizedDescription)
+            }
         }
-    }
-
-    fileprivate func unmounted(_ disk: DADisk, error: DADissenter?, operation: DriveOperation) {
-        guard requests.nonce == operation.nonce else { return }
-        guard error == nil, let expected = requests.pending?.wholeAttachment,
-            let live = fresh(disk, id: expected),
-            requests.advanceToEject(operation.nonce, liveWhole: Self.identity(live))
-        else {
-            finish(operation.nonce, error: "The drive changed or is busy. Close open files and try again.")
-            return
-        }
-        DADiskEject(live, 0, driveFinished, operation.context)
     }
 
     fileprivate func finish(_ nonce: UUID, error: String?) {
@@ -278,12 +269,6 @@ private final class DriveOperation {
     let nonce: UUID
     init(_ nonce: UUID) { self.nonce = nonce }
     var context: UnsafeMutableRawPointer { Unmanaged.passRetained(self).toOpaque() }
-}
-
-private func driveUnmounted(_ disk: DADisk, _ error: DADissenter?, _ context: UnsafeMutableRawPointer?) {
-    guard let context else { return }
-    let op = Unmanaged<DriveOperation>.fromOpaque(context).takeRetainedValue()
-    MainActor.assumeIsolated { DriveMenu.shared.unmounted(disk, error: error, operation: op) }
 }
 
 private func driveFinished(_ disk: DADisk, _ error: DADissenter?, _ context: UnsafeMutableRawPointer?) {

@@ -25,17 +25,11 @@ enum VolumeEject {
     /// A disk that is gone already (the Dock may eject what it was given itself) counts as ejected.
     @MainActor static func eject(_ volumes: [URL], failed: @escaping @MainActor (_ volume: URL, _ error: Error) -> Void) {
         let mounts = DesktopVolumes.mountPoints()
-        for volume in volumes where DesktopVolumes.isEjectable(volume, mounts: mounts) {
-            let left = MainWindowController.leaveVolume(volume)
-            DispatchQueue.global(qos: .userInitiated).async {
-                do { try NSWorkspace.shared.unmountAndEjectDevice(at: volume) } catch {
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated {
-                            left.putBack()
-                            if DesktopVolumes.isVolume(volume) { failed(volume, error) }
-                        }
-                    }
-                }
+        let targets = volumes.filter { DesktopVolumes.isEjectable($0, mounts: mounts) }
+        for group in EjectGroup.plan(targets, mounted: EjectGroup.mounted()) {
+            let volume = group.target
+            group.eject { failure in
+                if let failure, !group.members.isEmpty || DesktopVolumes.isVolume(volume) { failed(volume, failure) }
             }
         }
     }
