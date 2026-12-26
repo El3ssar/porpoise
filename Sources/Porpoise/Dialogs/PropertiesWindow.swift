@@ -102,13 +102,10 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
             let comment = single ? FinderComment.read(urls[0]) : ""
             var freeSpace: String?
             if single, let volume = try? urls[0].resourceValues(forKeys: [.volumeURLKey]).volume,
-                let values = try? volume.resourceValues(forKeys: [
-                    .volumeLocalizedNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey,
-                ]),
-                let free = values.volumeAvailableCapacityForImportantUsage, let total = values.volumeTotalCapacity
+                let space = StorageCapacity.volume(at: volume)
             {
-                freeSpace =
-                    "\(FileFormat.size(free)) free of \(FileFormat.size(Int64(total))) on “\(values.volumeLocalizedName ?? volume.lastPathComponent)”"
+                let name = (try? volume.resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName ?? volume.lastPathComponent
+                freeSpace = "\(FileFormat.size(space.free)) free of \(FileFormat.size(space.total)) on “\(name)”"
             }
             let information = LocalInformation(items: items, locked: locked, hiddenExtension: hidden, comment: comment, freeSpace: freeSpace)
             DispatchQueue.main.async { [weak self] in

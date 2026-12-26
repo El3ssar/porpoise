@@ -12,6 +12,19 @@ struct StorageCapacity: Equatable {
     }
     init(free: Int64, total: Int64) { self.init(used: total - free, total: total) }
 
+    /// The important-usage estimate can be zero on healthy removable volumes.
+    /// Drop URL caches on each background refresh, just like the status bar.
+    static func volume(at url: URL) -> StorageCapacity? {
+        var fresh = url
+        fresh.removeCachedResourceValue(forKey: .volumeAvailableCapacityKey)
+        fresh.removeCachedResourceValue(forKey: .volumeTotalCapacityKey)
+        guard let values = try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeTotalCapacityKey]),
+            let free = values.volumeAvailableCapacity, let total = values.volumeTotalCapacity,
+            total > 0, free >= 0
+        else { return nil }
+        return StorageCapacity(free: Int64(free), total: Int64(total))
+    }
+
     var free: Int64 { max(0, total - used) }
     var fraction: Double { total > 0 ? min(1, Double(used) / Double(total)) : 0 }
 
