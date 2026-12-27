@@ -317,7 +317,20 @@ final class PorpoiseTab: NSView {
                 return list.convert(list.flightRect(i), to: overlay)
             }
         }
-        overlay.source = place(source)
+        if source.mode == .details && source.presentation.styled {
+            // The moving divider can switch Details to compact rows mid-flight. Keep each
+            // departure picture's original geometry while following the pane as it slides.
+            var departures: [String: CGRect] = [:]
+            for key in keys {
+                if let row = source.row(forKey: key) { departures[key] = source.flightRect(row) }
+            }
+            overlay.source = { [weak source, weak overlay] key in
+                guard let source, let overlay, let rect = departures[key] else { return nil }
+                return source.convert(rect, to: overlay)
+            }
+        } else {
+            overlay.source = place(source)
+        }
         overlay.target = place(target)
         addSubview(overlay, positioned: .above, relativeTo: nil)
         flightOverlay = overlay
@@ -373,9 +386,10 @@ final class PorpoiseTab: NSView {
         // their places as it grows; the closing one keeps its layout while it shrinks away, and its items fly back
         // onto the same ones in the pane that stays.
         if primary.list.transitions.animates, !primary.showsColumns, !zombie.showsColumns {
-            // Only Icons rearranges with the width; Details and Compact just follow it smoothly.
+            // Capture the landing pictures at their final width. Styled Details can change
+            // columns, icon sizes and row heights as the divider crosses the compact width.
             if zombie.list.mode == .icons { zombie.list.layoutWidthOverride = zombie.list.visibleWidth }
-            if primary.list.mode == .icons {
+            if primary.list.mode == .icons || (primary.list.mode == .details && primary.list.presentation.styled) {
                 let width = primary.listWidth(forPaneWidth: bounds.width)
                 primary.list.transitions.change(.splitClose, duration: Motion.splitClose) { primary.list.layoutWidthOverride = width }
             }
