@@ -1,5 +1,21 @@
 import AppKit
 
+/// A bare label stretches to the full height of a table row and draws at its top edge.
+final class CommandTextCell: NSTableCellView {
+    init(_ label: NSTextField, trailingInset: CGFloat = 0) {
+        super.init(frame: .zero)
+        textField = label
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -trailingInset),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 /// A subdued surface behind an inspector, rename sheet or palette. Keep actual controls and
 /// keyboard navigation in AppKit, including when a theme switches while the window is open.
 final class CommandDialogSurface: NSView {

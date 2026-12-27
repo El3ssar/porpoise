@@ -102,6 +102,10 @@ private final class DesktopWallpaperFixture: NSImageView {
     try GlassCapture.save(window, scene: 24, dark: dark)
     model.selection = []
     grid.needsDisplay = true
+    let originalMenu = NSApp.mainMenu
+    NSApp.mainMenu = AppDelegate.shared.buildMainMenu()
+    MenuCommandRegistry.shared.refresh(fillDynamic: false)
+    defer { NSApp.mainMenu = originalMenu; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
     let menu = controller.desktopMenu(for: nil)
     menu.update()
     let submenu = try #require(menu.item(withTitle: "Start Corner")?.submenu)

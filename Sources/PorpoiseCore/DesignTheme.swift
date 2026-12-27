@@ -48,6 +48,7 @@ public struct DesignTheme: Codable, Equatable, Sendable {
             if light.opacity[role] == nil { light.opacity[role] = alpha }
             if dark.opacity[role] == nil { dark.opacity[role] = alpha }
         }
+        if metrics["contextMenuWidth"] == nil { metrics["contextMenuWidth"] = 270 }
         if metrics["settingsFormWidth"] == nil { metrics["settingsFormWidth"] = 737 }
         if metrics["settingsRowHeight"] == nil { metrics["settingsRowHeight"] = 44 }
         if metrics["settingsGroupRadius"] == nil { metrics["settingsGroupRadius"] = 13 }
@@ -111,6 +112,7 @@ public struct DesignTheme: Codable, Equatable, Sendable {
         "duration.indeterminate": 0.02...3,
         "duration.hoverIn": 0.02...3,
         "duration.hoverOut": 0.02...3,
+        "contextMenuWidth": 0...420,
         "settingsFormWidth": 600...900, "settingsRowHeight": 36...54, "settingsGroupRadius": 0...24, "terminalHeaderHeight": 28...52,
         "columnWidth": 160...320, "columnHeight": 28...56, "columnIconSize": 16...28, "columnPreviewWidth": 200...440, "terminalLineSpacing": 1...1.6,
         "settingsSidebarWidth": 180...260, "backdropAngle": -360...360, "selectionAngle": -360...360, "windowInset": 0...24, "gutter": 0...24,

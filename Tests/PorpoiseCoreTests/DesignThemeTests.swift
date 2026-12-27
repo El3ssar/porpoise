@@ -9,7 +9,7 @@ struct DesignThemeTests {
         var metrics = try #require(root["metrics"] as? [String: Double])
         for key in [
             "columnHeight", "columnWidth", "columnIconSize", "columnPreviewWidth", "settingsFormWidth", "settingsRowHeight", "settingsGroupRadius",
-            "terminalLineSpacing", "terminalHeaderHeight",
+            "terminalLineSpacing", "terminalHeaderHeight", "contextMenuWidth",
         ] {
             metrics.removeValue(forKey: key)
         }
@@ -125,6 +125,7 @@ struct DesignThemeTests {
         #""symbols": {"folder": "https://example.invalid/icon"}"#,
         #""metrics": {"motion": 0}"#,
         #""metrics": {"paneRadius": -1}"#,
+        #""metrics": {"contextMenuWidth": 421}"#,
         #""metrics": {"density": true}"#,
         #""metrics": {"gutter": null}"#,
         #""dark": {"onLoad": "run"}"#,

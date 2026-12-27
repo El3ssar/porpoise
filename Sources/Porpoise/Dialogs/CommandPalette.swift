@@ -23,7 +23,7 @@ private final class PaletteRow: NSTableRowView {
         let filled = isSelected && DesignStyle.option("selection", "solid") != "outline"
         for index in 0..<numberOfColumns {
             if let cell = view(atColumn: index) as? PaletteResult { cell.tint(selected: filled) }
-            if let shortcut = view(atColumn: index) as? NSTextField {
+            if let shortcut = (view(atColumn: index) as? CommandTextCell)?.textField {
                 let color = filled ? Theme.selectionText : Theme.viewTextInactive
                 if shortcut.textColor != color { shortcut.textColor = color }
             }
@@ -299,7 +299,7 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
             let label = NSTextField(labelWithString: entry.shortcut)
             label.font = Tokens.font(.body, weight: .medium)
             label.alignment = .right; label.textColor = Theme.viewTextInactive
-            return label
+            return CommandTextCell(label, trailingInset: Tokens.Space.m)
         }
         return PaletteResult(match.candidate, symbol: entry.symbol)
     }

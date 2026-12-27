@@ -51,11 +51,16 @@ import Testing
         form.section("Test")
         form.check("Toggle", checked) { checked = $0 }
         form.help("What the toggle does")
+        let usage = OfflineUsageView()
+        let original = usage.edgeInsets
+        form.wide(usage)
         let row = try #require(form.stack.arrangedSubviews[1] as? NSStackView)
         let button = try #require(row.arrangedSubviews.last as? SettingsCheckButton)
         let document = SettingsFormDocument(form: form)
         document.setFrameSize(NSSize(width: 961, height: 600))
         #expect(document.groupedRows && button.showsSwitch)
+        #expect(usage.edgeInsets.left == row.edgeInsets.left && usage.edgeInsets.left > 0)
+        #expect(usage.edgeInsets.right == row.edgeInsets.right)
         #expect(button.toolTip == "What the toggle does")
         button.performClick(nil)
         #expect(checked)
@@ -63,6 +68,7 @@ import Testing
         Settings.shared.appearancePreferences = columns
         Theme.lookChanged()
         #expect(!document.groupedRows && !button.showsSwitch)
+        #expect(usage.edgeInsets.left == original.left && usage.edgeInsets.right == original.right)
         #expect(button.state == .on && row.arrangedSubviews.last === button)
         button.performClick(nil)
         #expect(!checked)

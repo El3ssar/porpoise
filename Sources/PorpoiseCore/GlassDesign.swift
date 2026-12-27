@@ -42,6 +42,7 @@ extension DesignTheme {
                 "duration.indeterminate":1.2,
                 "duration.hoverIn":0.085,
                 "duration.hoverOut":0.14,
+                "contextMenuWidth":270,
                 "settingsFormWidth":737, "settingsRowHeight":44, "settingsGroupRadius":13, "terminalHeaderHeight":36, "columnWidth":218, "columnHeight":34, "columnIconSize":22, "columnPreviewWidth":324, "terminalLineSpacing":1.35, "settingsSidebarWidth":228, "backdropAngle":22,"selectionAngle":90,"windowInset":10,"gutter":8, "paneRadius":15, "sidebarRadius":23, "sidebarWidth":210,
                 "sidebarSelectionRadius":14, "sidebarRowHeight":32, "tabHeight":35, "tabRadius":14,
                 "controlHeight":36, "controlRadius":18, "toolbarHeight":62, "pathHeight":51,
@@ -58,7 +59,12 @@ extension DesignTheme {
                 "rows":"plain", "status":"minimal", "font":"system", "material":"frost",
                 "backdrop":"gradient", "detailColumns":"adaptive"
               },
-              "symbols":{},
+              "symbols":{
+                "context.open":"arrow.up.forward.app", "context.openWith":"app", "context.bookmarks":"tray.and.arrow.down",
+                "context.document-properties":"info.circle", "context.edit-paste":"doc.on.clipboard", "context.configure":"slider.horizontal.3",
+                "context.insert-link":"link", "context.tab-close":"xmark.circle", "context.edit-cut":"scissors", "context.edit-duplicate":"plus.square.on.square",
+                "context.archive-insert":"archivebox", "context.preferences-desktop-wallpaper":"photo", "context.link":"link"
+              },
               "light":{
                 "colors":{
                   "windowBackground":"#c8e5fd","viewBackground":"#feffff","alternateRow":"#f0f6ff",

@@ -9,9 +9,24 @@ enum FileContextMenu {
         _ title: String, _ icon: String?, _ action: Selector, key: String = "",
         mods: NSEvent.ModifierFlags = .command, tag: Int = 0, obj: Any? = nil
     ) -> NSMenuItem {
-        .make(title, action, key: key, mods: mods, icon: icon, tag: tag, obj: obj)
+        let entry = NSMenuItem.make(title, action, key: key, mods: mods, icon: icon, tag: tag, obj: obj)
+        return styled(entry, role: action == #selector(MainWindowController.openSelected(_:)) ? "open" : icon)
     }
-    static func sub(_ title: String, _ icon: String?, _ menu: NSMenu) -> NSMenuItem { .submenu(title, icon: icon, menu) }
+
+    /// Keep native menu validation, disabled and highlighted states. A theme can distinguish a
+    /// context-menu symbol from the same command's toolbar artwork without replacing the icon set.
+    private static func styled(_ entry: NSMenuItem, role: String?) -> NSMenuItem {
+        if let role, let name = Icons.nativeSymbol(for: "context." + role),
+            let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        {
+            entry.image = symbol
+        }
+        return entry
+    }
+
+    static func sub(_ title: String, _ icon: String?, _ menu: NSMenu) -> NSMenuItem {
+        styled(.submenu(title, icon: icon, menu), role: icon == "document-open" ? "openWith" : icon)
+    }
 
     static func background(sort: NSMenu, group: NSMenu, viewModes: NSMenu) -> NSMenu {
         let m = NSMenu()
@@ -57,6 +72,9 @@ enum FileContextMenu {
             m.addItem(.separator())
         }
         // Launch Services only knows local files; remote items open through RemoteOpener (double-click).
+        if local, !item.isBrowsableFolder {
+            m.addItem(command("Open", "document-open", #selector(MainWindowController.openSelected(_:))))
+        }
         if local || (PlacesModel.isCloud(item.url) && !item.isBrowsableFolder) { addOpenWith(to: m, item: item) }
         cloudItems(m)
         if item.isSymlink || MainWindowController.isAlias(item) {
@@ -69,6 +87,10 @@ enum FileContextMenu {
             m.addItem(sub("Create New", "list-add", MainWindowController.createNewMenu()))
         }
         m.addItem(.separator())
+        m.addItem(command("Quick Look", "document-preview", #selector(MainWindowController.quickLook(_:))))
+        m.addItem(command("Get Info", "document-properties", #selector(MainWindowController.properties(_:))))
+        m.addItem(.separator())
+        m.addItem(command("Rename…", "edit-rename", #selector(MainWindowController.renameItem(_:))))
         m.addItem(command("Cut", "edit-cut", #selector(MainWindowController.cut(_:))))
         m.addItem(command("Copy", "edit-copy", #selector(MainWindowController.copy(_:))))
         m.addItem(command("Copy Location", "link", #selector(MainWindowController.copyLocation(_:))))
@@ -83,7 +105,6 @@ enum FileContextMenu {
         }
         m.addItem(command("Duplicate Here", "edit-duplicate", #selector(MainWindowController.duplicateItem(_:))))
         m.addItem(command("Make Alias", "insert-link", #selector(MainWindowController.makeAlias(_:))))
-        m.addItem(command("Rename…", "edit-rename", #selector(MainWindowController.renameItem(_:))))
         if !single {
             m.addItem(
                 command("New Folder with Selection (\(sel.count) Items)", "folder-new", #selector(MainWindowController.newFolderWithSelection(_:))))
@@ -91,15 +112,6 @@ enum FileContextMenu {
         if single && item.isBrowsableFolder && !PlacesModel.shared.contains(item.url) {
             m.addItem(command("Add to Places", "bookmark-new", #selector(MainWindowController.addToPlaces(_:))))
         }
-        m.addItem(.separator())
-        m.addItem(command("Move to Trash", "user-trash", #selector(MainWindowController.moveToTrash(_:))))
-        if sel.contains(where: { FileOperationsController.isApplication($0.url) }) {
-            m.addItem(command("Remove App and Leftovers…", "trash-empty", #selector(MainWindowController.removeAppAndLeftovers(_:))))
-        }
-        // ⇧ turns Move to Trash into Delete (Settings › Context Menu can show it permanently).
-        let del = command("Delete", "edit-delete", #selector(MainWindowController.deleteItem(_:)), mods: .shift)
-        del.isAlternate = true
-        m.addItem(del)
         m.addItem(.separator())
         if single && item.isBrowsableFolder {
             m.addItem(command("Open Terminal Here", "utilities-terminal", #selector(MainWindowController.openTerminalHere(_:))))
@@ -112,25 +124,31 @@ enum FileContextMenu {
             m.addItem(command("Set Desktop Picture", "preferences-desktop-wallpaper", #selector(MainWindowController.setDesktopPicture(_:))))
         }
         m.addItem(.separator())
+        m.addItem(command("Share…", "document-share", #selector(MainWindowController.shareItems(_:))))
+        m.addItem(command("AirDrop…", "airdrop", #selector(MainWindowController.airDropItems(_:))))
         // Finder tags live in extended attributes: local items only.
-        if sel.allSatisfy({ $0.url.isFileURL }) {
+        if Settings.shared.contextMenuShows(.tags), sel.allSatisfy({ $0.url.isFileURL }) {
             if let tagToggle { m.addItem(TagDotsView.menuItem(for: sel, action: tagToggle)) }
             m.addItem(sub("Tags", "tag", tags(sel)))
         }
-        m.addItem(command("Share…", "document-share", #selector(MainWindowController.shareItems(_:))))
-        m.addItem(command("AirDrop…", "airdrop", #selector(MainWindowController.airDropItems(_:))))
-        m.addItem(command("Quick Look", "document-preview", #selector(MainWindowController.quickLook(_:))))
         if hasOtherView {
             m.addItem(.separator())
             m.addItem(command("Copy to Other View", "edit-copy", #selector(MainWindowController.copyToOtherView(_:))))
             m.addItem(command("Move to Other View", "edit-move", #selector(MainWindowController.moveToOtherView(_:))))
         }
         m.addItem(.separator())
-        m.addItem(command("Get Info", "document-properties", #selector(MainWindowController.properties(_:))))
+        m.addItem(command("Move to Trash", "user-trash", #selector(MainWindowController.moveToTrash(_:))))
+        // The preset’s modifier reveals Delete (Settings › Context Menu can show it permanently).
+        let del = command("Delete", "edit-delete", #selector(MainWindowController.deleteItem(_:)), mods: .shift)
+        del.isAlternate = true
+        m.addItem(del)
+        if sel.contains(where: { FileOperationsController.isApplication($0.url) }) {
+            m.addItem(command("Remove App and Leftovers…", "trash-empty", #selector(MainWindowController.removeAppAndLeftovers(_:))))
+        }
         return m
     }
 
-    /// Folders get an "Open With" list of apps; files get "Open with <default>" plus the list.
+    /// Keep explicit app selection in Open With, even when the ordinary Open command handles the file internally.
     static func addOpenWith(to m: NSMenu, item: FileItem) {
         let ws = NSWorkspace.shared
         let associationURL = item.url.isFileURL ? item.url : URL(fileURLWithPath: "/tmp").appendingPathComponent(item.name)
@@ -143,13 +161,14 @@ enum FileContextMenu {
             return
         }
         let def = ws.urlForApplication(toOpen: associationURL)
-        if let d = def {
-            let it = openWithItem(d)
-            it.title = "Open with \(Self.appName(d))"
-            m.addItem(it)
-        }
         let others = ws.urlsForApplications(toOpen: associationURL).filter { $0 != def }.prefix(15)
         let sm = NSMenu()
+        if let def {
+            let entry = openWithItem(def)
+            entry.title += " (default)"
+            sm.addItem(entry)
+            sm.addItem(.separator())
+        }
         for a in others { sm.addItem(openWithItem(a)) }
         if !others.isEmpty { sm.addItem(.separator()) }
         sm.addItem(command("Other Application…", nil, #selector(MainWindowController.ctxOpenWithOther(_:))))
@@ -197,8 +216,41 @@ enum FileContextMenu {
         return m
     }
 
+    /// Finalize the native popup after shortcut resolution.
+    /// Do this after each surface has added its own actions, including desktop-only commands.
+    @MainActor static func prepareForTracking(_ menu: NSMenu) {
+        MenuCommandRegistry.shared.apply(to: menu)
+        // AppKit only folds alternates with the same base key. Never invent a destructive
+        // binding to make two custom shortcuts match. In that case keep a modifier-only
+        // popup pair and leave the user's actual shortcuts on the menu bar.
+        if let trash = menu.items.first(where: { $0.action == #selector(MainWindowController.moveToTrash(_:)) }),
+            let delete = menu.items.first(where: { $0.action == #selector(MainWindowController.deleteItem(_:)) && $0.isAlternate })
+        {
+            let binding = MenuCommandRegistry.shared.shortcut(for: #selector(MainWindowController.deleteItem(_:)))
+            let mask = binding.modifiers.appKit
+            if !binding.isEmpty, binding.key == trash.keyEquivalent, mask.isStrictSuperset(of: trash.keyEquivalentModifierMask) {
+                delete.keyEquivalent = binding.key
+                delete.keyEquivalentModifierMask = mask
+            } else {
+                trash.keyEquivalent = ""
+                trash.keyEquivalentModifierMask = []
+                delete.keyEquivalent = ""
+                delete.keyEquivalentModifierMask = .shift
+            }
+        }
+
+        #if compiler(>=6.4)
+        if #available(macOS 27, *), DesignStyle.current?.symbols.keys.contains(where: { $0.hasPrefix("context.") }) == true {
+            for item in menu.items where item.image != nil {
+                item.preferredImageVisibility = .visible
+            }
+        }
+        #endif
+    }
+
     /// Settings › Context Menu: hide switched-off entries, add Copy To / Move To, show Delete next to Trash.
     static func applySettings(_ m: NSMenu, hasItem: Bool, destinations: ((Bool) -> NSMenu)? = nil) {
+        m.minimumWidth = DesignStyle.metric("contextMenuWidth", 0)
         let s = Settings.shared
         let titles: [ContextMenuEntry: [String]] = [
             .addToPlaces: ["Add to Places"], .copyLocation: ["Copy Location"], .duplicate: ["Duplicate Here"],

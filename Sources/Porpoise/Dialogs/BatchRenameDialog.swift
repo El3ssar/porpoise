@@ -371,7 +371,7 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
         text.font = Tokens.font(.body, weight: id == "new" ? .medium : .regular)
         text.textColor = row?.problem != nil ? Theme.negativeText : (id == "status" ? Theme.viewTextInactive : Theme.viewText)
         text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        if id == "new" { return text }
+        if id == "new" { return CommandTextCell(text) }
         let icon = NSImageView()
         icon.setAccessibilityElement(false)
         icon.widthAnchor.constraint(equalToConstant: id == "old" ? 30 : 18).isActive = true

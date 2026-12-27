@@ -56,6 +56,20 @@ import Testing
 }
 
 @MainActor @Suite(.serialized, .isolatedSettings) struct GlassCommandTests {
+    @Test func commandLabelsStayCenteredInTallRows() {
+        _ = NSApplication.shared
+        for (height, inset) in [(CGFloat(40), CGFloat.zero), (CGFloat(52), Tokens.Space.m)] {
+            let label = NSTextField(labelWithString: "Rename")
+            let cell = CommandTextCell(label, trailingInset: inset)
+            cell.frame = NSRect(x: 0, y: 0, width: 106, height: height)
+            cell.layoutSubtreeIfNeeded()
+            let aligned = label.alignmentRect(forFrame: label.frame)
+            #expect(abs(aligned.midY - cell.bounds.midY) <= 0.5)
+            #expect(aligned.height > 0 && aligned.height < height)
+            #expect(abs(aligned.maxX - cell.bounds.maxX + inset) <= 0.5)
+        }
+    }
+
     @Test func ruleOrderingButtonsStayInSyncWithThePipeline() throws {
         _ = NSApplication.shared
         let scratch = try Scratch()

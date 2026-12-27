@@ -25,7 +25,10 @@ final class ToolbarView: NSView {
         search.isHidden = bar != nil
         if let bar {
             let frame = searchGroup.bounds
-            bar.field.frame = CGRect(x: 10, y: floor((frame.height - 24) / 2), width: max(0, frame.width - 20), height: 24)
+            // A borderless NSSearchField places the query and insertion caret at the top
+            // of its frame. Center the native line rather than the taller bezeled control.
+            let height = min(frame.height, bar.field.intrinsicContentSize.height)
+            bar.field.frame = CGRect(x: 10, y: floor(frame.midY - height / 2), width: max(0, frame.width - 20), height: height)
         }
     }
     private let splitGroup = GlassGroup()
@@ -223,7 +226,8 @@ final class ToolbarView: NSView {
         }
         update(linkFolders, command: .link)
         if let binding = ToolbarCommand.search.menuBinding {
-            search.shortcut = MenuCommandRegistry.shared.shortcut(for: binding.action, tag: binding.tag).display
+            let shortcut = MenuCommandRegistry.shared.shortcut(for: binding.action, tag: binding.tag)
+            search.shortcut = shortcut.isEmpty ? "" : shortcut.display
         }
     }
 

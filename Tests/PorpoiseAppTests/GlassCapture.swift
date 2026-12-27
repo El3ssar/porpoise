@@ -35,6 +35,15 @@ import Testing
                 let content = try #require(host.contentView)
                 content.layoutSubtreeIfNeeded()
                 let point = CGPoint(x: floor((canvas.width - content.bounds.width) / 2), y: floor((canvas.height - content.bounds.height) / 2))
+                // cacheDisplay omits the window server's mask. Approximate its measured contour
+                // for inset titled panels only. Live windows retain the system-provided shape.
+                ctx.saveGState()
+                defer { ctx.restoreGState() }
+                if host.styleMask.contains(.titled), point.x > 0, point.y > 0 {
+                    let frame = CGRect(origin: point, size: content.bounds.size)
+                    let radius: CGFloat = if #available(macOS 26, *) { 18 } else { 10 }
+                    NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius).addClip()
+                }
                 try draw(content, point)
                 var extras: [NSView] = [.closeButton, .miniaturizeButton, .zoomButton].compactMap { host.standardWindowButton($0) }
                 if host.toolbar != nil, let frame = host.standardWindowButton(.closeButton)?.superview?.superview { extras = [frame] }
@@ -138,6 +147,10 @@ import Testing
                 let window = try #require(wc.window)
                 try GlassCapture.save(window, scene: 1, dark: dark)
                 let file = try #require(wc.view.model.items.first { $0.url.lastPathComponent == "Fuji.png" })
+                let originalMenu = NSApp.mainMenu
+                NSApp.mainMenu = AppDelegate.shared.buildMainMenu()
+                MenuCommandRegistry.shared.refresh(fillDynamic: false)
+                defer { NSApp.mainMenu = originalMenu; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
                 let menu = try #require(wc.container(wc.view, menuFor: file))
                 GlassMenuPreview.attach(menu, to: wc.root, at: CGPoint(x: 449, y: 250))
                 try GlassCapture.save(window, scene: 6, dark: dark)

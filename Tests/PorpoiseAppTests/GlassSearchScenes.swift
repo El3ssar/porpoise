@@ -42,6 +42,37 @@ import Testing
 @MainActor @Suite(.serialized, .isolatedSettings) struct GlassSearchTests {
     init() { NSApplication.shared.setActivationPolicy(.prohibited) }
 
+    @Test func toolbarCentersNativeQueryPlaceholderAndEditorWithoutShrinkingTheClickTarget() throws {
+        let scratch = try Scratch()
+        let controller = MainWindowController(urls: [scratch.url])
+        let window = try #require(controller.window)
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 1200, height: 750))
+        controller.rebuildPanels()
+        window.layoutIfNeeded()
+        let pane = controller.view
+        pane.showSearch()
+        defer { pane.closeSearch() }
+        let field = pane.searchBar.field
+        for value in ["", ".png", "snowfall"] {
+            window.makeFirstResponder(pane.list)
+            field.stringValue = value
+            controller.toolbar.needsLayout = true
+            window.layoutIfNeeded()
+            let host = try #require(field.superview)
+            try #require(field.isDescendant(of: controller.toolbar))
+            #expect(!field.isBezeled)
+            #expect(field.frame.height == field.intrinsicContentSize.height)
+            #expect(abs(field.frame.midY - host.bounds.midY) <= 0.5)
+            for y in [host.bounds.minY + 2, host.bounds.maxY - 2] {
+                #expect(field.hitTest(NSPoint(x: field.frame.midX, y: y)) === field)
+            }
+            try #require(window.makeFirstResponder(field))
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            #expect(abs(editor.convert(editor.bounds, to: host).midY - host.bounds.midY) <= 0.5)
+        }
+    }
+
     @Test func customizationReturnsFieldToPaneAndRestoresIt() throws {
         let scratch = try Scratch()
         let controller = MainWindowController(urls: [scratch.url])

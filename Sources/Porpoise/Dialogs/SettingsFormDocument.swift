@@ -4,6 +4,7 @@ import PorpoiseCore
 /// One set of bound controls, with a choice of full-width grouped rows or the two-column form.
 /// Narrow windows retain the standard two-column measurements and native checkbox cells.
 final class SettingsFormDocument: NSView {
+    private static let groupedInset: CGFloat = 17
     override var isFlipped: Bool { true }
     private let stack: NSStackView
     private let columnWidth: NSLayoutConstraint
@@ -59,6 +60,14 @@ final class SettingsFormDocument: NSView {
             }
             return
         }
+        if let usage = view as? OfflineUsageView {
+            let original = usage.edgeInsets
+            styleChanges.append { active in
+                usage.edgeInsets =
+                    active ? NSEdgeInsets(top: 0, left: Self.groupedInset, bottom: 0, right: Self.groupedInset) : original
+            }
+            return
+        }
         guard let row = view as? NSStackView, let first = row.arrangedSubviews.first, row.orientation == .horizontal else { return }
         if first is ThemePreviewButton {
             grouped.append(row.heightAnchor.constraint(greaterThanOrEqualToConstant: 137))
@@ -99,7 +108,7 @@ final class SettingsFormDocument: NSView {
         }
         if let check {
             grouped.append(check.heightAnchor.constraint(greaterThanOrEqualToConstant: 24))
-            let fill = check.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -34)
+            let fill = check.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -2 * Self.groupedInset)
             fill.priority = .init(990)
             grouped.append(fill)
         }
@@ -111,7 +120,7 @@ final class SettingsFormDocument: NSView {
         let helper = control as? NSTextField
         let maxWidth = helper?.preferredMaxLayoutWidth
         styleChanges.append { active in
-            let inset: CGFloat = active ? 17 : 0
+            let inset: CGFloat = active ? Self.groupedInset : 0
             row.edgeInsets = active ? NSEdgeInsets(top: 0, left: inset, bottom: 0, right: inset) : initialInsets
             row.alignment = active ? .centerY : alignment
             if let field, let labelText {

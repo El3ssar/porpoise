@@ -10,11 +10,23 @@ protocol SearchBarDelegate: AnyObject {
     func searchBar(_ bar: SearchBar, hint: String?)
 }
 
+/// The borderless field uses its natural line height. Keep the surrounding vertical
+/// padding clickable without interfering with the native editor or cancel button.
+private final class PaneSearchField: NSSearchField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hit = super.hitTest(point) { return hit }
+        guard !isBezeled, isEnabled, !isHiddenOrHasHiddenAncestor, let host = superview,
+            host.bounds.contains(point), (frame.minX..<frame.maxX).contains(point.x)
+        else { return nil }
+        return self
+    }
+}
+
 /// Dolphin's search bar (Ctrl+F): field, Here / Everywhere, Filename / Contents, close.
 final class SearchBar: NSView, NSSearchFieldDelegate {
     static let debounceSeconds = 0.3
     weak var delegate: SearchBarDelegate?
-    let field = NSSearchField()
+    let field: NSSearchField = PaneSearchField()
     let resultsHeader = SearchResultsHeader()
     var inToolbar: Bool { field.superview !== self }
     var preferredHeight: CGFloat { inToolbar ? 102 : 40 }

@@ -83,11 +83,11 @@ final class ToolbarSymbolButton: FlatButton {
         let hint = shortcut as NSString
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.smallFont, .foregroundColor: Theme.windowTextInactive]
         let sz = hint.size(withAttributes: attrs)
-        let showShortcut = !active && bounds.width > sz.width + 105
+        let showShortcut = !active && !shortcut.isEmpty && bounds.width > sz.width + 105
         let end = bounds.width - 15 - (showShortcut ? sz.width + 8 : 0)
         if showShortcut { hint.draw(at: CGPoint(x: bounds.width - 15 - sz.width, y: bounds.midY - sz.height / 2), withAttributes: attrs) }
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
-        let height = ceil(font.ascender - font.descender) + 2
+        let height = ceil((text as NSString).size(withAttributes: [.font: font]).height)
         (text as NSString).draw(
             in: CGRect(x: 36, y: bounds.midY - height / 2, width: end - 36, height: height),
             withAttributes: [.font: font, .foregroundColor: active ? Theme.windowText : Theme.windowTextInactive, .paragraphStyle: p])
