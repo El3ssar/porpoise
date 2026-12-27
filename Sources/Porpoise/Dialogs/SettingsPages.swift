@@ -60,7 +60,7 @@ import PorpoiseServices
         f.check("Keep a single Porpoise window, opening new folders in tabs", s.singleWindow) { s.singleWindow = $0 }
         // Light or dark is chosen once, on the Appearance page, beside the theme it applies to.
         f.check("Show full path in window title", s.showFullPathInTitle) { s.showFullPathInTitle = $0 }
-        f.note(
+        f.help(
             "The window title appears in the Window menu, Mission Control and the Dock's window list (the toolbar takes the title bar's place).")
         f.section("Tabs")
         f.check("Always show tab bar", s.alwaysShowTabBar) { s.alwaysShowTabBar = $0 }
@@ -166,7 +166,7 @@ import PorpoiseServices
     static func sidebarAndBars(_ f: FormBuilder) {
         f.section("Folders panel")
         f.check("Limit to Home folder", s.foldersLimitToHome) { s.foldersLimitToHome = $0 }
-        f.note("Inside your Home folder the tree starts there; elsewhere it starts at the top of the disk.")
+        f.help("Inside your Home folder the tree starts there; elsewhere it starts at the top of the disk.")
         f.check("Show hidden folders", s.foldersShowHidden) { s.foldersShowHidden = $0 }
         f.section("Information panel")
         f.check("Show preview", s.infoShowPreview) { s.infoShowPreview = $0 }
@@ -220,7 +220,7 @@ import PorpoiseServices
         f.popup(
             "Compare using:", ["Size & date (2 second tolerance)", "Size only", "Contents"], methods.firstIndex(of: s.transferCompareMethod) ?? 0
         ) { s.transferCompareMethod = methods[$0] }
-        f.note("Copy, move, paste and drop use this comparison when resolving name clashes.")
+        f.help("Copy, move, paste and drop use this comparison when resolving name clashes.")
         f.section("Archives")
         f.check("Browse compressed files as folders", s.browseArchives) { s.browseArchives = $0 }
         compareFiles(f)

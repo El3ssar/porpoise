@@ -74,6 +74,12 @@ final class Thumbnails {
             "\(epoch)|\(item.url.isFileURL ? item.url.path : item.url.absoluteString)|\(item.modificationDate?.timeIntervalSince1970 ?? 0)|\(Int(Self.bucket(size)))"
     }
 
+    /// Presentation-only callers must never enqueue thumbnail work during a transfer.
+    func cachedPreview(for item: FileItem, near size: CGFloat) -> NSImage? {
+        guard Self.wantsPreview(item), let epoch = FileOperationsController.shareReadGeneration(item.url) else { return nil }
+        return cache.object(forKey: key(item, size, epoch: epoch) as NSString) ?? anyCached(item, near: size)
+    }
+
     /// Any already-made preview of the item (nearest size first), shown while the right size is generated.
     private func anyCached(_ item: FileItem, near size: CGFloat) -> NSImage? {
         let b = Self.bucket(size)

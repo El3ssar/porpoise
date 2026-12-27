@@ -42,7 +42,7 @@ extension DesignTheme {
                 "duration.indeterminate":1.2,
                 "duration.hoverIn":0.085,
                 "duration.hoverOut":0.14,
-                "settingsSidebarWidth":228, "backdropAngle":22,"selectionAngle":90,"windowInset":10,"gutter":8, "paneRadius":15, "sidebarRadius":23, "sidebarWidth":210,
+                "settingsFormWidth":737, "settingsRowHeight":44, "settingsGroupRadius":13, "terminalHeaderHeight":36, "columnWidth":218, "columnHeight":34, "columnIconSize":22, "columnPreviewWidth":324, "terminalLineSpacing":1.35, "settingsSidebarWidth":228, "backdropAngle":22,"selectionAngle":90,"windowInset":10,"gutter":8, "paneRadius":15, "sidebarRadius":23, "sidebarWidth":210,
                 "sidebarSelectionRadius":14, "sidebarRowHeight":32, "tabHeight":35, "tabRadius":14,
                 "controlHeight":36, "controlRadius":18, "toolbarHeight":62, "pathHeight":51,
                 "density":1, "rowRadius":8, "rowHeight":35, "splitRowHeight":27,
@@ -53,7 +53,7 @@ extension DesignTheme {
                 "rowIconSize":26,"splitRowIconSize":22,"compactListWidth":600,"dateWidth":204,"kindWidth":170,"sizeWidth":107
               },
               "options":{
-                "settingsNavigation":"sidebar","navigation":"separate", "sidebarPicker":"compact", "controls":"frost",
+                "settingsForm":"grouped", "onboarding":"compact", "settingsNavigation":"sidebar","navigation":"separate", "sidebarPicker":"compact", "controls":"frost",
                 "tabs":"capsule", "sidebarIcons":"symbols", "selection":"gradient",
                 "rows":"plain", "status":"minimal", "font":"system", "material":"frost",
                 "backdrop":"gradient", "detailColumns":"adaptive"
@@ -64,9 +64,9 @@ extension DesignTheme {
                   "windowBackground":"#c8e5fd","viewBackground":"#feffff","alternateRow":"#f0f6ff",
                   "selection":"#0878ed","selectionText":"#ffffff","text":"#152338","secondaryText":"#48576c",
                   "accent":"#006be8","panel":"#f0f6ff","sidebar":"#f0f6ff","hover":"#d7e9ff","folderTint":"#168bee",
-                  "border":"#dbe4f2","shadow":"#000000","frost":"#ffffff"
+                  "border":"#dbe4f2","shadow":"#000000","frost":"#ffffff","scrim":"#0b121e","panelScrim":"#0b1626","previewScrim":"#0b1626"
                 },
-                "opacity":{"top":0.87,"bottom":0.54,"border":0.97,"shadow":0.10},
+                "opacity":{"panelScrim":0.25,"previewScrim":0.29,"scrim":0.23,"top":0.87,"bottom":0.54,"border":0.97,"shadow":0.10},
                 "gradients":{"window":["#c8e5fd","#e4defa"],"selection":["#2496ff","#0068ec"]},
                 "lights":[
                   {"x":0.0383333333,"y":0.06,"radius":0.4,"color":"#ffffff","alpha":0.70},
@@ -81,9 +81,9 @@ extension DesignTheme {
                   "windowBackground":"#233d61","viewBackground":"#17202b","alternateRow":"#222d3c",
                   "selection":"#0878ed","selectionText":"#ffffff","text":"#eff5ff","secondaryText":"#c0cfe4",
                   "accent":"#65b7ff","panel":"#222d3c","sidebar":"#222d3c","hover":"#25466d","folderTint":"#168bee",
-                  "border":"#394659","shadow":"#000000","frost":"#ffffff"
+                  "border":"#394659","shadow":"#000000","frost":"#ffffff","scrim":"#0b121e","panelScrim":"#0b1626","previewScrim":"#0b1626"
                 },
-                "opacity":{"top":0.10,"bottom":0.07,"border":0.22,"shadow":0.10},
+                "opacity":{"panelScrim":0.25,"previewScrim":0.29,"scrim":0.42,"top":0.10,"bottom":0.07,"border":0.22,"shadow":0.10},
                 "gradients":{"window":["#233d61","#302a53"],"selection":["#2496ff","#0068ec"]},
                 "lights":[
                   {"x":0.0383333333,"y":0.06,"radius":0.4,"color":"#ffffff","alpha":0.12},

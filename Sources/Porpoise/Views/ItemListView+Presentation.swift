@@ -16,6 +16,8 @@ import PorpoiseServices
     let rowHeight = DesignStyle.metric("rowHeight", 0)
     let splitRowHeight = DesignStyle.metric("splitRowHeight", 0)
     let iconWidth = DesignStyle.metric("rowIconSize", 0)
+    let columnHeight = DesignStyle.metric("columnHeight", 0)
+    let columnIcon = DesignStyle.metric("columnIconSize", 0)
     let compactIconWidth = DesignStyle.metric("splitRowIconSize", 0)
     let dateWidth = DesignStyle.metric("dateWidth", ItemRole.modificationTime.defaultColumnWidth)
     let sizeWidth = DesignStyle.metric("sizeWidth", ItemRole.size.defaultColumnWidth)

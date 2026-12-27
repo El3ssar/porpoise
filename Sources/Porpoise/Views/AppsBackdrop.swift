@@ -18,7 +18,23 @@ final class AppsBackdrop: NSView {
         Theme.whenChanged(self) { [weak self] in
             guard let self else { return }
             self.layer?.backgroundColor = Theme.viewBackground.cgColor
-            self.wash.colors = [Theme.windowBackground.cgColor, Theme.viewBackground.cgColor]
+            let stops = DesignStyle.variant?.gradients["window"]
+            let frosted = DesignStyle.option("material", "opaque") == "frost"
+            self.glow.isHidden = frosted
+            self.glow2.isHidden = frosted
+            self.wash.isHidden = DesignStyle.opaque
+            if frosted, let first = stops?.first, let last = stops?.last {
+                let base = Theme.viewBackground.usingColorSpace(.sRGB) ?? Theme.viewBackground
+                let dark = NSAppearance.currentDrawing().isDark
+                self.wash.locations = [0, 1]
+                self.wash.colors = [
+                    base.mixed(with: DesignStyle.color(first), dark ? 0.4 : 0.08).cgColor,
+                    base.mixed(with: DesignStyle.color(last), dark ? 0.4 : 0.5).cgColor,
+                ]
+            } else {
+                self.wash.locations = [0, 0.55]
+                self.wash.colors = [Theme.windowBackground.cgColor, Theme.viewBackground.cgColor]
+            }
             for (g, color, alpha) in [(self.glow, Theme.selection, 0.22), (self.glow2, Theme.activeText, 0.10)] {
                 g.colors = [color.withAlphaComponent(alpha).cgColor, color.withAlphaComponent(0).cgColor]
             }

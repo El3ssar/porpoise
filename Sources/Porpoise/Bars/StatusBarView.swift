@@ -229,7 +229,7 @@ final class StatusBarView: NSView {
     }
 
     override func draw(_ dirty: NSRect) {
-        if minimal { Theme.viewBackground.setFill(); dirty.fill() }
+        if minimal { Theme.viewBackground.setFill(); bounds.intersection(dirty).fill() }
     }
 
     fileprivate func drawContent() {

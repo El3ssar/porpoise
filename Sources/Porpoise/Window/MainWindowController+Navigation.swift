@@ -117,6 +117,8 @@ extension MainWindowController {
     }
 
     func places(_ p: PlacesPanel, emptyTrash: Void) { FileOperationsController.shared.emptyTrash(window: window) }
-    func places(_ p: PlacesPanel, properties url: URL) { PropertiesWindow.show(urls: [url], showingHidden: view.model.props.showHidden) }
+    func places(_ p: PlacesPanel, properties url: URL) {
+        PropertiesWindow.show(urls: [url], showingHidden: view.model.props.showHidden, owner: window)
+    }
     func placesWantsViewFocus(_ p: PlacesPanel) { window?.makeFirstResponder(view.list) }
 }

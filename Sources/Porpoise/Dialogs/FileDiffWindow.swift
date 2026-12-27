@@ -31,6 +31,10 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
     let leftURL: URL, rightURL: URL
     private let root = FileDiffRoot()
     private let header = NSView(), footer = NSView(), body = FileDiffBody()
+    private let compareTitle = NSTextField(labelWithString: "Compare Files")
+    private let footerName = NSTextField(labelWithString: "")
+    private let viewCapsule = GlassGroup(), layoutCapsule = GlassGroup()
+    var displayedChanges: Int? { busy ? nil : textCanvas.presentation?.starts.count }
     private let leftCapsule = GlassGroup(), rightCapsule = GlassGroup(), navigation = GlassGroup()
     private let previous = ClosureButton(title: "‹") { _ in }, next = ClosureButton(title: "›") { _ in }
     private let openWith = ClosureButton(title: "Open With ⌄") { _ in }
@@ -122,7 +126,16 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
     required init?(coder: NSCoder) { fatalError() }
     private func setup() {
         for v in [header, body, footer] { root.addSubview(v) }
-        for v in [leftCapsule, navigation, rightCapsule, externalCapsule] { header.addSubview(v) }
+        DesignStyle.stylePane(body)
+        for v in [leftCapsule, navigation, rightCapsule, externalCapsule, compareTitle, viewCapsule, layoutCapsule] { header.addSubview(v) }
+        compareTitle.font = DesignStyle.font(size: 18, weight: .semibold)
+        compareTitle.textColor = Theme.windowText
+        footer.addSubview(footerName)
+        footerName.stringValue = leftURL.lastPathComponent
+        footerName.font = Tokens.font(.callout)
+        footerName.alignment = .right
+        footerName.lineBreakMode = .byTruncatingMiddle
+        footerName.textColor = Theme.windowTextInactive
         addFile(leftURL, to: leftCapsule); addFile(rightURL, to: rightCapsule)
         for b in [previous, next] { b.isBordered = false; b.font = Tokens.font(.title, weight: .regular); navigation.content.addSubview(b) }
         previous.setAccessibilityLabel("Previous Change"); next.setAccessibilityLabel("Next Change")
@@ -206,8 +219,25 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
         externalCapsule.frame = NSRect(x: w - external - 12, y: 9, width: external, height: 34)
         rightCapsule.frame = NSRect(
             x: navigation.frame.maxX + margin, y: 9, width: externalCapsule.frame.minX - navigation.frame.maxX - margin * 2, height: 34)
-        openWith.frame = NSRect(x: 2, y: 0, width: external - 4, height: 34)
+        let expanded = DesignStyle.current != nil && w >= 1110
+        for v in [compareTitle, footerName, viewCapsule, layoutCapsule] { v.isHidden = !expanded }
+        layoutCapsule.isHidden = !expanded || mode == 2
+        if expanded {
+            header.frame = NSRect(x: 0, y: 0, width: w, height: 106)
+            footer.frame = NSRect(x: 0, y: h - 50, width: w, height: 50)
+            body.frame = NSRect(x: 10, y: 106, width: w - 20, height: max(0, h - 156))
+            compareTitle.frame = NSRect(x: 97, y: 62, width: 160, height: 25)
+            leftCapsule.frame = NSRect(x: 17, y: 10, width: w / 2 - 38, height: 34)
+            rightCapsule.frame = NSRect(x: w / 2 + 21, y: 10, width: w / 2 - 38, height: 34)
+            navigation.frame = NSRect(x: w - 273, y: 57, width: 79, height: 36)
+            externalCapsule.frame = NSRect(x: w - 180, y: 57, width: 157, height: 36)
+            viewCapsule.frame = NSRect(x: 274, y: 57, width: 192, height: 36)
+            layoutCapsule.frame = NSRect(x: 480, y: 57, width: mode == 1 ? min(300, w - 766) : 179, height: 36)
+            footerName.frame = NSRect(x: w / 2, y: 19, width: w / 2 - 30, height: 17)
+        }
+        openWith.frame = NSRect(x: 2, y: 0, width: externalCapsule.frame.width - 4, height: 34)
         previous.frame = NSRect(x: 2, y: 1, width: 30, height: 32); next.frame = NSRect(x: 34, y: 1, width: 30, height: 32)
+        if expanded { previous.frame.origin.x = 6; next.frame.origin.x = 43 }
         for capsule in [leftCapsule, rightCapsule] {
             let labels = capsule.content.subviews.compactMap { $0 as? NSTextField }
             if labels.count == 2 {
@@ -215,7 +245,7 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
                 let nameW = min((labels[0].stringValue as NSString).size(withAttributes: [.font: labels[0].font!]).width + 4, max(20, cap - 65))
                 labels[0].frame = NSRect(x: 38, y: 9, width: max(20, nameW), height: 18)
                 let url = capsule === leftCapsule ? leftURL : rightURL
-                let parts = capsulePath(for: url)
+                let parts = expanded && url.isFileURL ? Array(url.deletingLastPathComponent().pathComponents.suffix(2)) : capsulePath(for: url)
                 let fullPath = parts.joined(separator: " › ")
                 let pathWidth = max(0, cap - 56 - nameW)
                 let fullWidth = (fullPath as NSString).size(withAttributes: [.font: labels[1].font!]).width
@@ -225,6 +255,14 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
                     if (shown as NSString).size(withAttributes: [.font: labels[1].font!]).width > pathWidth {
                         shown = "\(parts.first ?? "") › …"
                     }
+                }
+                if expanded {
+                    let prefix = shown + "  ›"
+                    let measured = (prefix as NSString).size(withAttributes: [.font: labels[1].font!]).width + 5
+                    labels[1].stringValue = prefix
+                    labels[1].frame = NSRect(x: 38, y: 9, width: min(measured, pathWidth), height: 17)
+                    labels[0].frame.origin.x = 44 + min(measured, pathWidth)
+                    continue
                 }
                 labels[1].stringValue = shown; labels[1].lineBreakMode = .byClipping
                 labels[1].frame = NSRect(x: 44 + nameW, y: 10, width: max(0, cap - 56 - nameW), height: 16)
@@ -236,6 +274,21 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
         ignore.frame = NSRect(x: w - 143, y: 7, width: 135, height: 20)
         let x: CGFloat = mode == 2 ? 170 : 174 + controlWidth
         facts.frame = NSRect(x: x, y: 9, width: max(0, w - x - (mode == 0 ? 151 : 14)), height: 16)
+        for (control, container) in [(viewSwitch, viewCapsule), (textMode, layoutCapsule), (imageMode, layoutCapsule)] {
+            let host = expanded ? container.content : footer
+            if control.superview !== host {
+                host.addSubview(control)
+                control.controlSize = expanded ? .regular : .small
+                control.segmentStyle = expanded ? .rounded : .automatic
+            }
+            if expanded { control.frame = container.bounds.insetBy(dx: 4, dy: 3) }
+        }
+        let ignoreHost = expanded ? header : footer
+        if ignore.superview !== ignoreHost { ignoreHost.addSubview(ignore) }
+        if expanded {
+            ignore.frame = NSRect(x: min(687, w - 435), y: 64, width: 152, height: 22)
+            facts.frame = NSRect(x: 27, y: 19, width: w / 2 - 40, height: 17)
+        }
         let imageBottom: CGFloat = imageMode.selectedSegment == 1 ? 82 : 24
         imageCanvas.frame = NSRect(x: 24, y: 54, width: w - 48, height: max(40, body.bounds.height - 54 - imageBottom))
         dimensions.frame = NSRect(x: 24, y: 22, width: w * 0.6 - 24, height: 22)
@@ -271,7 +324,7 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
     private func resizeText() {
         textCanvas.frame = NSRect(
             x: 0, y: 0, width: textScroll.contentSize.width,
-            height: max(textScroll.contentSize.height, CGFloat(textCanvas.presentation?.rows.count ?? 0) * 18 + 24));
+            height: max(textScroll.contentSize.height, CGFloat(textCanvas.presentation?.rows.count ?? 0) * textCanvas.lineHeight + 24));
         textCanvas.needsDisplay = true; textCanvas.updateCopyButtons()
     }
     private func refreshLook() {
@@ -280,6 +333,7 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
             capsule.content.layer?.backgroundColor =
                 (forceOpaque || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) ? Theme.windowBackground.cgColor : nil
         }
+        root.needsLayout = true
         window?.backgroundColor = Theme.windowBackground; root.needsDisplay = true; textCanvas.needsDisplay = true; imageCanvas.needsDisplay = true;
         if ready { buildInfo() }
     }
@@ -432,7 +486,11 @@ final class FileDiffWindow: SecondaryWindowController, NSWindowDelegate, NSMenuD
         guard let p = textCanvas.presentation, p.starts.indices.contains(change) else { return }
         focused = change; textCanvas.focused = change; textCanvas.updateCopyButtons()
         let viewport = textScroll.contentView
-        let y = max(0, min(CGFloat(p.starts[change]) * 18 + 10 - viewport.bounds.height / 3, textCanvas.bounds.height - viewport.bounds.height))
+        let y = max(
+            0,
+            min(
+                CGFloat(p.starts[change]) * textCanvas.lineHeight + 10 - viewport.bounds.height / 3, textCanvas.bounds.height - viewport.bounds.height
+            ))
         viewport.scroll(to: NSPoint(x: 0, y: y)); textScroll.reflectScrolledClipView(viewport)
         textCanvas.needsDisplay = true
         let c = p.difference.changes[change]
@@ -786,6 +844,7 @@ final class FileDiffRoot: NSView {
     override var isFlipped: Bool { true }
     override func layout() { super.layout(); owner?.layoutContents() }
     override func draw(_ dirtyRect: NSRect) {
+        if DesignStyle.current != nil { DesignStyle.drawBackdrop(in: bounds); return }
         Theme.windowBackground.setFill(); bounds.fill(); Theme.hairline.setFill(); NSRect(x: 0, y: 51, width: bounds.width, height: 1).fill();
         NSRect(x: 0, y: bounds.height - 33, width: bounds.width, height: 1).fill()
     }

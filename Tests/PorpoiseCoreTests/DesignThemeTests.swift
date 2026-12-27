@@ -3,6 +3,38 @@ import PorpoiseCore
 import Testing
 
 struct DesignThemeTests {
+    @Test func exportedVersionTwoBeforePanelTokensStillLoads() throws {
+        let current = DesignTheme.glass
+        var root = try #require(JSONSerialization.jsonObject(with: current.encoded()) as? [String: Any])
+        var metrics = try #require(root["metrics"] as? [String: Double])
+        for key in [
+            "columnHeight", "columnWidth", "columnIconSize", "columnPreviewWidth", "settingsFormWidth", "settingsRowHeight", "settingsGroupRadius",
+            "terminalLineSpacing", "terminalHeaderHeight",
+        ] {
+            metrics.removeValue(forKey: key)
+        }
+        root["metrics"] = metrics
+        var options = try #require(root["options"] as? [String: String])
+        options.removeValue(forKey: "settingsForm")
+        options.removeValue(forKey: "onboarding")
+        root["options"] = options
+        for variant in ["light", "dark"] {
+            var v = try #require(root[variant] as? [String: Any])
+            for group in ["opacity", "colors"] {
+                var values = try #require(v[group] as? [String: Any])
+                for key in ["scrim", "panelScrim", "previewScrim"] { values.removeValue(forKey: key) }
+                v[group] = values
+            }
+            root[variant] = v
+        }
+        let legacy = try JSONSerialization.data(withJSONObject: root)
+        #expect(try DesignTheme.decode(legacy) == current)
+        metrics["columnWidth"] = 0
+        root["metrics"] = metrics
+        let invalid = try JSONSerialization.data(withJSONObject: root)
+        #expect(throws: Error.self) { try DesignTheme.decode(invalid) }
+    }
+
     @Test func defaultDesignRoundTripsThroughThePublicFormat() throws {
         let glass = DesignTheme.glass
         #expect(glass.name == "Glass")

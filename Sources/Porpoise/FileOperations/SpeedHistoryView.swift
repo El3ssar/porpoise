@@ -3,6 +3,7 @@ import PorpoiseCore
 
 /// A bounded, static rendering of the transfer's measured samples. No sampling timer or per-file list lives here.
 final class SpeedHistoryView: NSView {
+    var compact = false
     var currentSpeed: Double?
     var averageSpeed: Double?
     var samples: [TransferSpeedSample] = [] { didSet { needsDisplay = true; describe() } }
@@ -45,21 +46,23 @@ final class SpeedHistoryView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let plot = bounds.insetBy(dx: 0, dy: 24)
+        let plot = bounds.insetBy(dx: 0, dy: compact ? 1 : 24)
         guard plot.width > 0, plot.height > 0 else { return }
-        Theme.separator.withAlphaComponent(0.5).setStroke()
-        let grid = NSBezierPath()
-        for part in [0.0, 0.5, 1.0] {
-            let y = plot.minY + plot.height * part
-            grid.move(to: CGPoint(x: plot.minX, y: y)); grid.line(to: CGPoint(x: plot.maxX, y: y))
+        if !compact {
+            Theme.separator.withAlphaComponent(0.5).setStroke()
+            let grid = NSBezierPath()
+            for part in [0.0, 0.5, 1.0] {
+                let y = plot.minY + plot.height * part
+                grid.move(to: CGPoint(x: plot.minX, y: y)); grid.line(to: CGPoint(x: plot.maxX, y: y))
+            }
+            grid.lineWidth = 0.5; grid.stroke()
         }
-        grid.lineWidth = 0.5; grid.stroke()
         let values = valid
         guard values.count >= 2, let last = values.last else { return }
         let duration = max(1, last.elapsed)
         let peak = max(1, values.map(\.bytesPerSecond).max() ?? 1)
         let magnitude = pow(10, floor(log10(peak)))
-        let scale = ([1.0, 2, 5, 10].first { $0 * magnitude >= peak * 1.05 } ?? 10) * magnitude
+        let scale = compact ? peak * 1.08 : ([1.0, 2, 5, 10].first { $0 * magnitude >= peak * 1.05 } ?? 10) * magnitude
         let segments = Dictionary(grouping: values, by: \.segment).values.sorted { ($0.first?.elapsed ?? 0) < ($1.first?.elapsed ?? 0) }
         for segment in segments {
             let points = segment.map { value in
@@ -72,9 +75,13 @@ final class SpeedHistoryView: NSView {
             let area = NSBezierPath(); area.move(to: CGPoint(x: start.x, y: plot.maxY)); area.line(to: start)
             for point in points.dropFirst() { line.line(to: point); area.line(to: point) }
             area.line(to: CGPoint(x: end.x, y: plot.maxY)); area.close()
-            Theme.activeText.withAlphaComponent(0.10).setFill(); area.fill()
+            if !DesignStyle.opaque {
+                NSGradient(starting: Theme.activeText.withAlphaComponent(0.32), ending: Theme.activeText.withAlphaComponent(0.03))?.draw(
+                    in: area, angle: 90)
+            }
             Theme.activeText.setStroke(); line.lineWidth = 1.5; line.lineJoinStyle = .round; line.stroke()
         }
+        if compact { return }
         let style: [NSAttributedString.Key: Any] = [.font: Tokens.font(.footnote), .foregroundColor: Theme.windowTextInactive]
         (FileFormat.speed(scale) as NSString).draw(at: CGPoint(x: plot.minX, y: 0), withAttributes: style)
         if let currentSpeed {

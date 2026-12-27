@@ -1,5 +1,6 @@
 import AVKit
 import AppKit
+import ImageIO
 import PorpoiseCore
 import PorpoiseFileSystem
 import PorpoiseServices
@@ -9,6 +10,9 @@ import QuickLookThumbnailing
 /// or the current folder.
 final class InformationPanel: NSView, ThumbnailOwner {
     private let preview = PreviewImageView()
+    private var photoInspector: PhotoInspector?
+    private var photoURL: URL?
+    private var expandedMetadata = false
     let codePreview = CodePreviewView(frame: .zero)
     private let codeSource = PreviewSource.Session()
     private let previewSpinner = NSProgressIndicator()
@@ -139,6 +143,10 @@ final class InformationPanel: NSView, ThumbnailOwner {
     override func layout() {
         super.layout()
         material.frame = bounds
+        if layoutPhotoInspector() { return }
+        photoInspector?.isHidden = true
+        material.isHidden = !showsMaterial
+        detailsScroll.isHidden = false
         let w = bounds.width
         let contentWidth = max(0, w - 24)
         let availableHeight = max(0, bounds.height - 32)
@@ -187,6 +195,71 @@ final class InformationPanel: NSView, ThumbnailOwner {
         updateControls()
     }
 
+    /// The inspector sits beside both the navigator and the listing. Align its card with
+    /// the listing, falling back to the scrollable inspector when a window is short or narrow.
+    private func layoutPhotoInspector() -> Bool {
+        guard let inspector = photoInspector, let photoURL, DesignStyle.current != nil,
+            let controller = window?.windowController as? MainWindowController, controller.tabs.indices.contains(controller.current),
+            let host = controller.centerColumn.host, host.window === window,
+            codePreview.isHidden, player.player == nil, Settings.shared.infoShowPreview,
+            Tokens.font(.body, scaled: true).pointSize <= 16
+        else { return false }
+        let top = showsMaterial ? max(0, convert(host.bounds, from: host).minY) : 0
+        let inset = showsMaterial ? max(0, DesignStyle.metric("gutter", 8) - controller.hSplit.dividerThickness) : 0
+        let rect = CGRect(x: inset, y: top, width: bounds.width - inset, height: bounds.height - top)
+        guard rect.width >= 228, rect.height >= (showsMaterial ? 512 : 430) else { return false }
+        let selected = controller.view === container && controller.selectedURLs == [photoURL]
+        inspector.frame = rect
+        inspector.configure(expanded: expandedMetadata, selected: selected, shareable: controller.canPerformToolbarCommand(.share))
+        inspector.isHidden = false
+        material.isHidden = true
+        detailsScroll.isHidden = !expandedMetadata
+        if expandedMetadata {
+            detailsScroll.frame = CGRect(x: rect.minX + 16, y: rect.minY + 52, width: rect.width - 32, height: rect.height - 70)
+            detailsScroll.tile()
+            let width = detailsScroll.contentSize.width
+            for case let row as NSStackView in grid.arrangedSubviews {
+                (row.arrangedSubviews.last as? NSTextField)?.preferredMaxLayoutWidth = valueWidth
+            }
+            let size = grid.fittingSize
+            let nameHeight = nameLabel.sizeThatFits(CGSize(width: width, height: 200)).height
+            detailsContent.frame = CGRect(x: 0, y: 0, width: width, height: nameHeight + 12 + size.height)
+            nameLabel.frame = CGRect(x: 0, y: 0, width: width, height: nameHeight)
+            grid.frame = CGRect(x: 0, y: nameHeight + 12, width: min(width, size.width), height: size.height)
+            preview.frame = .zero
+        } else {
+            preview.frame = inspector.imageFrame.offsetBy(dx: rect.minX, dy: rect.minY)
+        }
+        previewSpinner.frame = .zero
+        previewStatus.frame = .zero
+        return true
+    }
+
+    private func handlePhotoAction(_ action: PhotoInspector.Action, from sender: NSButton) {
+        guard let controller = window?.windowController as? MainWindowController, controller.view === container else { return }
+        switch action {
+        case .close:
+            let menu = NSMenuItem()
+            menu.tag = 1
+            controller.togglePanel(menu)
+        case .details:
+            expandedMetadata.toggle()
+            needsLayout = true
+        default:
+            guard let photoURL, controller.selectedURLs == [photoURL], let epoch = shareEpoch,
+                FileOperationsController.shareReadGeneration(photoURL) == epoch
+            else { return }
+            switch action {
+            case .preview: controller.quickLook(sender)
+            case .share: controller.shareItems(sender)
+            case .tags, .addTag:
+                MainWindowController.popUpActionMenu(controller.tagsMenu(for: controller.view.model.selectedItems), sender)
+            case .more: controller.showActionMenu(from: sender)
+            default: break
+            }
+        }
+    }
+
     private var valueWidth: CGFloat { max(1, min(detailsScroll.contentSize.width, 420) - 104) }
 
     // MARK: Player controls
@@ -232,8 +305,9 @@ final class InformationPanel: NSView, ThumbnailOwner {
 
     /// Keep the inspector's reading/scrolling stop, then expose its live native playback controls.
     var keyboardControls: [NSView] {
-        guard KeyboardAccess.isFull(), window != nil, !controls.isHidden else { return [] }
-        return controls.keyboardControls
+        guard KeyboardAccess.isFull(), window != nil else { return [] }
+        if let photoInspector, !photoInspector.isHidden { return photoInspector.keyboardControls }
+        return controls.isHidden ? [] : controls.keyboardControls
     }
 
     // MARK: Visibility
@@ -372,7 +446,9 @@ final class InformationPanel: NSView, ThumbnailOwner {
         guard let epoch = shareEpoch, urls.first.map({ FileOperationsController.shareReadGeneration($0) == epoch }) ?? true,
             urls.dropFirst().allSatisfy({ FileOperationsController.allowsShareRead($0) })
         else { return showOfflineShare() }
+        photoURL = nil
         if urls != scrollSelection {
+            expandedMetadata = false
             scrollSelection = urls
             detailsScroll.contentView.scroll(to: .zero)
             detailsScroll.reflectScrolledClipView(detailsScroll.contentView)
@@ -400,11 +476,15 @@ final class InformationPanel: NSView, ThumbnailOwner {
         let listed = container.flatMap { c in c.model.index(of: u).flatMap { c.model.rows.indices.contains($0) ? c.model.rows[$0].item : nil } }
         if let listed { show(listed, details: nil) }
         let cached = metadataCache
+        let photoMetadata =
+            DesignStyle.current != nil && Settings.shared.infoShowPreview && Settings.shared.previewImages
+            && epoch == 0 && listed.map(Thumbnails.wantsPreview) == true
         // Only the latest read lands: one begun before the item changed (and shown again) would put back what it was.
         detailGeneration &+= 1
         let generation = detailGeneration
         let work = DispatchWorkItem { [weak self] in
-            let read = FileOperationsController.shareReadGeneration(u) == epoch ? Self.readDetails(of: u, spotlight: cached) : nil
+            let read =
+                FileOperationsController.shareReadGeneration(u) == epoch ? Self.readDetails(of: u, spotlight: cached, photo: photoMetadata) : nil
             DispatchQueue.main.async {
                 guard let self, self.shownURLs == urls, self.detailGeneration == generation else { return }
                 guard FileOperationsController.shareReadGeneration(u) == self.shareEpoch, self.shareEpoch != nil else {
@@ -422,6 +502,7 @@ final class InformationPanel: NSView, ThumbnailOwner {
 
     /// Nothing to show.
     private func clear() {
+        photoURL = nil
         stopPlayer()
         cancelImagePreview()
         previewStatus.stringValue = ""
@@ -442,6 +523,21 @@ final class InformationPanel: NSView, ThumbnailOwner {
         if !keepsPreview {
             showPreview(of: item)
             setupPlayer(for: item)
+        }
+        if DesignStyle.current != nil, item.url.isFileURL, item.utType?.conforms(to: .image) == true,
+            Thumbnails.wantsPreview(item), Settings.shared.infoShowPreview
+        {
+            if photoInspector == nil {
+                let inspector = PhotoInspector(compact: !showsMaterial)
+                inspector.action = { [weak self] action, button in self?.handlePhotoAction(action, from: button) }
+                inspector.isHidden = true
+                addSubview(inspector, positioned: .below, relativeTo: preview)
+                photoInspector = inspector
+            }
+            photoURL = item.url
+            photoInspector?.display(item, details: details, date: item.modificationDate.map(formatted) ?? "—")
+        } else {
+            photoURL = nil
         }
         addDetailRows(for: item, details: details)
         needsLayout = true
@@ -473,13 +569,13 @@ final class InformationPanel: NSView, ThumbnailOwner {
     }
 
     /// Reads it (nil: the item is gone). `spotlight`: details already read, by item and date.
-    nonisolated static func readDetails(of u: URL, spotlight cache: [String: [(String, String)]]) -> Details? {
+    nonisolated static func readDetails(of u: URL, spotlight cache: [String: [(String, String)]], photo: Bool = false) -> Details? {
         guard let epoch = FileOperationsController.shareReadGeneration(u),
             FileOperationsController.allowsShareRead(u, kind: "details")
         else { return nil }
         // A new URL: one already asked keeps the resource values it read then (a grown file would show its old size).
         guard let item = FileItem.load(URL(fileURLWithPath: u.path, isDirectory: u.hasDirectoryPath)) else { return nil }
-        let key = String(epoch) + "|" + item.url.path + "|" + String(item.modificationDate?.timeIntervalSinceReferenceDate ?? 0)
+        let key = String(epoch) + (photo ? "|photo|" : "|") + item.url.path + "|" + String(item.modificationDate?.timeIntervalSinceReferenceDate ?? 0)
         guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
         let count = item.isBrowsableFolder ? DirectoryLister.childCount(u, includeHidden: false) : nil
         guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
@@ -487,11 +583,35 @@ final class InformationPanel: NSView, ThumbnailOwner {
         guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
         let tags = (try? u.resourceValues(forKeys: [.tagNamesKey]).tagNames) ?? []
         guard epoch == FileOperationsController.shareReadGeneration(u) else { return nil }
-        return Details(
-            item: item,
-            childCount: count, permissions: permissions, tags: tags,
-            spotlight: cache[key] ?? spotlightMetadata(item),
-            spotlightKey: key)
+        var metadata = cache[key] ?? spotlightMetadata(item)
+        if photo, cache[key] == nil, item.utType?.conforms(to: .image) == true, !item.isSymlink,
+            FileOperationsController.shareReadGeneration(u) == 0
+        {
+            Self.appendPhotoProperties(item.url, to: &metadata)
+        }
+        return Details(item: item, childCount: count, permissions: permissions, tags: tags, spotlight: metadata, spotlightKey: key)
+    }
+
+    /// A newly created photo may not have Spotlight metadata yet. Inspect a bounded header
+    /// on the detail queue without following links or materializing cloud placeholders.
+    nonisolated private static func appendPhotoProperties(_ url: URL, to metadata: inout [(String, String)]) {
+        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { return }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(descriptor, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_flags & 0x40000000 == 0,
+            let data = try? file.read(upToCount: 128 * 1024),
+            let image = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+            let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [String: Any]
+        else { return }
+        if !metadata.contains(where: { $0.0 == "Dimensions:" }), let w = properties[kCGImagePropertyPixelWidth as String] as? Int,
+            let h = properties[kCGImagePropertyPixelHeight as String] as? Int
+        {
+            metadata.append(("Dimensions:", "\(w) × \(h)"))
+        }
+        if let color = (properties[kCGImagePropertyProfileName as String] ?? properties[kCGImagePropertyColorModel as String]) as? String {
+            metadata.append(("Color space:", color))
+        }
     }
 
     private func showSummary(of urls: [URL]) {

@@ -40,8 +40,17 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
             progressWindow
             ?? NSWindow(
                 contentRect: CGRect(x: 0, y: 0, width: 480, height: 200),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         window.title = "Transfers"
+        if progressWindow == nil {
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.isMovableByWindowBackground = true
+            for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                window.standardWindowButton(kind)?.isHidden = true
+            }
+            window.contentView = TransferSurface(frame: NSRect(origin: .zero, size: window.frame.size))
+        }
         window.contentMinSize = NSSize(width: 440, height: 164)
         window.contentMaxSize = NSSize(width: 640, height: 720)
         window.isReleasedWhenClosed = false
@@ -99,6 +108,29 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
 
     private func build() {
         guard let content = window?.contentView else { return }
+        let heading = NSTextField(labelWithString: "Transfers")
+        heading.font = DesignStyle.font(size: 18, weight: .semibold)
+        heading.textColor = Theme.windowText
+        heading.frame = CGRect(x: 21, y: content.bounds.height - 42, width: 290, height: 25)
+        heading.autoresizingMask = [.minYMargin, .maxXMargin]
+        content.addSubview(heading)
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.frame = CGRect(x: 22, y: content.bounds.height - 55, width: content.bounds.width - 44, height: 1)
+        separator.autoresizingMask = [.minYMargin, .width]
+        content.addSubview(separator)
+        func windowButton(_ symbol: String, _ label: String, offset: CGFloat, action: Selector) {
+            let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!, target: window, action: action)
+            button.isBordered = false
+            button.contentTintColor = Theme.windowTextInactive
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+            button.frame = CGRect(x: content.bounds.width - offset - 14, y: content.bounds.height - 42, width: 28, height: 28)
+            button.autoresizingMask = [.minYMargin, .minXMargin]
+            content.addSubview(button)
+        }
+        windowButton("chevron.down", "Minimize Transfers", offset: 62, action: #selector(NSWindow.performMiniaturize(_:)))
+        windowButton("xmark", "Close Transfers", offset: 28, action: #selector(NSWindow.performClose(_:)))
         cardScroll.documentView = cardDocument
         cardDocument.addSubview(cards)
         cardDocument.translatesAutoresizingMaskIntoConstraints = false
@@ -118,7 +150,7 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
             content.addSubview(view); view.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 view.leadingAnchor.constraint(equalTo: content.leadingAnchor), view.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                view.topAnchor.constraint(equalTo: content.topAnchor), view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                view.topAnchor.constraint(equalTo: content.topAnchor, constant: 54), view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             ])
         }
         Theme.whenChanged(self) { [weak self] in self?.window?.backgroundColor = Theme.windowBackground }
@@ -166,6 +198,7 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
                 }
                 jobCards[activity.id] = card
             }
+            jobCards[activity.id]?.showsTrend = rows.count == 1 && edits.isEmpty
             jobCards[activity.id]?.update(activity)
         }
         for edit in edits {
@@ -205,8 +238,9 @@ final class ActivityWindowController: SecondaryWindowController, NSWindowDelegat
         guard let window else { return }
         let width = max(100, window.contentLayoutRect.width - 56)
         for (id, card) in editCards { heightConstraints[id]?.constant = card.height(for: width) }
-        let content = heightConstraints.values.reduce(CGFloat(40)) { $0 + $1.constant } + CGFloat(max(0, layoutIdentity.count - 1)) * 20
-        let height = min(520, max(164, content))
+        let content = heightConstraints.values.reduce(CGFloat(94)) { $0 + $1.constant } + CGFloat(max(0, layoutIdentity.count - 1)) * 20
+        let chrome = max(0, (window.contentView?.bounds.height ?? 0) - window.contentLayoutRect.height)
+        let height = min(520 + chrome, max(164 + chrome, content))
         guard lastAutomaticHeight != height else { return }
         lastAutomaticHeight = height
         let top = window.frame.maxY

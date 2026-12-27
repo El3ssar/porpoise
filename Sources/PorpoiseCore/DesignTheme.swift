@@ -37,6 +37,28 @@ public struct DesignTheme: Codable, Equatable, Sendable {
         symbols = try c.decode([String: String].self, forKey: .symbols)
         light = try c.decode(Variant.self, forKey: .light)
         dark = try c.decode(Variant.self, forKey: .dark)
+        // Additive tokens are optional on input for already exported version 2 documents.
+        if light.colors["scrim"] == nil { light.colors["scrim"] = ThemeColor(11, 18, 30) }
+        if dark.colors["scrim"] == nil { dark.colors["scrim"] = ThemeColor(11, 18, 30) }
+        if light.opacity["scrim"] == nil { light.opacity["scrim"] = 0.23 }
+        if dark.opacity["scrim"] == nil { dark.opacity["scrim"] = 0.42 }
+        for (role, alpha) in ["panelScrim": 0.25, "previewScrim": 0.29] {
+            if light.colors[role] == nil { light.colors[role] = ThemeColor(11, 22, 38) }
+            if dark.colors[role] == nil { dark.colors[role] = ThemeColor(11, 22, 38) }
+            if light.opacity[role] == nil { light.opacity[role] = alpha }
+            if dark.opacity[role] == nil { dark.opacity[role] = alpha }
+        }
+        if metrics["settingsFormWidth"] == nil { metrics["settingsFormWidth"] = 737 }
+        if metrics["settingsRowHeight"] == nil { metrics["settingsRowHeight"] = 44 }
+        if metrics["settingsGroupRadius"] == nil { metrics["settingsGroupRadius"] = 13 }
+        if metrics["terminalHeaderHeight"] == nil { metrics["terminalHeaderHeight"] = 36 }
+        if metrics["columnWidth"] == nil { metrics["columnWidth"] = 218 }
+        if metrics["columnHeight"] == nil { metrics["columnHeight"] = 34 }
+        if metrics["columnIconSize"] == nil { metrics["columnIconSize"] = 22 }
+        if metrics["columnPreviewWidth"] == nil { metrics["columnPreviewWidth"] = 324 }
+        if options["settingsForm"] == nil { options["settingsForm"] = "grouped" }
+        if options["onboarding"] == nil { options["onboarding"] = "compact" }
+        if metrics["terminalLineSpacing"] == nil { metrics["terminalLineSpacing"] = 1.35 }
         try validate()
     }
 
@@ -89,6 +111,8 @@ public struct DesignTheme: Codable, Equatable, Sendable {
         "duration.indeterminate": 0.02...3,
         "duration.hoverIn": 0.02...3,
         "duration.hoverOut": 0.02...3,
+        "settingsFormWidth": 600...900, "settingsRowHeight": 36...54, "settingsGroupRadius": 0...24, "terminalHeaderHeight": 28...52,
+        "columnWidth": 160...320, "columnHeight": 28...56, "columnIconSize": 16...28, "columnPreviewWidth": 200...440, "terminalLineSpacing": 1...1.6,
         "settingsSidebarWidth": 180...260, "backdropAngle": -360...360, "selectionAngle": -360...360, "windowInset": 0...24, "gutter": 0...24,
         "paneRadius": 0...32, "sidebarRadius": 0...40,
         "sidebarWidth": 160...300,
@@ -102,7 +126,8 @@ public struct DesignTheme: Codable, Equatable, Sendable {
         "dateWidth": 120...240, "kindWidth": 90...210, "sizeWidth": 75...150,
     ]
     public static let choices: [String: Set<String>] = [
-        "detailColumns": ["adaptive", "standard"], "settingsNavigation": ["toolbar", "sidebar"], "navigation": ["inline", "separate"],
+        "detailColumns": ["adaptive", "standard"], "settingsForm": ["grouped", "columns"], "onboarding": ["compact", "detailed"],
+        "settingsNavigation": ["toolbar", "sidebar"], "navigation": ["inline", "separate"],
         "sidebarPicker": ["compact", "segmented"],
         "controls": ["frost", "flat", "native"], "tabs": ["capsule", "document", "underline"],
         "sidebarIcons": ["symbols", "files"], "selection": ["gradient", "solid", "outline"],
@@ -131,9 +156,11 @@ public struct DesignTheme: Codable, Equatable, Sendable {
             throw Invalid("Use SF Symbol names only.")
         }
         for v in [light, dark] {
-            guard Set(v.colors.keys) == Set(ThemeRole.allCases.map(\.rawValue) + ["border", "shadow", "frost"]),
+            guard
+                Set(v.colors.keys) == Set(ThemeRole.allCases.map(\.rawValue) + ["border", "shadow", "frost", "scrim", "panelScrim", "previewScrim"]),
                 Set(v.gradients.keys) == ["selection", "window"], v.gradients.values.allSatisfy({ (2...8).contains($0.count) }),
-                Set(v.opacity.keys) == ["border", "shadow", "top", "bottom"], v.opacity.values.allSatisfy({ (0...1).contains($0) }),
+                Set(v.opacity.keys) == ["border", "shadow", "top", "bottom", "scrim", "panelScrim", "previewScrim"],
+                v.opacity.values.allSatisfy({ (0...1).contains($0) }),
                 v.lights.count <= 8,
                 v.lights.allSatisfy({
                     (0...1).contains($0.x) && (0...1).contains($0.y) && (0.01...2).contains($0.radius) && (0...1).contains($0.alpha)

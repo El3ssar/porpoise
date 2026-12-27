@@ -188,7 +188,13 @@ final class ColumnBrowserView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.browser)
         setAccessibilityLabel("Columns")
-        Theme.whenChanged(self) { [weak self] in self?.strip.backgroundColor = Theme.viewBackground }
+        Theme.whenChanged(self) { [weak self] in
+            guard let self else { return }
+            strip.backgroundColor = Theme.viewBackground
+            let newWidth = Self.defaultWidth
+            for index in sizes.indices where sizes[index].usesDefaultWidth { sizes[index].width = newWidth }
+            needsLayout = true
+        }
         // Servers and cloud folders aren't watched as this Mac's are: the other columns follow an operation's changes
         // and the service's own (the focused column is the pane's, which already does).
         let center = NotificationCenter.default
@@ -256,9 +262,17 @@ final class ColumnBrowserView: NSView {
     /// The folders of the columns, first to last (the preview has none).
     var folders: [URL] { shownColumns.compactMap(\.url) }
 
+    /// The theme specifies the distance between column starts, including the divider.
+    private static var defaultWidth: CGFloat {
+        if Settings.store.object(forKey: "browserColumnWidth") != nil { return ViewStyleStore().browserColumnWidth }
+        return DesignStyle.metric("columnWidth", ViewStyleStore.defaultBrowserColumnWidth + 1) - 1
+    }
     func width(of url: URL?) -> CGFloat {
-        guard let url else { return previewWidth ?? max(ViewStyleStore().browserColumnWidth, Self.previewMinimum) }
-        return size(of: url)?.width ?? ViewStyleStore().browserColumnWidth
+        guard let url else {
+            let ideal = DesignStyle.metric("columnPreviewWidth", Self.previewMinimum)
+            return previewWidth ?? max(Self.defaultWidth, Self.previewMinimum, ideal)
+        }
+        return size(of: url)?.width ?? Self.defaultWidth
     }
 
     /// The icon size of the column listing `url`.
@@ -266,7 +280,7 @@ final class ColumnBrowserView: NSView {
 
     /// Column `c` was zoomed under the pointer: its new icon size is its own.
     func columnZoomed(_ c: BrowserColumn) {
-        let k = Self.key(c.url), s = c.model.props.iconSize(for: .columns)
+        let k = Self.key(c.url), s = c.list.columnIconOverride
         if let i = sizes.firstIndex(where: { Self.key($0.url) == k }), sizes[i].iconSize != s { sizes[i].iconSize = s }
     }
 
@@ -309,6 +323,8 @@ final class ColumnBrowserView: NSView {
         if let s = restoring, Self.key(s.focused) == here {
             root = s.root
             sizes = s.sizes
+            let defaultWidth = Self.defaultWidth
+            for index in sizes.indices where sizes[index].usesDefaultWidth { sizes[index].width = defaultWidth }
             previewWidth = s.previewWidth
         } else {
             restoring = nil
@@ -402,13 +418,13 @@ final class ColumnBrowserView: NSView {
     func shareLook() {
         let p = container.model.props
         if !navigating, !arriving, let i = sizes.firstIndex(where: { Self.key($0.url) == Self.key(container.url) }) {
-            sizes[i].iconSize = p.iconSize(for: .columns)
+            sizes[i].iconSize = container.list.columnIconOverride
         }
         for c in before + [after].compactMap({ $0 }) {
             c.list.isActiveView = container.isActive
             var q = c.model.props
-            if let s = iconSize(of: c.url) { q.setIconSize(s, for: .columns) }
             q.previews = p.previews
+            if let s = iconSize(of: c.url) { q.setIconSize(s, for: .columns) } else { q.resetIconSize(for: .columns) }
             // Hidden files show in every column or in none (⌥⌘. acts on the focused one).
             q.showHidden = p.showHidden
             if q != c.model.props { c.model.props = q }
@@ -420,9 +436,9 @@ final class ColumnBrowserView: NSView {
     /// Puts the columns in place; `scrolling`: brings the last one into view.
     func arrange(scrolling: Bool) {
         fitSizes()
-        if arriving, let s = iconSize(of: container.url), container.model.props.iconSize(for: .columns) != s {
+        if arriving, let column = size(of: container.url), container.list.columnIconOverride != column.iconSize {
             var p = container.model.props
-            p.setIconSize(s, for: .columns)
+            if let s = column.iconSize { p.setIconSize(s, for: .columns) } else { p.resetIconSize(for: .columns) }
             container.model.props = p
         }
         shareLook()
@@ -574,14 +590,14 @@ final class ColumnBrowserView: NSView {
             sizes.removeFirst(k)
         } else if let top = sizes.first, let k = folders.firstIndex(where: { Self.key($0) == Self.key(top.url) }) {
             // Up from the first column: its parent comes before it.
-            let width = ViewStyleStore().browserColumnWidth
+            let width = Self.defaultWidth
             sizes.insert(contentsOf: folders[..<k].map { ColumnSize(url: $0, width: width, iconSize: top.iconSize) }, at: 0)
         }
         for (i, f) in folders.enumerated() {
             if i < sizes.count, Self.key(sizes[i].url) == Self.key(f) { continue }
             sizes.removeSubrange(min(i, sizes.count)...)
-            let icon = i > 0 ? sizes[i - 1].iconSize : container.model.props.iconSize(for: .columns)
-            sizes.append(ColumnSize(url: f, width: ViewStyleStore().browserColumnWidth, iconSize: icon))
+            let icon = i > 0 ? sizes[i - 1].iconSize : container.list.columnIconOverride
+            sizes.append(ColumnSize(url: f, width: Self.defaultWidth, iconSize: icon))
         }
         // A file's preview replaced what was after its column.
         if showsPreview, sizes.count > folders.count { sizes.removeSubrange(folders.count...) }
@@ -595,7 +611,7 @@ final class ColumnBrowserView: NSView {
         if all {
             // Option: every column, and the width new ones open at (Finder).
             ViewStyleStore().browserColumnWidth = width
-            for j in sizes.indices { sizes[j].width = width }
+            for j in sizes.indices { sizes[j].width = width; sizes[j].usesDefaultWidth = false }
         } else if let url = shown[i].url {
             setWidth(width, of: url)
         } else {
@@ -618,7 +634,7 @@ final class ColumnBrowserView: NSView {
 
     private func setWidth(_ w: CGFloat, of url: URL) {
         let k = Self.key(url)
-        if let i = sizes.firstIndex(where: { Self.key($0.url) == k }) { sizes[i].width = w }
+        if let i = sizes.firstIndex(where: { Self.key($0.url) == k }) { sizes[i].width = w; sizes[i].usesDefaultWidth = false }
     }
 
     /// Every column as wide as the widest of them needs, and new ones open at that width (the handle's menu).
@@ -632,7 +648,9 @@ final class ColumnBrowserView: NSView {
     func fittingWidth(_ list: ItemListView) -> CGFloat {
         var widest: CGFloat = 0
         for r in list.model.rows.prefix(5000) { widest = max(widest, list.textWidth(list.model.displayName(for: r.item))) }
-        let chrome = 2 * ItemListView.columnsInset + 6 + list.iconSize + 6 + ItemListView.chevronWidth + 12
+        let inset = list.presentation.styled ? max(2, list.presentation.inset / 2) : ItemListView.columnsInset
+        let gap = list.presentation.styled ? list.presentation.nameGap : 6
+        let chrome = 2 * (inset + gap) + list.iconSize + ItemListView.chevronWidth + 12
         let range = ViewStyleStore.browserColumnWidths
         return min(max(ceil(widest + chrome), range.lowerBound), range.upperBound)
     }
@@ -761,7 +779,8 @@ extension ColumnBrowserView: ItemListViewDelegate {
 struct ColumnSize: Equatable {
     var url: URL
     var width: CGFloat
-    var iconSize: CGFloat
+    var iconSize: CGFloat?
+    var usesDefaultWidth = true
 }
 
 /// The strip the columns sit on: draws the dividers between them.
@@ -771,10 +790,12 @@ final class ColumnStripContent: NSView {
 
     override func draw(_ dirty: NSRect) {
         Theme.viewBackground.setFill()
-        dirty.fill()
+        bounds.intersection(dirty).fill()
         Theme.separator.setFill()
+        let inset = DesignStyle.metric("rowInset", 0)
+        let thickness = Theme.increasedContrast ? 1 : min(1, DesignStyle.metric("borderWidth", 1))
         for x in browser?.dividers ?? [] where x < bounds.width {
-            CGRect(x: x, y: 0, width: 1, height: bounds.height).intersection(dirty).fill()
+            CGRect(x: x, y: inset, width: thickness, height: max(0, bounds.height - 2 * inset)).intersection(dirty).fill()
         }
     }
 }

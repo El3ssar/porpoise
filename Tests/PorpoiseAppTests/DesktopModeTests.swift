@@ -1245,7 +1245,18 @@ import Testing
         for lines in [1, 2, 3, 0] {
             Settings.shared.iconsMaxLines = lines
             grid.relayout(); browser.computeLayout(); browser.frames = grid.frames
-            #expect(grid.maxLabelLines == browser.maxLabelLines && grid.nameTextRect(0) == browser.nameTextRect(0))
+            #expect(grid.maxLabelLines == browser.maxLabelLines)
+            let desktopLabel = grid.nameTextRect(0)
+            let browserLabel = browser.nameTextRect(0)
+            if browser.gallery && grid.onStyledDesktop {
+                // A gallery reserves a wider photo slot with a larger gap. Label width and wrapping still match.
+                #expect(desktopLabel.minX == browserLabel.minX && desktopLabel.width == browserLabel.width)
+                #expect(desktopLabel.maxY == browserLabel.maxY)
+                #expect(desktopLabel.minY == grid.iconRect(0).maxY + ItemListView.pad)
+                #expect(browserLabel.minY == browser.iconRect(0).maxY + ItemListView.pad + 10)
+            } else {
+                #expect(desktopLabel == browserLabel)
+            }
             #expect(
                 grid.iconsLabel(name, width: 120, maxLines: grid.maxLabelLines).label
                     == browser.iconsLabel(name, width: 120, maxLines: browser.maxLabelLines).label)

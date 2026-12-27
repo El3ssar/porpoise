@@ -6,8 +6,12 @@ import PorpoiseServices
 extension PlacesPanel {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .outline }
-    override func accessibilityLabel() -> String? { "Places" }
-    override func accessibilityChildren() -> [Any]? { rows.indices.map { PlaceAccessibilityElement(panel: self, index: $0) } }
+    override func accessibilityLabel() -> String? { isFooter ? "Trash" : "Places" }
+    override func accessibilityChildren() -> [Any]? {
+        var children: [Any] = rows.indices.map { PlaceAccessibilityElement(panel: self, index: $0) }
+        if isFooter && !isHidden && !more.isHidden { children.append(more) }
+        return children
+    }
 }
 
 final class PlaceAccessibilityElement: NSAccessibilityElement {
@@ -42,7 +46,7 @@ final class PlaceAccessibilityElement: NSAccessibilityElement {
 
     override func isAccessibilityDisclosed() -> Bool {
         guard case .header(let s) = kind else { return false }
-        return !PlacesModel.shared.collapsedSections.contains(s)
+        return !(panel?.collapsed ?? PlacesModel.shared.collapsedSections).contains(s)
     }
 
     override func isAccessibilitySelected() -> Bool {

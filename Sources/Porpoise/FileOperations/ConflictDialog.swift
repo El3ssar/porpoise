@@ -1,7 +1,6 @@
 import AppKit
 import PorpoiseCore
 import PorpoiseServices
-import QuickLookThumbnailing
 
 /// The type scale, shortened for the text styles in this file.
 private typealias FontSize = Tokens.FontSize
@@ -13,7 +12,11 @@ final class ConflictDialog: NSObject {
     let window: NSWindow
     private let applyAll = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let method = NSPopUpButton()
+    private let rule = NSButton(title: "Apply", target: nil, action: nil)
     private let counts = NSTextField(labelWithString: "")
+    private var itemViews: [NSView] = []
+    private var ruleViews: [NSView] = []
+    private var comparisonVisible = false
     private var completion: ((ConflictAnswer) -> Void)?
     private var retainedSelf: ConflictDialog?
     private let methods: [TransferCompareMethod] = [.sizeAndDate, .sizeOnly, .content]
@@ -21,15 +24,18 @@ final class ConflictDialog: NSObject {
     init(info: ConflictInfo, kind: FileOperationKind) {
         self.info = info
         self.kind = kind
-        window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 374), styleMask: [.titled], backing: .buffered, defer: false)
+        window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 544, height: 380), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
-        window.contentView = ConflictBackdropView(frame: CGRect(x: 0, y: 0, width: 620, height: 374))
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = TransferSurface(frame: CGRect(x: 0, y: 0, width: 544, height: 380))
         build()
     }
 
     private func label(_ text: String, _ rect: CGRect, size: CGFloat = 12, weight: NSFont.Weight = .regular, secondary: Bool = false) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
-        field.font = .systemFont(ofSize: size, weight: weight)
+        field.font = DesignStyle.font(size: size, weight: weight)
         field.textColor = secondary ? Theme.windowTextInactive : Theme.windowText
         field.frame = rect
         window.contentView!.addSubview(field)
@@ -68,85 +74,84 @@ final class ConflictDialog: NSObject {
         } else {
             hint = "The items have different sizes."
         }
-        let hintHeight = ceil(
-            (hint as NSString).boundingRect(
-                with: CGSize(width: 580, height: 40), options: .usesLineFragmentOrigin,
-                attributes: [.font: NSFont.systemFont(ofSize: FontSize.callout)]
-            ).height)
-        let height = max(16, hintHeight)
-        let heading =
-            (bothFolders ? "A folder named “\(info.source.name)”" : "“\(info.source.name)”")
-            + " already exists in \(destinationName)"
-        let headingWidth: CGFloat = (info.remainingConflicts ?? 1) > 1 ? 440 : 580
-        let headingField = label(heading, CGRect(x: 20, y: 324 + height, width: headingWidth, height: 18), size: 13, weight: .semibold)
+        let content = window.contentView!
+        let total = info.remainingConflicts ?? 1
+        let question = (bothFolders ? "Merge" : "Replace") + " “\(info.source.name)”?"
+        let headerWidth: CGFloat = total > 1 ? 364 : 496
+        let headingField = label(question, CGRect(x: 24, y: 0, width: headerWidth, height: 25), size: 20, weight: .semibold)
         headingField.maximumNumberOfLines = 4
-        headingField.lineBreakMode = .byWordWrapping
         headingField.cell?.truncatesLastVisibleLine = true
-        headingField.toolTip = heading
-        // Measure the actual text cell: its horizontal insets can move a word onto an extra line.
-        let headingHeight = max(
-            18,
-            min(
-                72,
-                ceil(
-                    headingField.cell?.cellSize(
-                        forBounds:
-                            CGRect(x: 0, y: 0, width: headingWidth, height: .greatestFiniteMagnitude)
-                    ).height ?? 18)))
-        headingField.frame.size.height = headingHeight
-        window.setContentSize(CGSize(width: 620, height: 340 + height + headingHeight))
-        _ = label(hint, CGRect(x: 20, y: 321, width: 580, height: height), secondary: true)
+        headingField.toolTip = question
+        let heading = "A \(info.destination.isDirectory ? "folder" : "file") with this name already exists in \(destinationName)."
+        let subtitle = label(heading, CGRect(x: 24, y: 0, width: 496, height: 20), size: 13.5, secondary: true)
+        subtitle.toolTip = heading
+        let explanation = label(hint, CGRect(x: 24, y: 290, width: 496, height: 18), secondary: true)
+        explanation.toolTip = hint
+        func measure(_ field: NSTextField, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+            let frame = CGRect(x: 0, y: 0, width: field.frame.width, height: .greatestFiniteMagnitude)
+            return min(maximum, max(minimum, ceil(field.cell?.cellSize(forBounds: frame).height ?? minimum)))
+        }
+        explanation.frame.size.height = measure(explanation, minimum: 18, maximum: 54)
+        subtitle.frame.origin.y = explanation.frame.maxY + 2
+        subtitle.frame.size.height = measure(subtitle, minimum: 20, maximum: 60)
+        headingField.frame.origin.y = subtitle.frame.maxY + 4
+        headingField.frame.size.height = measure(headingField, minimum: 25, maximum: 100)
+        window.setContentSize(CGSize(width: 544, height: headingField.frame.maxY + 20))
+        if total > 1 {
+            _ = label("Conflict 1 of \(total)", CGRect(x: 390, y: headingField.frame.maxY - 21, width: 130, height: 18), size: 11, secondary: true)
+        }
+        // A merge flows into a folder, whereas file replacement is a side-by-side comparison.
         card(
-            info.destination, heading: "In \(destinationName)", x: 20, newer: older,
-            larger: bothFolders
-                ? ((info.destinationFolder?.bytes ?? 0) > (info.sourceFolder?.bytes ?? .max)) : info.destination.size > info.source.size,
-            summary: info.destinationFolder)
-        card(
-            info.source, heading: kind.verb, x: 326, newer: newer,
+            info.source, heading: kind.verb, incoming: true, x: bothFolders ? 281 : 24, newer: newer,
             larger: bothFolders
                 ? ((info.sourceFolder?.bytes ?? 0) > (info.destinationFolder?.bytes ?? .max)) : info.source.size > info.destination.size,
             summary: info.sourceFolder)
-        // The incoming item is on the right; it is being copied into the destination on the left.
-        _ = label("←", CGRect(x: 300, y: 229, width: 22, height: 24), size: 17, secondary: true)
+        card(
+            info.destination, heading: "In \(destinationName)", incoming: false, x: bothFolders ? 24 : 281, newer: older,
+            larger: bothFolders
+                ? ((info.destinationFolder?.bytes ?? 0) > (info.sourceFolder?.bytes ?? .max)) : info.destination.size > info.source.size,
+            summary: info.destinationFolder)
+        if bothFolders { _ = label("←", CGRect(x: 261, y: 195, width: 21, height: 22), size: 15, secondary: true) }
 
-        let strip = NSView(frame: CGRect(x: 20, y: 95, width: 580, height: 66))
-        strip.wantsLayer = true
-        strip.layer?.cornerRadius = Tokens.Radius.medium
-        strip.layer?.borderWidth = 1
-        Theme.whenChanged(strip) { [weak strip] in
-            strip?.layer?.backgroundColor = Theme.activeText.withAlphaComponent(0.08).cgColor
-            strip?.layer?.borderColor = Theme.activeText.withAlphaComponent(0.25).cgColor
-        }
-        window.contentView!.addSubview(strip)
-        _ = label("⇄  Replace if different, skip if identical", CGRect(x: 32, y: 133, width: 388, height: 18), size: 12, weight: .semibold)
+        itemViews = content.subviews
+        let compare = NSButton(title: "Comparison options…", target: self, action: #selector(toggleComparison(_:)))
+        compare.bezelStyle = .push
+        compare.frame = CGRect(x: 340, y: 87, width: 183, height: 30)
+        compare.setAccessibilityValue(0)
+        content.addSubview(compare)
+        applyAll.title = total > 1 ? "Apply to all \(total) conflicts" : "Apply to all conflicts"
+        applyAll.target = self
+        applyAll.action = #selector(scopeChanged)
+        applyAll.toolTip = "Apply this decision to later conflicts in this transfer"
+        applyAll.frame = CGRect(x: 23, y: 91, width: 310, height: 22)
+        content.addSubview(applyAll)
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.frame = CGRect(x: 20, y: 78, width: 504, height: 1)
+        content.addSubview(separator)
+        let ruleTitle = label("Replace if different, skip if identical", CGRect(x: 24, y: 168, width: 496, height: 18), weight: .semibold)
         method.font = .systemFont(ofSize: FontSize.small)
         method.controlSize = .small
-        method.frame = CGRect(x: 238, y: 103, width: 210, height: 24)
+        method.frame = CGRect(x: 195, y: 134, width: 169, height: 25)
         method.addItems(withTitles: Self.methodTitles(tolerance: info.comparisonOptions.timestampTolerance))
         method.selectItem(at: methods.firstIndex(of: info.comparisonOptions.method) ?? 0)
         method.target = self; method.action = #selector(methodChanged)
-        counts.frame = CGRect(x: 32, y: 107, width: 202, height: 16)
+        counts.frame = CGRect(x: 24, y: 138, width: 168, height: 17)
         counts.font = .systemFont(ofSize: FontSize.small); counts.textColor = Theme.windowTextInactive
-        window.contentView!.addSubview(counts)
+        counts.lineBreakMode = .byTruncatingTail
+        content.addSubview(counts)
         methodChanged()
         method.toolTip = "Size & date compares metadata; Contents reads every byte."
         method.setAccessibilityLabel("Compare files using")
         method.setAccessibilityHelp(method.toolTip)
-        window.contentView!.addSubview(method)
-        let total = info.remainingConflicts ?? 1
-        let rule = NSButton(title: total > 1 ? "Apply to All \(total)" : "Apply", target: self, action: #selector(different))
+        content.addSubview(method)
+        rule.target = self
+        rule.action = #selector(different)
         rule.bezelStyle = .push
-        rule.sizeToFit()
-        // Right-aligned in the strip, as wide as its title needs ("Apply to All 120").
-        rule.frame = CGRect(x: 594 - rule.frame.width, y: 113, width: rule.frame.width, height: 32)
-        window.contentView!.addSubview(rule)
-        applyAll.title = total > 1 ? "Do this for the other \(total - 1) conflicts" : "Do this for later conflicts in this transfer"
-        if total > 1 {
-            _ = label("Conflict 1 of \(total)", CGRect(x: 470, y: 307 + height + headingHeight, width: 130, height: 18), size: 11, secondary: true)
-        }
-        applyAll.font = .systemFont(ofSize: FontSize.small)
-        applyAll.frame = CGRect(x: 20, y: 63, width: 386, height: 22)
-        window.contentView!.addSubview(applyAll)
+        scopeChanged()
+        content.addSubview(rule)
+        ruleViews = [ruleTitle, method, counts, rule]
+        for view in ruleViews { view.isHidden = true }
         // AppKit's own buttons: the default one in the accent, keyboard focus shown, Escape and Return as macOS has them.
         func button(_ title: String, x: CGFloat, width: CGFloat, action: Selector, key: String = "") -> NSButton {
             let button = NSButton(title: title, target: self, action: action)
@@ -162,8 +167,8 @@ final class ConflictDialog: NSObject {
         // folder) just by pressing Return.
         let replacesByDefault = Self.replacesByDefault(
             newer: newer, bothFolders: bothFolders, sameKind: info.source.isDirectory == info.destination.isDirectory)
-        _ = button("Skip", x: 266, width: 76, action: #selector(skip), key: replacesByDefault ? "" : "\r")
-        let keep = button("Keep Both", x: 342, width: 104, action: #selector(keepBoth), key: "d")
+        _ = button("Skip", x: 162, width: 70, action: #selector(skip), key: replacesByDefault ? "" : "\r")
+        let keep = button("Keep Both", x: 234, width: 105, action: #selector(keepBoth), key: "d")
         keep.keyEquivalentModifierMask = .command
         keep.toolTip = "Save as “\(info.suggestedName)”"
         let title =
@@ -173,73 +178,82 @@ final class ConflictDialog: NSObject {
                 ? "Replace with Older"
                 : info.destination.isDirectory != info.source.isDirectory
                     ? (info.destination.isDirectory ? "Replace Folder" : "Replace File") : "Replace"
-        _ = button(title, x: 446, width: bothFolders ? 160 : 124, action: #selector(replace), key: replacesByDefault ? "\r" : "")
+        _ = button(title, x: 341, width: bothFolders ? 184 : 148, action: #selector(replace), key: replacesByDefault ? "\r" : "")
         // The conditional rules, in a menu beside Replace.
-        let rules = button("", x: 570, width: 36, action: #selector(choices))
+        let rules = button("", x: 489, width: 36, action: #selector(choices))
         rules.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Conditional replacement rules")
         rules.imagePosition = .imageOnly
         rules.toolTip = "Conditional replacement rules"
         rules.isHidden = bothFolders
     }
 
-    private func card(_ item: FileItem, heading: String, x: CGFloat, newer: Bool, larger: Bool, summary: TransferFolderSummary? = nil) {
-        let box = NSView(frame: CGRect(x: x, y: 173, width: 274, height: 136))
-        box.wantsLayer = true; box.layer?.cornerRadius = Tokens.Radius.medium; box.layer?.borderWidth = 1
+    @objc private func scopeChanged() {
+        let count = info.remainingConflicts ?? 1
+        let all = count > 1 && count < 100_000 ? "Apply to All \(count)" : "Apply to All"
+        rule.title = applyAll.state == .on ? all : "Apply"
+        rule.sizeToFit()
+        rule.frame = CGRect(x: 522 - rule.frame.width, y: 131, width: rule.frame.width, height: 32)
+    }
+
+    @objc private func toggleComparison(_ sender: NSButton) {
+        comparisonVisible.toggle()
+        let delta: CGFloat = comparisonVisible ? 72 : -72
+        guard let content = window.contentView else { return }
+        for view in itemViews { view.frame.origin.y += delta }
+        for view in ruleViews { view.isHidden = !comparisonVisible }
+        sender.title = comparisonVisible ? "Hide comparison" : "Comparison options…"
+        sender.setAccessibilityValue(comparisonVisible ? 1 : 0)
+        window.setContentSize(CGSize(width: content.bounds.width, height: content.bounds.height + delta))
+    }
+
+    private func card(_ item: FileItem, heading: String, incoming: Bool, x: CGFloat, newer: Bool, larger: Bool, summary: TransferFolderSummary?) {
+        let box = NSView(frame: CGRect(x: x, y: 134, width: 238, height: 140))
+        box.wantsLayer = true
+        box.layer?.borderWidth = 1
         Theme.whenChanged(box) { [weak box] in
+            box?.layer?.cornerRadius = DesignStyle.metric("paneRadius", Tokens.Radius.card)
             box?.layer?.backgroundColor = Theme.viewBackground.cgColor
             box?.layer?.borderColor = Theme.frame.cgColor
         }
         window.contentView!.addSubview(box)
-        _ = label(heading, CGRect(x: x + 12, y: 285, width: 250, height: 16), size: 11, weight: .semibold, secondary: true)
-        let image = NSImageView(frame: CGRect(x: x + 12, y: 207, width: 64, height: 64))
-        image.image = Icons.shared.image(for: item, size: 64)
-        if item.url.isFileURL {
-            let request = QLThumbnailGenerator.Request(fileAt: item.url, size: CGSize(width: 64, height: 64), scale: 2, representationTypes: .all)
-            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak image] thumbnail, _ in
-                guard let thumbnail, thumbnail.type != .icon else { return }
-                DispatchQueue.main.async {
-                    image?.image = thumbnail.nsImage; image?.contentTintColor = nil
-                }
-            }
+        let category = item.isDirectory ? "folder" : "file"
+        let role = (incoming ? "Incoming " : "Existing ") + category
+        let roleField = label(role, CGRect(x: x + 12, y: 242, width: 144, height: 20), size: 13, weight: .semibold)
+        roleField.toolTip = item.typeDescription
+        if newer || larger {
+            let badge = ConflictBadge(text: newer && larger ? "Newer · Larger" : newer ? "Newer" : "Larger")
+            badge.frame = CGRect(x: x + 143, y: 244, width: 85, height: 16)
+            window.contentView!.addSubview(badge)
         }
+        let image = TransferThumbnail(frame: CGRect(x: x + 14, y: 169, width: 92, height: 62))
+        image.show(item, fallback: Icons.shared.image(for: item, size: 62), size: 92)
         image.toolTip = item.url.absoluteString
         window.contentView!.addSubview(image)
-        let name = label(item.name, CGRect(x: x + 86, y: 253, width: 176, height: 19), size: 13, weight: .medium)
-        name.lineBreakMode = .byTruncatingMiddle
-        name.toolTip = item.name
-        let sizeText: String
-        if item.isBrowsableFolder {
-            sizeText =
-                summary.map { FileFormat.itemCount($0.itemCount) + ($0.bytes.map { ", " + FileFormat.size($0) } ?? "") } ?? "Contents not counted"
-        } else {
-            sizeText = FileFormat.size(item.size)
-        }
-        let size = label(sizeText, CGRect(x: x + 86, y: 235, width: 176, height: 18))
+
+        let sizeText =
+            item.isBrowsableFolder
+            ? summary.map { FileFormat.itemCount($0.itemCount) + ($0.bytes.map { ", " + FileFormat.size($0) } ?? "") } ?? "Contents not counted"
+            : FileFormat.size(item.size)
+        let size = label(sizeText, CGRect(x: x + 118, y: 210, width: 110, height: 20), size: 13, weight: .medium)
         size.lineBreakMode = .byTruncatingTail; size.toolTip = sizeText
         if larger { size.textColor = Theme.transferChanged }
         let formatter = DateFormatter()
-        formatter.locale = .current; formatter.dateFormat = "d MMM yyyy, HH:mm"
+        formatter.locale = .current; formatter.dateFormat = "d MMM yyyy"
         let dateText = item.modificationDate.map { formatter.string(from: $0) } ?? "Date unavailable"
-        let date = label(dateText, CGRect(x: x + 86, y: 217, width: newer ? 124 : 176, height: 16), size: 10.5, secondary: !newer)
+        formatter.dateFormat = "HH:mm"
+        let timeText = item.modificationDate.map { formatter.string(from: $0) } ?? ""
+        let date = label(dateText, CGRect(x: x + 118, y: 188, width: 110, height: 18), secondary: !newer)
         date.lineBreakMode = .byTruncatingTail; date.toolTip = dateText
         if newer { date.textColor = Theme.transferChanged }
-        let comparisons: [(String, String, CGFloat, CGFloat, Bool)] = [
-            ("Newer", dateText, 217, 10.5, newer), ("Larger", sizeText, 235, 12, larger),
-        ]
-        for (text, value, y, fontSize, shown) in comparisons where shown {
-            let width = (value as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)]).width
-            let offset: CGFloat = min(124, width.rounded(.up))
-            let badge = ConflictBadge(text: text)
-            badge.frame = CGRect(x: x + 86 + offset + 6, y: y, width: 46, height: 16)
-            window.contentView!.addSubview(badge)
-        }
-        let badges = [newer ? "Newer" : nil, larger ? "Larger" : nil].compactMap { $0 }.joined(separator: " · ")
-        _ = label(
-            item.isDirectory
-                ? "Folder" : (item.contentType == nil && item.url.pathExtension.lowercased() == "pdf" ? "PDF document" : item.typeDescription),
-            CGRect(x: x + 86, y: 199, width: 176, height: 16), size: 11, secondary: true)
+        _ = label(timeText, CGRect(x: x + 118, y: 170, width: 110, height: 18), secondary: true)
+        let parent = Activity.name(item.url.deletingLastPathComponent())
+        let shortName = info.source.name == info.destination.name && item.name.count < 30
+        let name = label(shortName ? parent : item.name, CGRect(x: x + 12, y: 140, width: 212, height: 18), secondary: true)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.toolTip = name.stringValue
+        let badges = [newer ? "Newer" : nil, larger ? "Larger" : nil].compactMap { $0 }
         box.setAccessibilityElement(true)
-        box.setAccessibilityLabel((["\(heading): \(item.name)", sizeText, dateText] + (badges.isEmpty ? [] : [badges])).joined(separator: ", "))
+        box.setAccessibilityLabel((["\(heading): \(item.name)", parent, sizeText, dateText, timeText] + badges).joined(separator: ", "))
     }
 
     @objc private func methodChanged() {
@@ -250,23 +264,24 @@ final class ConflictDialog: NSObject {
         } else {
             counts.stringValue = "\(info.replacedItems) replaced · \(info.skippedIdenticalItems) identical so far"
         }
-        counts.toolTip = "File comparisons by the selected method; folders are compared through their contents. Counts exclude folders."
+        counts.toolTip =
+            counts.stringValue + "\nFile comparisons by the selected method. Folders are compared through their contents. Counts exclude folders."
     }
 
     @objc private func choices(_ sender: NSButton) {
         let menu = NSMenu()
         for (title, action) in [
-            ("Replace if Newer", #selector(newer)), ("Replace if Larger", #selector(larger)), ("Replace if Different", #selector(differentOnce)),
+            ("Replace if Newer", #selector(newer)), ("Replace if Larger", #selector(larger)), ("Replace if Different", #selector(different)),
         ] {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: CGPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
 
-    private func finish(_ resolution: ConflictResolution, all: Bool = false) {
+    private func finish(_ resolution: ConflictResolution) {
         guard let completion else { return }
         self.completion = nil
-        let answer = ConflictAnswer(resolution, applyToAll: all || applyAll.state == .on, comparisonMethod: methods[method.indexOfSelectedItem])
+        let answer = ConflictAnswer(resolution, applyToAll: applyAll.state == .on, comparisonMethod: methods[method.indexOfSelectedItem])
         if let parent = window.sheetParent { parent.endSheet(window) }
         window.orderOut(nil)
         AppDelegate.shared.ordinaryWindowPutAway()
@@ -278,8 +293,7 @@ final class ConflictDialog: NSObject {
     @objc private func keepBoth() { finish(.keepBoth) }
     @objc private func newer() { finish(.overwriteIfOlder) }
     @objc private func larger() { finish(.overwriteIfLarger) }
-    @objc private func differentOnce() { finish(.overwriteIfDifferent) }
-    @objc private func different() { finish(.overwriteIfDifferent, all: true) }
+    @objc private func different() { finish(.overwriteIfDifferent) }
     @objc private func replace() { finish(info.source.isBrowsableFolder && info.destination.isBrowsableFolder ? .writeInto : .overwrite) }
 
     func present(on owner: NSWindow?, completion: @escaping (ConflictAnswer) -> Void) {

@@ -303,8 +303,20 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
         (try? u.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? "/"
     }
 
-    private let crumbFont = Theme.font
-    private let crumbBoldFont = NSFont.systemFont(ofSize: Theme.fontSize, weight: .bold)
+    private var crumbFont: NSFont { Theme.font }
+    private var crumbBoldFont: NSFont {
+        DesignStyle.current == nil ? Theme.boldFont : DesignStyle.font(size: Theme.fontSize + 0.5, weight: .semibold)
+    }
+
+    private func drawPathSymbol(_ key: String, _ symbol: String, in rect: CGRect, size: CGFloat, tint: NSColor) -> Bool {
+        guard DesignStyle.option("navigation", "inline") == "separate",
+            let glyph = NSImage(systemSymbolName: DesignStyle.symbol(key, symbol), accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular).applying(.init(paletteColors: [tint])))
+        else { return false }
+        let origin = CGPoint(x: rect.midX - glyph.size.width / 2, y: rect.midY - glyph.size.height / 2)
+        glyph.draw(in: CGRect(origin: origin, size: glyph.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        return true
+    }
 
     static func labelInset(width: CGFloat, text: CGFloat) -> CGFloat {
         min(width / 2, max(6, min(10, floor((width - ceil(text)) / 2))))
@@ -467,11 +479,20 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
                     from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             case .rootArrow:
                 // Where the path starts (home, the disk, a server) instead of a lone chevron; its menu is unchanged.
+                let rootSymbol: String
+                switch rootIconName {
+                case "user-home": rootSymbol = "house"
+                case "network-server": rootSymbol = "network"
+                case "airdrop": rootSymbol = "airplayaudio"
+                default: rootSymbol = "externaldrive"
+                }
+                if drawPathSymbol(rootIconName, rootSymbol, in: r, size: 14, tint: isActive ? Theme.accent : Theme.windowTextInactive) { continue }
                 Icons.shared.image(rootIconName, size: 16)?.draw(
                     in: CGRect(x: r.midX - 7, y: r.midY - 7, width: 14, height: 14),
                     from: .zero, operation: .sourceOver, fraction: isActive ? (hover == i ? 1 : 0.7) : 0.4,
                     respectFlipped: true, hints: nil)
             case .arrow:
+                if drawPathSymbol("go-next", "chevron.right", in: r, size: 10, tint: Theme.windowTextInactive) { continue }
                 Icons.shared.image("go-next", size: 16)?.draw(
                     in: CGRect(x: r.midX - 6, y: r.midY - 6, width: 12, height: 12),
                     from: .zero, operation: .sourceOver, fraction: isActive ? (hover == i ? 1 : 0.55) : 0.35,
@@ -482,7 +503,9 @@ final class BreadcrumbView: NSView, NSTextFieldDelegate {
                 let missing = last && missingTail
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: last ? crumbBoldFont : crumbFont,
-                    .foregroundColor: missing ? Theme.windowTextInactive.withAlphaComponent(0.6) : textColor,
+                    .foregroundColor: missing
+                        ? Theme.windowTextInactive.withAlphaComponent(0.6)
+                        : (!last && DesignStyle.current != nil ? Theme.windowTextInactive : textColor),
                 ]
                 let ts = (title as NSString).size(withAttributes: attrs)
                 // Trade up to four points of interior padding on either side for

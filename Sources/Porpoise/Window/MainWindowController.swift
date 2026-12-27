@@ -32,6 +32,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     let sidebarMaterial = TintedMaterialView(material: .sidebar, tint: Theme.sidebarBackground, alpha: 0.70)
     let placesScroll = NSScrollView()
     let places = PlacesPanel()
+    let sidebarTrash = PlacesPanel(frame: .zero, isFooter: true)
     lazy var folders = FoldersPanel()
     let navigator = SidebarNavigator()
     lazy var information = InformationPanel()
@@ -171,9 +172,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
         sidebar.addSubview(sidebarSurface)
         sidebar.addSubview(leftStack)
         sidebar.addSubview(navigator.compactPicker)
+        sidebar.addSubview(sidebarTrash)
+        sidebarTrash.delegate = self
+        places.footer = sidebarTrash
         sidebarMaterial.autoresizingMask = [.width, .height]
         leftStack.autoresizingMask = [.width, .height]
         hSplit.isVertical = true
+        vSplit.separatesPanels = true
         hSplit.dividerStyle = .thin
         hSplit.delegate = self
         outer.isVertical = true
@@ -465,6 +470,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
 
     private func refreshSelectionAppearance() {
         places.needsDisplay = true
+        sidebarTrash.needsDisplay = true
         allContainers.forEach { $0.list.needsDisplay = true }
     }
     func windowDidResignKey(_ notification: Notification) { refreshSelectionAppearance() }

@@ -13,10 +13,71 @@ private final class PaletteTable: NSTableView {
     }
 }
 
+private final class PaletteRow: NSTableRowView {
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+    override func drawSelection(in dirtyRect: NSRect) {
+        DesignStyle.drawSelection(in: bounds.insetBy(dx: 1, dy: 1), radius: Tokens.Radius.row * 2)
+    }
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        let filled = isSelected && DesignStyle.option("selection", "solid") != "outline"
+        for index in 0..<numberOfColumns {
+            if let cell = view(atColumn: index) as? PaletteResult { cell.tint(selected: filled) }
+            if let shortcut = view(atColumn: index) as? NSTextField {
+                let color = filled ? Theme.selectionText : Theme.viewTextInactive
+                if shortcut.textColor != color { shortcut.textColor = color }
+            }
+        }
+    }
+}
+
+private final class PaletteResult: NSTableCellView {
+    private let title: NSTextField
+    private let detail: NSTextField
+    private let glyph = NSImageView()
+    private let available: Bool
+    private var highlighted: Bool?
+
+    init(_ candidate: CommandCandidate, symbol: String) {
+        available = candidate.enabled
+        title = NSTextField(labelWithString: candidate.title)
+        detail = NSTextField(labelWithString: (available ? "" : "Unavailable · ") + candidate.subtitle)
+        super.init(frame: .zero)
+        title.font = DesignStyle.font(size: DesignStyle.metric("rowTextSize", FontSize.body), weight: .medium)
+        detail.font = Tokens.font(.callout)
+        title.lineBreakMode = .byTruncatingTail
+        detail.lineBreakMode = .byTruncatingMiddle
+        glyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        glyph.symbolConfiguration = .init(pointSize: 18, weight: .regular)
+        glyph.setAccessibilityElement(false)
+        addSubview(glyph); addSubview(title); addSubview(detail)
+        textField = title
+        setAccessibilityLabel(candidate.title + ", " + detail.stringValue)
+        toolTip = detail.stringValue
+        tint(selected: false)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        glyph.frame = CGRect(x: 12, y: bounds.midY - 12, width: 26, height: 24)
+        let width = max(0, bounds.width - 52)
+        title.frame = CGRect(x: 48, y: bounds.midY, width: width, height: 19)
+        detail.frame = CGRect(x: 48, y: bounds.midY - 18, width: width, height: 17)
+    }
+    override var isFlipped: Bool { false }
+    func tint(selected: Bool) {
+        guard highlighted != selected else { return }
+        highlighted = selected
+        title.textColor = selected ? Theme.selectionText : (available ? Theme.viewText : Theme.viewTextInactive)
+        detail.textColor = selected ? Theme.selectionText : Theme.viewTextInactive
+        glyph.contentTintColor = selected ? Theme.selectionText : (available ? Theme.accent : Theme.viewTextInactive)
+    }
+}
+
 /// Menu items retain their real targets, tags and represented objects. Execution restores the originating responder.
 final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     private static var current: CommandPalette?
-    private struct Entry { let candidate: CommandCandidate; let shortcut: String; let run: () -> Void }
+    private struct Entry { let candidate: CommandCandidate; let shortcut: String; var symbol: String = "command"; let run: () -> Void }
     private weak var origin: MainWindowController?
     private weak var originalResponder: NSResponder?
     private var entries: [String: Entry] = [:]
@@ -34,27 +95,46 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
     init(owner: MainWindowController?) {
         self.origin = owner; originalResponder = owner?.window?.firstResponder
         let panel = NSPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 740, height: 480), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered,
+            contentRect: CGRect(x: 0, y: 0, width: 674, height: 404), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered,
             defer: false)
         panel.title = "Command Palette"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
         panel.isFloatingPanel = true; panel.hidesOnDeactivate = true; panel.isReleasedWhenClosed = false
         super.init(window: panel); panel.delegate = self
-        // A floating palette, not a window: Spotlight's tighter 16-pt sides; the top clears the hidden title bar.
-        let stack = contentStack(insets: NSEdgeInsets(top: Tokens.Space.xxxl, left: Tokens.Space.l, bottom: Tokens.Space.l, right: Tokens.Space.l))
+        trackFocus(over: owner?.window)
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(button)?.isHidden = true
+        }
+        panel.isMovableByWindowBackground = true
+        panel.contentView = CommandDialogSurface(frame: CGRect(origin: .zero, size: panel.contentView?.bounds.size ?? .zero))
+        let inset = Tokens.Space.m
+        let stack = contentStack(insets: NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset), spacing: Tokens.Space.s)
         func add(_ view: NSView) { stack.addArrangedSubview(view); view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         field.placeholderString = "Search commands, places, workspaces, recent folders and tabs…"
-        field.font = .systemFont(ofSize: FontSize.title2); field.delegate = self;
-        add(field)
-        for (id, width) in [("command", 560.0), ("shortcut", 120.0)] {
-            let column = NSTableColumn(identifier: .init(id)); column.width = width; table.addTableColumn(column)
+        field.font = DesignStyle.font(size: 20, weight: .medium)
+        field.delegate = self
+        field.isBezeled = false; field.drawsBackground = false; field.controlSize = .large
+        field.setAccessibilityLabel("Search commands")
+        field.setAccessibilityHelp("↑↓ select · Return runs · Escape closes")
+        let search = NSStackView(views: [field])
+        search.edgeInsets = NSEdgeInsets(top: 0, left: Tokens.Space.s, bottom: 0, right: Tokens.Space.s)
+        search.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        add(search)
+        let divider = NSBox(); divider.boxType = .separator; add(divider)
+        for (id, width) in [("command", 523.0), ("shortcut", 106.0)] {
+            let column = NSTableColumn(identifier: .init(id)); column.width = width
+            column.resizingMask = id == "command" ? .autoresizingMask : []
+            table.addTableColumn(column)
         }
-        table.headerView = nil; table.rowHeight = 46; table.dataSource = self; table.delegate = self
+        table.style = .plain; table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.intercellSpacing = .zero; table.backgroundColor = .clear
+        table.headerView = nil; table.rowHeight = 52; table.dataSource = self; table.delegate = self
         table.target = self; table.doubleAction = #selector(invoke)
         table.invoke = { [weak self] in self?.invoke() }; table.cancel = { [weak self] in self?.dismiss() }
         table.setAccessibilityLabel("Command palette results")
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true; add(scroll)
-        status.font = .systemFont(ofSize: FontSize.small); status.textColor = Theme.viewTextInactive; add(status)
+        scroll.drawsBackground = false; scroll.contentView.drawsBackground = false
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true; add(scroll)
+        status.font = Tokens.font(.callout); status.textColor = Theme.viewTextInactive; add(status)
         collect(); update()
         shortcutsObserver = NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] note in
             guard note.object == nil || ["shortcutKeySet", "keyboardShortcuts", "customTools"].contains(note.object as? String ?? "") else { return }
@@ -63,13 +143,13 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
             }
         }
         if let frame = owner?.window?.frame {
-            panel.setFrameOrigin(CGPoint(x: frame.midX - panel.frame.width / 2, y: frame.maxY - panel.frame.height - 80))
+            panel.setFrameOrigin(CGPoint(x: frame.midX - panel.frame.width / 2, y: frame.midY - panel.frame.height / 2))
         } else {
             panel.center()
         }
         Theme.whenChanged(self) { [weak self] in
             self?.window?.backgroundColor = Theme.windowBackground.usingColorSpace(.sRGB) ?? Theme.windowBackground
-            self?.table.backgroundColor = Theme.viewBackground
+            self?.table.reloadData()
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -84,7 +164,7 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
             let candidate = CommandCandidate(
                 id: "action:" + command.id, title: item.title, subtitle: command.path, keywords: "command action",
                 enabled: MenuCommandRegistry.enabled(item))
-            entries[candidate.id] = Entry(candidate: candidate, shortcut: shortcut) {
+            entries[candidate.id] = Entry(candidate: candidate, shortcut: shortcut, symbol: Self.glyph(for: item)) {
                 guard let selector = item.action, MenuCommandRegistry.enabled(item) else { return }
                 NSApp.sendAction(selector, to: item.target, from: item)
             }
@@ -101,13 +181,14 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
                 let candidate = CommandCandidate(
                     id: "tool:" + tool.id.uuidString, title: tool.name, subtitle: "Custom tool", keywords: "tool command",
                     enabled: reason == nil)
-                entries[candidate.id] = Entry(candidate: candidate, shortcut: tool.shortcut.display) { [weak owner] in owner?.executeCustomTool(tool)
+                entries[candidate.id] = Entry(candidate: candidate, shortcut: tool.shortcut.display, symbol: "wrench.and.screwdriver") {
+                    [weak owner] in owner?.executeCustomTool(tool)
                 }
             }
         }
         func location(_ url: URL, title: String, category: String, id: String) {
             let candidate = CommandCandidate(id: id, title: title, subtitle: category + " · " + LocationNaming.address(for: url), keywords: category)
-            entries[id] = Entry(candidate: candidate, shortcut: "") { [weak owner] in
+            entries[id] = Entry(candidate: candidate, shortcut: "", symbol: "folder") { [weak owner] in
                 if let owner {
                     owner.view.setURL(url); owner.window?.makeFirstResponder(owner.view.list)
                 } else {
@@ -125,7 +206,7 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
             let id = "workspace:" + workspace.id.uuidString
             let candidate = CommandCandidate(
                 id: id, title: workspace.name, subtitle: "Workspace · " + (tabs == 1 ? "1 tab" : "\(tabs) tabs"), keywords: "workspace layout")
-            entries[id] = Entry(candidate: candidate, shortcut: "") { [weak owner] in
+            entries[id] = Entry(candidate: candidate, shortcut: "", symbol: "rectangle.split.2x1") { [weak owner] in
                 if let owner {
                     owner.open(workspace)
                 } else {
@@ -145,7 +226,7 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
                 let id = "tab:" + String(describing: ObjectIdentifier(tab))
                 let candidate = CommandCandidate(
                     id: id, title: tab.title, subtitle: "Open tab · " + LocationNaming.address(for: tab.active.url), keywords: "tab switch window")
-                entries[id] = Entry(candidate: candidate, shortcut: "") { [weak controller, weak tab] in
+                entries[id] = Entry(candidate: candidate, shortcut: "", symbol: "macwindow") { [weak controller, weak tab] in
                     guard let controller, let tab, let index = controller.tabs.firstIndex(where: { $0 === tab }) else { return }
                     controller.window?.makeKeyAndOrderFront(nil); controller.showTab(index)
                 }
@@ -161,8 +242,11 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
     private func update() {
         matches = CommandSearch.rank(field.stringValue, candidates: entries.values.map(\.candidate), limit: entries.count)
         table.reloadData(); if !matches.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        status.isHidden = !matches.isEmpty
         status.stringValue =
             matches.isEmpty ? "No matching commands or locations." : "\(matches.count) results · ↑↓ select · Return runs · Escape closes"
+        table.setAccessibilityHelp(status.stringValue)
+        if !matches.isEmpty { table.scrollRowToVisible(0) }
     }
     func controlTextDidChange(_ obj: Notification) { update() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -179,7 +263,7 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
     }
     @objc private func invoke() {
         guard let match = matches[safe: table.selectedRow], let entry = entries[match.candidate.id] else { return }
-        guard entry.candidate.enabled else { status.stringValue = "This action is unavailable in the current view."; return }
+        guard entry.candidate.enabled else { status.isHidden = false; status.stringValue = "This action is unavailable in the current view."; return }
         let owner = origin, responder = originalResponder, action = entry.run
         dismiss()
         DispatchQueue.main.async {
@@ -192,18 +276,32 @@ final class CommandPalette: SecondaryWindowController, NSWindowDelegate, NSTable
     func windowWillClose(_ notification: Notification) { if Self.current === self { Self.current = nil } }
     func windowDidResignKey(_ notification: Notification) { if Self.current === self { dismiss() } }
     func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let match = matches[safe: row] else { return nil }
-        let candidate = match.candidate
-        if tableColumn?.identifier.rawValue == "shortcut" {
-            let label = NSTextField(labelWithString: entries[candidate.id]?.shortcut ?? ""); label.textColor = Theme.viewTextInactive; return label
+    private static func glyph(for item: NSMenuItem) -> String {
+        typealias W = MainWindowController
+        let fallback: String
+        switch item.action {
+        case #selector(W.createFolder(_:)), #selector(W.newFolderWithSelection(_:)): fallback = "folder.badge.plus"
+        case #selector(W.newWindow(_:)), #selector(W.ctxOpenInNewWindow(_:)): fallback = "macwindow"
+        case #selector(W.newTab(_:)): fallback = "plus.square"
+        case #selector(W.ctxOpenInNewTab(_:)): fallback = "arrow.up.forward.square"
+        case #selector(W.showSearch(_:)): fallback = "magnifyingglass"
+        case #selector(W.moveToTrash(_:)): fallback = "trash"
+        case #selector(W.shareItems(_:)): fallback = "square.and.arrow.up"
+        default: fallback = "command"
         }
-        let title = NSTextField(labelWithString: candidate.title); title.font = Theme.font
-        title.textColor = candidate.enabled ? Theme.viewText : Theme.viewTextInactive; title.lineBreakMode = .byTruncatingTail
-        let detail = NSTextField(labelWithString: (candidate.enabled ? "" : "Unavailable · ") + candidate.subtitle)
-        detail.font = .systemFont(ofSize: FontSize.small); detail.textColor = Theme.viewTextInactive; detail.lineBreakMode = .byTruncatingMiddle
-        let stack = NSStackView(views: [title, detail]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = Tokens.Space.xxs
-        stack.setAccessibilityLabel(candidate.title + ", " + detail.stringValue); return stack
+        return DesignStyle.symbol(MenuCommandRegistry.id(item), fallback)
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PaletteRow() }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let match = matches[safe: row], let entry = entries[match.candidate.id] else { return nil }
+        if tableColumn?.identifier.rawValue == "shortcut" {
+            let label = NSTextField(labelWithString: entry.shortcut)
+            label.font = Tokens.font(.body, weight: .medium)
+            label.alignment = .right; label.textColor = Theme.viewTextInactive
+            return label
+        }
+        return PaletteResult(match.candidate, symbol: entry.symbol)
     }
 }
 

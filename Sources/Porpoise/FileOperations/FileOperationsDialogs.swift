@@ -86,7 +86,7 @@ final class FileOperationsDialogs: FileOperationsUI {
             applications: applications, originals: items, libraries: libraries ?? AppCleanupScanner.libraries,
             catalogRoots: roots ?? (AppLibrary.roots + [URL(fileURLWithPath: "/System/Library/CoreServices")]),
             completion: completion
-        ).present()
+        ).present(over: window as? NSWindow)
     }
 
     func confirm(_ q: Confirmation, window: AnyObject?) -> (confirmed: Bool, dontAskAgain: Bool) {

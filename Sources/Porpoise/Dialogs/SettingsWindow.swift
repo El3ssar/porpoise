@@ -31,18 +31,10 @@ final class SettingsWindowController: SecondaryWindowController {
             scroll.hasVerticalScroller = true
             scroll.autohidesScrollers = true
             scroll.drawsBackground = false
-            let doc = FlippedView()
-            doc.addSubview(fb.view)
-            fb.view.translatesAutoresizingMaskIntoConstraints = false
+            let doc = SettingsFormDocument(form: fb)
             scroll.documentView = doc
             doc.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-                fb.view.topAnchor.constraint(equalTo: doc.topAnchor),
-                fb.view.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
-                fb.view.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
-                fb.view.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
-            ])
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
             vc.view = scroll
             vc.title = title
             let item = NSTabViewItem(viewController: vc)
@@ -105,7 +97,7 @@ final class SettingsWindowController: SecondaryWindowController {
             let heading = Self.heading(section, in: doc)
         else { return }
         doc.layoutSubtreeIfNeeded()
-        let y = heading.convert(heading.bounds, to: doc).minY - 12
+        let y = heading.convert(heading.bounds, to: doc).minY - ((doc as? SettingsFormDocument)?.groupedRows == true ? 27 : 12)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(y, doc.frame.height - scroll.contentView.bounds.height))))
         scroll.reflectScrolledClipView(scroll.contentView)
     }

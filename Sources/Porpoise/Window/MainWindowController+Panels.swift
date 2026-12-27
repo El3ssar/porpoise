@@ -8,7 +8,7 @@ extension MainWindowController {
     /// Smallest sidebar width when dragging its divider.
     private static let minPanelDividerPosition: CGFloat = 150
     /// Share of the sidebar height the Shelf gets below Places or Folders, and its least height.
-    private static let shelfShareOfSidebar: CGFloat = 0.4
+    private static var shelfShareOfSidebar: CGFloat { DesignStyle.option("sidebarPicker", "segmented") == "compact" ? 0.367 : 0.4 }
     private static let minShelfHeight: CGFloat = 200
 
     private var sidebarVisible: Bool { showNavigator || showShelf }
@@ -200,7 +200,9 @@ extension MainWindowController {
         sidebarSurface.frame = sidebarMaterial.frame
         navigator.compactPicker.frame = CGRect(
             x: max(0, sidebar.bounds.width - gap - 41), y: sidebar.bounds.height - top / 2 - 16, width: 32, height: 32)
-        leftStack.frame = CGRect(x: gap, y: gap, width: width, height: max(0, sidebar.bounds.height - top - gap))
+        let pinned = sidebarTrash.isHidden ? 0 : sidebarTrash.rowHeight + 2 * gap
+        sidebarTrash.frame = CGRect(x: gap, y: gap * 2, width: width, height: sidebarTrash.rowHeight)
+        leftStack.frame = CGRect(x: gap, y: gap + pinned, width: width, height: max(0, sidebar.bounds.height - top - gap - pinned))
     }
 
     /// Animates the divider of `slot`'s split view between collapsed and the panel's remembered size.

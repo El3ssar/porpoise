@@ -5,7 +5,8 @@ import PorpoiseServices
 /// Shared by location tabs and Places. Other icon themes keep their own artwork.
 @MainActor enum LocationGlyph {
     private static let symbols = [
-        "view-split-left-right": "rectangle.split.2x1", "list-add": "plus", "media-eject": "eject", "user-home": "house", "user-desktop": "macwindow",
+        "view-split-left-right": "rectangle.split.2x1", "list-add": "plus", "media-eject": "eject", "airdrop": "airdrop", "user-home": "house",
+        "user-desktop": "macwindow",
         "folder-documents": "doc", "folder-download": "arrow.down.circle",
         "folder-pictures": "photo", "folder-music": "music.note", "folder-videos": "film", "view-list-icons": "square.grid.2x2",
         "folder": "folder", "folder-cloud": "cloud", "document-open-recent": "clock", "folder-open-recent": "clock.arrow.circlepath",
@@ -33,6 +34,7 @@ extension PlacesPanel {
     // MARK: Capacity and trash state
 
     func refreshCapacities() {
+        if let snapshot { capacities = snapshot.capacities; return }
         guard !capacityQueryRunning else { capacityQueryPending = true; return }
         // Cloud accounts report their quota themselves (no file system to ask).
         var quotas: [URL: StorageCapacity] = [:]
@@ -52,7 +54,7 @@ extension PlacesPanel {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.capacities = result
+                self.capacities = self.snapshot?.capacities ?? result
                 self.capacityQueryRunning = false
                 self.needsDisplay = true
                 if self.capacityQueryPending { self.capacityQueryPending = false; self.refreshCapacities() }
@@ -61,7 +63,7 @@ extension PlacesPanel {
     }
 
     /// Re-lists the Trash only when its modification date changes (this runs while drawing).
-    private func trashIsFull() -> Bool { !TrashInfo.isEmpty }
+    private func trashIsFull() -> Bool { snapshot?.trashIsFull ?? !TrashInfo.isEmpty }
 
     // MARK: Drawing
 
@@ -119,13 +121,13 @@ extension PlacesPanel {
             (sec.rawValue as NSString).draw(at: CGPoint(x: styled ? 13 : Metrics.iconX, y: styled ? r.midY - 7 : r.minY + 9), withAttributes: attrs)
         }
         // Fold chevron (Finder shows it on hover; folded sections always show theirs).
-        let collapsed = PlacesModel.shared.collapsedSections.contains(sec)
+        let collapsed = self.collapsed.contains(sec)
         let turning = foldSection?.sec == sec && foldProgress < 1
         guard styled || hovered || collapsed || turning, let img = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) else {
             return
         }
         let conf = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-            .applying(.init(paletteColors: [Theme.windowTextInactive.withAlphaComponent(hovered ? 0.85 : 0.5)]))
+            .applying(.init(paletteColors: [Theme.windowTextInactive.withAlphaComponent(styled ? 1 : hovered ? 0.85 : 0.5)]))
         let c = img.withSymbolConfiguration(conf) ?? img
         // Pointing right when folded, down when open; turning in between while animating.
         var open: CGFloat = collapsed ? 0 : 1
@@ -192,19 +194,26 @@ extension PlacesPanel {
         let alpha: CGFloat = e.hidden ? 0.45 : 1
         let iy = e.isVolume ? r.minY + (rowHeight - iconSize) / 2 + 1 : r.midY - iconSize / 2
         let iconRect = CGRect(x: Metrics.iconX, y: iy, width: iconSize, height: iconSize)
-        if e.section == .tags, let c = FinderTags.standard.first(where: { $0.name == e.title }).flatMap({ FinderTags.color($0.color) }) {
+        if e.section == .tags,
+            let c = (snapshot?.tagColors[e.title] ?? FinderTags.standard.first(where: { $0.name == e.title })?.color).flatMap(FinderTags.color)
+        {
             c.setFill()
             NSBezierPath(ovalIn: iconRect.insetBy(dx: iconSize * 0.2, dy: iconSize * 0.2)).fill()
         } else {
             let name = e.icon == "user-trash" && trashIsFull() ? "user-trash-full" : e.icon
             let solid = styled ? emphasized : current && hasKeyFocus
             if !LocationGlyph.draw(
-                name, in: iconRect, pointSize: max(10, iconSize - 1), color: emphasized ? Theme.selectionText : Theme.accent, alpha: alpha),
+                name, in: iconRect, pointSize: max(10, iconSize - 1),
+                color: emphasized ? Theme.selectionText : isFooter ? Theme.windowText : Theme.accent, alpha: alpha),
                 let img = Icons.shared.image(
                     name, size: iconSize, selected: styled || Tokens.isNative ? solid : current, folder: e.url.isFileURL && !e.isVolume,
                     symbols: false)
             {
-                if Tokens.isNative && current && !solid {
+                if styled && name == "airdrop" && !solid && DesignStyle.option("sidebarIcons", "files") == "symbols"
+                    && ["Native macOS", Icons.nativeColourTheme].contains(Settings.shared.presentationPreferences.iconTheme)
+                {
+                    drawTinted(img, in: iconRect, color: Theme.accent, alpha: alpha)
+                } else if Tokens.isNative && current && !solid {
                     drawTinted(img, in: iconRect, color: Theme.accent, alpha: alpha)
                 } else {
                     img.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
@@ -213,7 +222,7 @@ extension PlacesPanel {
         }
 
         let tx = Metrics.iconX + iconSize + Metrics.iconTextGap
-        let ejectW: CGFloat = e.isEjectable ? Metrics.ejectTextReserve : 0
+        let ejectW: CGFloat = e.isEjectable || isFooter ? Metrics.ejectTextReserve : 0
         let lh = Theme.font.ascender - Theme.font.descender
         let ty = e.isVolume ? r.minY + (rowHeight - lh) / 2 - 1 : r.midY - lh / 2 - 1
         let p = NSMutableParagraphStyle()
@@ -227,7 +236,7 @@ extension PlacesPanel {
         let title = e.hidden ? e.title + " (hidden)" : e.title
         (title as NSString).draw(in: CGRect(x: tx, y: ty, width: r.width - tx - 14 - ejectW, height: lh + 3), withAttributes: attrs)
 
-        if e.isVolume, let c = capacities[e.url], c.total > 0 {
+        if e.isVolume, !styled || e.isEjectable || capacities[e.url]?.severity != .normal, let c = capacities[e.url], c.total > 0 {
             let showsSummary = styled && e.isEjectable
             let bar = CGRect(
                 x: tx, y: showsSummary ? r.minY + rowHeight + 1 : ty + lh + 4, width: max(0, r.width - tx - (showsSummary ? 21 : 16 + ejectW)),

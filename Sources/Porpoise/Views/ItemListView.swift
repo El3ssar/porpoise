@@ -172,7 +172,20 @@ class ItemListView: NSView {
     private(set) var font: NSFont
     private(set) var lineHeight: CGFloat
     /// Icon size; `liveIconSize` overrides it during pinch / slider / animated zoom (committed when done).
-    var iconSize: CGFloat { liveIconSize ?? (mode == .details ? defaultDetailsIcon : nil) ?? model.props.iconSize(for: mode) }
+    var iconSize: CGFloat {
+        if let liveIconSize { return liveIconSize }
+        if mode == .details, let defaultDetailsIcon { return defaultDetailsIcon }
+        if mode == .columns, presentation.styled { return columnIconOverride ?? presentation.columnIcon }
+        return model.props.iconSize(for: mode)
+    }
+
+    /// Keep a theme default distinct from an explicit zoom, even if they happen to have the same size.
+    var columnIconOverride: CGFloat? {
+        if let liveIconSize { return liveIconSize }
+        let key = ViewMode.columns.rawValue + (model.props.previews ? ".preview" : "")
+        guard model.props.sizes[key] != nil || model.props.zoom[key] != nil else { return nil }
+        return model.props.iconSize(for: .columns)
+    }
     private(set) var liveIconSize: CGFloat?
     /// True while a zoom is being saved (the container then keeps the scroll position).
     private(set) var committingZoom = false
@@ -341,10 +354,10 @@ class ItemListView: NSView {
         relayout()
     }
 
-    private var usesDetailsFont = false
+    private var usesRowFont = false
     func refreshLabelFont() {
-        usesDetailsFont = mode == .details
-        let f = usesDetailsFont ? presentation.label : Settings.shared.labelFont
+        usesRowFont = isRowList
+        let f = usesRowFont ? presentation.label : Settings.shared.labelFont
         if f != font {
             font = f
             lineHeight = Self.lineHeight(of: f)
@@ -354,7 +367,7 @@ class ItemListView: NSView {
     }
 
     func refreshFontAfterModeChange() {
-        if usesDetailsFont != (mode == .details) { refreshLabelFont() }
+        if usesRowFont != isRowList { refreshLabelFont() }
     }
 
     private func thumbnailReady(_ n: Notification) {

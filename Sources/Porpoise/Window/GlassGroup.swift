@@ -37,7 +37,15 @@ final class GlassGroup: NSView {
         addSubview(content)
         Theme.whenChanged(self) { [weak self] in
             guard let self else { return }
-            glass?.isHidden = DesignStyle.option("controls", "native") != "native"
+            if let glass {
+                // A native material can keep sampling the backdrop in a layer-backed host.
+                // Keep one compositor in the hierarchy when the theme supplies its own fill.
+                if DesignStyle.option("controls", "native") == "native" {
+                    if glass.superview == nil { addSubview(glass, positioned: .below, relativeTo: content) }
+                } else {
+                    glass.removeFromSuperview()
+                }
+            }
             needsDisplay = true
             needsLayout = true
         }

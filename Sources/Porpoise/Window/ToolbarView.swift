@@ -10,6 +10,24 @@ final class ToolbarView: NSView {
     let pathBar = ToolbarPathBar()
     private let folderTitle = NSTextField(labelWithString: "")
     private let searchGroup = GlassGroup()
+    private weak var hostedSearch: SearchBar?
+
+    private func hostSearch(_ bar: SearchBar?) {
+        if hostedSearch !== bar {
+            // Moving a tab to another window can rehost its field before this toolbar lays out.
+            if let old = hostedSearch, old.field.superview === searchGroup.content {
+                old.placeField(in: nil, preservingFocus: controller?.view.searchBar === old)
+            }
+            hostedSearch = bar
+        }
+        bar?.placeField(in: searchGroup.content)
+        searchGroup.showsCurrent = bar != nil
+        search.isHidden = bar != nil
+        if let bar {
+            let frame = searchGroup.bounds
+            bar.field.frame = CGRect(x: 10, y: floor((frame.height - 24) / 2), width: max(0, frame.width - 20), height: 24)
+        }
+    }
     private let splitGroup = GlassGroup()
     private let modes: [(ViewMode, ToolbarSymbolButton)] = [ViewMode.details, .icons, .columns].map {
         ($0, ToolbarSymbolButton(icon: $0.iconName, tooltip: $0.title))
@@ -149,8 +167,9 @@ final class ToolbarView: NSView {
             || Settings.shared.customToolsIfLoaded.contains(where: { $0.placements.contains(.toolbar) })
         let expanded = separate && !custom
         setPresentation(expanded: expanded)
-        if custom { layoutCustom(); return }
         if expanded { layoutCommandGroups(); return }
+        hostSearch(nil)
+        if custom { layoutCustom(); return }
         restoreDefaultGroups()
         let gh = Self.capsuleHeight
         let gy = (bounds.height - gh) / 2
@@ -466,13 +485,22 @@ final class ToolbarView: NSView {
             bounds: bounds, leading: leftInset, height: DesignStyle.metric("controlHeight", 36), gutter: DesignStyle.metric("gutter", 8))
         let owner = controller
         let mode = owner?.view.showsApps == true ? ViewMode.icons : owner?.view.model.props.mode
-        let font = NSFontManager.shared.convert(Theme.boldFont, toSize: Theme.fontSize + 5)
-        if folderTitle.font != font { folderTitle.font = font }
-        folderTitle.textColor = Theme.windowText
         let heading = owner.map { PlacesModel.shared.title(for: $0.view.url) ?? $0.view.url.folderName } ?? ""
+        let nominal = Theme.fontSize + 5
+        let titleFont = DesignStyle.font(size: nominal, weight: .bold)
         if folderTitle.stringValue != heading { folderTitle.stringValue = heading }
-        let h = folderTitle.intrinsicContentSize.height
-        folderTitle.frame = CGRect(x: layout.title.minX, y: floor(layout.title.midY - h / 2), width: layout.title.width, height: h)
+        folderTitle.toolTip = heading
+        folderTitle.textColor = Theme.windowText
+        // Account for the field cell's padding and rounding at every backing scale.
+        let available = max(0, layout.title.width - 8)
+        let measured = (heading as NSString).size(withAttributes: [.font: titleFont]).width
+        let fitted = max(Theme.fontSize, min(nominal, floor(nominal * available / max(1, measured))))
+        let font = DesignStyle.font(size: fitted, weight: .bold)
+        if folderTitle.font != font { folderTitle.font = font }
+        let size = folderTitle.intrinsicContentSize
+        let extra = min(max(0, size.width - layout.title.width + 2), max(0, layout.title.minX - layout.groups[0].maxX - 4))
+        folderTitle.frame = CGRect(
+            x: layout.title.minX - extra, y: floor(layout.title.midY - size.height / 2), width: layout.title.width + extra, height: size.height)
         folderTitle.isHidden = layout.condensed
         viewMode.showsMenuIndicator = false; viewMode.isSplitButton = false
         split.showsTitle = false; split.showsMenuIndicator = false; split.isSplitButton = false
@@ -503,7 +531,9 @@ final class ToolbarView: NSView {
             let (group, buttons) = pair
             group.isHidden = false
             group.frame = group === searchGroup ? layout.search : layout.groups[i]
-            for old in group.content.subviews where !buttons.contains(where: { $0 === old }) { old.removeFromSuperview() }
+            for old in group.content.subviews where old !== hostedSearch?.field && !buttons.contains(where: { $0 === old }) {
+                old.removeFromSuperview()
+            }
             for (j, b) in buttons.enumerated() {
                 if b.superview !== group.content { b.removeFromSuperview(); group.content.addSubview(b) }
                 b.isHidden = false
@@ -512,6 +542,8 @@ final class ToolbarView: NSView {
                     ? group.bounds : CGRect(x: 4 + layout.step * CGFloat(j), y: 2, width: layout.step, height: max(0, group.bounds.height - 4))
             }
         }
+        let bar = owner?.view.searchBar
+        hostSearch(layout.search.width >= 148 && bar?.isHidden == false ? bar : nil)
     }
 
     // Empty toolbar space behaves like a title bar: drag moves the window, double-click zooms.

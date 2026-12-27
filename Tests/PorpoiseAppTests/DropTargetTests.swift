@@ -86,6 +86,37 @@ private final class SharingPlaceDrops: PlacesPanelDelegate {
         return try body()
     }
 
+    @Test func pinnedTrashAcceptsFolderEdgesButNeverSidebarReordering() throws {
+        let footer = PlacesPanel(frame: CGRect(x: 0, y: 0, width: 194, height: 32), isFooter: true)
+        let delegate = SharingPlaceDrops()
+        footer.delegate = delegate
+        let trash = try #require(PlacesModel.shared.userEntries.first { $0.url == TrashInfo.folder })
+        footer.rows = [.init(kind: .entry(trash), y: 0, height: 32)]
+        footer.isHidden = false
+        #expect(footer.accessibilityChildren()?.contains { ($0 as? NSButton) === footer.more } == true)
+        let scratch = try Scratch()
+        defer { withExtendedLifetime(scratch) {} }
+        let folder = scratch.path("dragged")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        holding([]) {
+            for y in [CGFloat(1), 31] {
+                let drag = FakeDrag([folder], mask: .move, at: footer.convert(CGPoint(x: 20, y: y), to: nil))
+                #expect(footer.draggingUpdated(drag) == .move)
+                #expect(footer.dropInsertBefore == nil)
+                #expect(footer.performDragOperation(drag))
+            }
+            for type in [NSPasteboard.PasteboardType.placeEntry, .placeSection] {
+                let drag = FakeDrag([folder], mask: .move, at: footer.convert(CGPoint(x: 20, y: 1), to: nil))
+                drag.pasteboard.addTypes([type], owner: nil)
+                drag.pasteboard.setString("Places", forType: type)
+                #expect(footer.draggingUpdated(drag).isEmpty)
+                #expect(!footer.performDragOperation(drag))
+            }
+        }
+        #expect(delegate.dropped.count == 2)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     @Test func airDropPageDropsAlwaysSendCopiesThroughTheSharingPath() async throws {
         let scratch = try Scratch(), file = try scratch.file("original", "unchanged")
         let remote = URL(string: "sftp://example.invalid/remote.txt")!

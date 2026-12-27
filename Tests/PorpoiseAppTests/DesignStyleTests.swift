@@ -10,6 +10,42 @@ import Testing
 @Suite(.serialized, .isolatedSettings) @MainActor struct DesignStyleTests {
     init() { NSApplication.shared.setActivationPolicy(.prohibited) }
 
+    @Test func sheetShadeTracksOwnerAndDoesNotInterceptInput() throws {
+        let scratch = try Scratch()
+        let controller = MainWindowController(urls: [try scratch.folder("Japan")])
+        let w = try #require(controller.window)
+        defer { w.orderOut(nil) }
+        let shade = controller.root.sheetShade
+        #expect(shade.superview == nil)
+        controller.windowWillBeginSheet(Notification(name: NSWindow.willBeginSheetNotification, object: w))
+        #expect(shade.superview === controller.root)
+        #expect(shade.hitTest(.zero) == nil)
+        w.setContentSize(NSSize(width: 1173, height: 744))
+        w.layoutIfNeeded()
+        #expect(shade.frame == controller.root.bounds)
+        controller.windowDidEndSheet(Notification(name: NSWindow.didEndSheetNotification, object: w))
+        #expect(shade.superview == nil)
+    }
+
+    @Test func accessoryFocusEndsWithItsWindow() throws {
+        let scratch = try Scratch()
+        let controller = MainWindowController(urls: [try scratch.folder("Japan")])
+        let w = try #require(controller.window)
+        let panel = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        let child = SecondaryWindowController(window: panel)
+        defer { w.orderOut(nil); panel.orderOut(nil) }
+        child.trackFocus(over: w)
+        let root = controller.root
+        for end in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+            let shade = try #require(root.subviews.last as? SheetShade)
+            #expect(shade.hitTest(.zero) == nil)
+            NotificationCenter.default.post(name: end, object: panel)
+            #expect(shade.superview == nil)
+        }
+    }
+
     @Test func sameWindowDifferentComposition() throws {
         let scratch = try Scratch()
         let folder = try scratch.folder("Japan")

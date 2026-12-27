@@ -1,5 +1,6 @@
 import AVKit
 import AppKit
+import ImageIO
 import PorpoiseCore
 import PorpoiseServices
 import Quartz
@@ -9,6 +10,11 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     let material = TintedMaterialView(material: .hudWindow)
     let code = CodePreviewView(frame: .zero)
     private let body = NSView()
+    private let closePreview = NSButton(
+        image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close Preview")!, target: nil, action: nil)
+    private let photo = NSButton()
+    private var photoTask: Task<Void, Never>?
+    private var styled: Bool { DesignStyle.current != nil }
     private var quickLook: QLPreviewView?
     private let video = AVPlayerView()
     private let folderIcon = NSImageView()
@@ -37,7 +43,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 600),
+            contentRect: NSRect(x: 0, y: 0, width: DesignStyle.current == nil ? 860 : 890, height: DesignStyle.current == nil ? 600 : 652),
             styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isFloatingPanel = true
@@ -61,7 +67,21 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         status.alignment = .center
         status.textColor = .secondaryLabelColor
         [heading, indexLabel, previous, next, openWith, share, fullScreen].forEach(material.addSubview)
-        [code, video, folderIcon, status].forEach(body.addSubview)
+        material.addSubview(closePreview)
+        closePreview.target = self
+        closePreview.action = #selector(closePanel)
+        closePreview.isBordered = false
+        closePreview.toolTip = "Close Preview"
+        closePreview.setAccessibilityLabel("Close Preview")
+        photo.isBordered = false
+        photo.imagePosition = .imageOnly
+        photo.imageScaling = .scaleProportionallyUpOrDown
+        photo.target = self
+        photo.action = #selector(openFullPreview)
+        photo.toolTip = "Show Quick Look controls"
+        photo.setAccessibilityLabel("Show Quick Look controls")
+        photo.isHidden = true
+        [photo, code, video, folderIcon, status].forEach(body.addSubview)
         folderIcon.imageScaling = .scaleProportionallyDown
         folderIcon.setAccessibilityLabel("Folder preview")
         folderIcon.isHidden = true
@@ -83,7 +103,50 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         Theme.whenChanged(self) { [weak self] in
             self?.backgroundColor = .clear
             self?.heading.textColor = Theme.windowText
+            self?.styleControls()
         }
+    }
+
+    @objc private func closePanel() { close() }
+
+    private func styleControls() {
+        let custom = styled
+        closePreview.isHidden = !custom
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            standardWindowButton(type)?.isHidden = custom
+        }
+        heading.font = custom ? DesignStyle.font(size: 14, weight: .semibold) : Tokens.font(.headline)
+        heading.alignment = custom ? .center : .natural
+        previous.title = custom ? "" : "‹"
+        next.title = custom ? "" : "›"
+        for (button, name, size) in [
+            (previous, "chevron.left", 13), (next, "chevron.right", 13),
+            (fullScreen, "arrow.up.left.and.arrow.down.right", 13), (share, "square.and.arrow.up", 15),
+        ] {
+            button.isBordered = !custom
+            button.contentTintColor = custom ? Theme.windowText : nil
+            if !custom && (button === previous || button === next) {
+                button.image = nil
+                button.imagePosition = .noImage
+            } else {
+                button.imagePosition = .imageOnly
+                button.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
+                    .init(pointSize: CGFloat(size), weight: .medium))
+            }
+        }
+        fullScreen.setAccessibilityLabel("Full Screen")
+        share.setAccessibilityLabel("Share")
+        closePreview.contentTintColor = Theme.windowTextInactive
+        openWith.bezelStyle = custom ? .rounded : .texturedRounded
+        material.material = custom ? .popover : .hudWindow
+        material.layer?.cornerRadius = custom ? 20 : 0
+        material.layer?.cornerCurve = .continuous
+        material.layer?.masksToBounds = custom
+        body.wantsLayer = true
+        body.layer?.cornerRadius = custom ? 12 : 0
+        body.layer?.cornerCurve = .continuous
+        body.layer?.masksToBounds = custom
+        layoutContent()
     }
 
     private var currentLocal: URL?
@@ -96,9 +159,27 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     private func layoutContent() {
         let r = material.bounds
-        body.frame = NSRect(x: 18, y: 18, width: max(0, r.width - 36), height: max(0, r.height - 86))
+        let custom = styled
+        body.frame =
+            custom
+            ? NSRect(x: 11, y: 12, width: max(0, r.width - 22), height: max(0, r.height - 69))
+            : NSRect(x: 18, y: 18, width: max(0, r.width - 36), height: max(0, r.height - 86))
         for view in body.subviews { view.frame = body.bounds }
         status.frame = NSRect(x: 12, y: body.bounds.midY - 14, width: max(0, body.bounds.width - 24), height: 28)
+        indexLabel.isHidden = custom && (items.count < 2 || r.width < 740)
+        if custom {
+            let y = r.height - 28
+            closePreview.frame = CGRect(x: 11, y: y - 14, width: 30, height: 28)
+            fullScreen.frame = CGRect(x: 41, y: y - 14, width: 30, height: 28)
+            previous.frame = CGRect(x: 88, y: y - 14, width: 30, height: 28)
+            next.frame = CGRect(x: 121, y: y - 14, width: 30, height: 28)
+            indexLabel.frame = CGRect(x: 154, y: y - 9, width: 74, height: 18)
+            let inset: CGFloat = indexLabel.isHidden ? 187 : 234
+            heading.frame = CGRect(x: inset, y: y - 10, width: max(0, r.width - 2 * inset), height: 20)
+            share.frame = CGRect(x: r.width - 177, y: y - 15, width: 34, height: 30)
+            openWith.frame = CGRect(x: r.width - 132, y: y - 15, width: 113, height: 30)
+            return
+        }
         let y = r.height - 61
         previous.frame = NSRect(x: 18, y: y, width: 28, height: 26)
         indexLabel.frame = NSRect(x: 48, y: y + 4, width: 66, height: 18)
@@ -108,6 +189,24 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         share.frame = NSRect(x: r.width - 106, y: y, width: 38, height: 26)
         fullScreen.frame = NSRect(x: r.width - 58, y: y, width: 38, height: 26)
     }
+
+    private weak var browser: RootView?
+    private let focusShade = SheetShade()
+
+    func setPreviewOwner(_ parent: NSWindow) {
+        browser = parent.contentView as? RootView
+        if isKeyWindow { refreshFocusShade() }
+    }
+
+    private func refreshFocusShade() {
+        focusShade.removeFromSuperview()
+        guard let browser, styled else { return }
+        focusShade.role = .previewScrim
+        focusShade.show(on: browser)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { refreshFocusShade() }
+    func windowDidResignKey(_ notification: Notification) { focusShade.removeFromSuperview() }
 
     func windowDidResize(_ notification: Notification) { layoutContent() }
 
@@ -136,6 +235,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     func show(_ items: [FileItem], relativeTo parent: NSWindow, source: NSRect = .zero) {
         guard !items.isEmpty else { close(); return }
+        setPreviewOwner(parent)
         setPreviewItems(items)
         if !isVisible {
             let target = NSRect(
@@ -181,6 +281,10 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
 
     private func clearContent() {
         generation = UUID()
+        photoTask?.cancel()
+        photoTask = nil
+        photo.image = nil
+        photo.isHidden = true
         code.cancel(); code.isHidden = true
         playback.stop(); video.player = nil; video.isHidden = true
         folderIcon.image = nil; folderIcon.isHidden = true
@@ -203,6 +307,8 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
         guard let item = items[safe: itemIndex] else { return clearContent() }
         // A disconnected item is still part of the selection. Keep the next reachable item navigable.
         title = item.name; heading.stringValue = item.name
+        heading.toolTip = item.name
+        layoutContent()
         indexLabel.stringValue = "\(itemIndex + 1) of \(items.count)"
         previous.isEnabled = itemIndex > 0; next.isEnabled = itemIndex + 1 < items.count
         guard let epoch = FileOperationsController.shareReadGeneration(item.url) else { return showOfflineShare() }
@@ -254,9 +360,55 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
             quickLook?.isHidden = true
             code.isHidden = false
             code.load(local, filename: item.name, materializeDataless: true)
+        } else if styled, localQuickLook == nil, item.url.isFileURL, !item.isSymlink,
+            shareEpoch == 0, ["png", "jpg", "jpeg"].contains(item.fileExtension.lowercased())
+        {
+            loadPhoto(local)
         } else {
             showQuickLook(local)
         }
+    }
+
+    /// Keep a still image edge to edge. Use system Quick Look for animation, other formats
+    /// and on activation of the picture, where all its native controls remain available.
+    private func loadPhoto(_ local: URL) {
+        let request = generation
+        status.isHidden = false
+        photoTask = Task { [weak self] in
+            let image = await Self.readPhoto(local)
+            guard !Task.isCancelled, let self, self.generation == request else { return }
+            self.photoTask = nil
+            guard self.availableItem != nil else { return self.showOfflineShare() }
+            guard let image else { return self.showQuickLook(local) }
+            self.photo.image = NSImage(cgImage: image, size: .zero)
+            self.photo.isHidden = false
+            self.status.isHidden = true
+            self.state = "photo"
+        }
+    }
+
+    nonisolated private static func readPhoto(_ url: URL) async -> CGImage? {
+        var info = stat()
+        guard !Task.isCancelled, FileOperationsController.shareReadGeneration(url) == 0,
+            lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+            let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+            CGImageSourceGetCount(source) == 1, !Task.isCancelled
+        else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(
+            source, 0,
+            [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2560,
+                kCGImageSourceShouldCacheImmediately: true,
+            ] as CFDictionary)
+    }
+
+    @objc private func openFullPreview() {
+        guard let currentLocal, availableItem != nil else { return showOfflineShare() }
+        photo.isHidden = true
+        photo.image = nil
+        showQuickLook(currentLocal)
     }
 
     private func showQuickLook(_ local: URL) {
@@ -330,6 +482,7 @@ final class SpacePreviewPanel: NSPanel, NSWindowDelegate, MaterialBackedWindow {
     }
 
     func windowWillClose(_ notification: Notification) {
+        focusShade.removeFromSuperview(); browser = nil
         zoom.stop(); alphaValue = 1
         if let zoomTarget { setFrame(zoomTarget, display: false) }
         zoomTarget = nil

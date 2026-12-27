@@ -53,6 +53,7 @@ import Testing
 
     /// The welcome step offers the key set and the default file browser; the permissions note names a real place.
     @Test func welcomeOffersTheKeySetAndTheDefaultBrowser() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let saved = (OnboardingWindowController.setDefaultBrowser, OnboardingWindowController.isDefaultBrowser)
         var isDefault = false
         var asked: [Bool] = []
@@ -104,11 +105,12 @@ import Testing
     }
 
     @Test func accessChangesKeepAnAccurateChoiceWithoutBlockingSetup() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         try withWelcome(granted: false) { welcome, browser in
             let content = try #require(welcome.window?.contentView)
             #expect(content.bounds.height <= browser.frame.height)
             content.layoutSubtreeIfNeeded()
-            func actions(_ view: NSView) -> [NSView] {
+            @MainActor func actions(_ view: NSView) -> [NSView] {
                 if view.identifier?.rawValue.hasPrefix("browser-action-") == true { return [view] }
                 return view.subviews.flatMap(actions)
             }
@@ -140,6 +142,66 @@ import Testing
         }
     }
 
+    @Test func compactWelcomeKeepsPermissionChecksAndLetsUsersSkip() throws {
+        Settings.shared.updateAppearance { $0.themeName = DesignTheme.glass.name }
+        let original = OnboardingWindowController.isDefaultBrowser
+        OnboardingWindowController.isDefaultBrowser = { false }
+        defer { OnboardingWindowController.isDefaultBrowser = original }
+        try withWelcome(granted: false) { welcome, _ in
+            let content = try #require(welcome.window?.contentView)
+            #expect(content.bounds.size == NSSize(width: 600, height: 498))
+            #expect(welcome.keySet.isDescendant(of: content))
+            #expect(!welcome.defaultBrowser.isDescendant(of: content))
+            #expect(welcome.primary.title == "Continue" && welcome.secondary.title == "Skip")
+            click(welcome.primary)
+            #expect(welcome.primary.title == "Open System Settings" && welcome.secondary.title == "Skip")
+            for access in [OnboardingWindowController.Access.helperOff, .helperUnknown, .ready, .off] {
+                OnboardingWindowController.diskAccess = { access }
+                welcome.checkAccess()
+                #expect(welcome.secondary.isHidden == (access == .ready))
+                #expect(welcome.primary.title == (access == .ready ? "Start Using Porpoise" : "Open System Settings"))
+            }
+            click(welcome.back)
+            #expect(welcome.keySet.isDescendant(of: content))
+        }
+    }
+
+    @Test func compactStepAndRevealStateAreAccessibleAndWideLabelsFit() throws {
+        var mono = DesignTheme.glass
+        mono.name = "Monospace test"
+        mono.options["font"] = "monospaced"
+        mono.metrics["fontSize"] = 18
+        Settings.shared.updateAppearance {
+            $0.designThemes = [mono]; $0.themeName = mono.name
+        }
+        let original = OnboardingWindowController.isDefaultBrowser
+        var reveal = false
+        OnboardingWindowController.isDefaultBrowser = { reveal }
+        defer { OnboardingWindowController.isDefaultBrowser = original }
+        try withWelcome(granted: false) { welcome, _ in
+            let content = try #require(welcome.window?.contentView)
+            @MainActor func visible(_ view: NSView) -> [NSView] {
+                if view.isHidden { return [] }
+                return [view] + view.subviews.flatMap(visible)
+            }
+            #expect(visible(content).contains { $0.accessibilityLabel()?.contains("Step 1 of 2") == true })
+            let roles = try #require(visible(content).first { $0.identifier?.rawValue == "onboarding-browser-roles" })
+            #expect((roles.accessibilityValue() as? NSNumber)?.boolValue == false)
+            reveal = true
+            welcome.checkAccess()
+            #expect((roles.accessibilityValue() as? NSNumber)?.boolValue == true)
+            click(welcome.primary)
+            #expect(visible(content).contains { $0.accessibilityLabel()?.contains("Step 2 of 2") == true })
+            #expect(welcome.primary.compactTextSize.width > 179)
+            for button in [welcome.primary, welcome.secondary, welcome.back] {
+                #expect(button.compactTextSize.width + 2 * Tokens.Space.m <= button.frame.width)
+                #expect(content.bounds.contains(button.frame))
+            }
+            #expect(welcome.secondary.frame.maxX < welcome.primary.frame.minX)
+            #expect(welcome.back.frame.maxX < welcome.secondary.frame.minX)
+        }
+    }
+
     @Test func grantedFullDiskAccessCollapsesToOneLine() throws {
         try withWelcome(granted: true) { welcome, _ in
             welcome.go(to: .fullDisk)
@@ -161,6 +223,8 @@ import Testing
 
     /// The pager dots read at 3:1 at least on the window background, light and dark; the current one is a capsule.
     @Test func pagerDotsAreVisible() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
         func luminance(_ c: NSColor) -> CGFloat {
             let c = c.usingColorSpace(.sRGB)!
             func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }

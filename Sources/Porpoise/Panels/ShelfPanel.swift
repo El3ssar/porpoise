@@ -14,11 +14,18 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
     private let store: ShelfStore
     private let shelves = NSPopUpButton()
     private let count = NSTextField(labelWithString: "")
+    private let footerCount = NSTextField(labelWithString: "")
+    private let addShelf = NSButton()
+    private let tray = NSImageView()
+    private var compact: Bool { DesignStyle.option("sidebarPicker", "segmented") == "compact" && bounds.width >= 145 }
     private let table = ShelfTableView()
     private let scroll = NSScrollView()
-    private let copyHere = NSButton(title: "Copy Here", target: nil, action: nil)
-    private let moveHere = NSButton(title: "Move Here", target: nil, action: nil)
+    private let copyHere = ShelfActionButton(title: "Copy Here", target: nil, action: nil)
+    private let moveHere = ShelfActionButton(title: "Move Here", target: nil, action: nil)
     private let separator = NSView()
+    private var headerTop: NSLayoutConstraint?
+    private var listGap: NSLayoutConstraint?
+    private var horizontalInsets: [NSLayoutConstraint] = []
     private let hint = NSTextField(wrappingLabelWithString: "Drag items here, or choose Add to Shelf (⌥⌘S), to collect them from several places.")
     private var states: [UUID: ShelfItemState] = [:]
     /// Each item as found on disk (its icon), read with its state.
@@ -81,7 +88,15 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
         hint.font = .systemFont(ofSize: Tokens.FontSize.callout)
         hint.textColor = Theme.windowTextInactive
         hint.alignment = .center
-        let header = NSStackView(views: [shelves, NSView(), count])
+        addShelf.isBordered = false
+        addShelf.title = ""
+        addShelf.imagePosition = .imageOnly
+        addShelf.setAccessibilityLabel("New Shelf")
+        addShelf.toolTip = "New Shelf…"
+        addShelf.target = self; addShelf.action = #selector(newShelf)
+        footerCount.lineBreakMode = .byTruncatingTail
+        let header = NSStackView(views: [tray, shelves, NSView(), count, addShelf])
+        header.spacing = Tokens.Space.xs
         // The shelf's name keeps a readable width; the count gives way.
         shelves.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         // Its menu's longest command (Rename Shelf…) mustn't decide its width.
@@ -94,32 +109,44 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
         let footer = NSStackView(views: [copyHere, moveHere])
         footer.distribution = .fillEqually
         footer.spacing = Tokens.Space.s
+        let actions = NSStackView(views: [footerCount, footer])
+        actions.orientation = .vertical
+        actions.alignment = .leading
+        actions.spacing = Tokens.Space.s
+        footer.widthAnchor.constraint(equalTo: actions.widthAnchor).isActive = true
         // A hairline above the panel: Places above it reads as scrolled, not cut off.
         separator.wantsLayer = true
         Theme.whenChanged(separator) { [weak self] in self?.separator.layer?.backgroundColor = Theme.separator.cgColor }
-        for v in [separator, header, scroll, footer, hint] as [NSView] {
+        for v in [separator, header, scroll, actions, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
-        NSLayoutConstraint.activate([
-            separator.topAnchor.constraint(equalTo: topAnchor),
-            separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            header.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+        let headerTop = header.topAnchor.constraint(equalTo: topAnchor, constant: 8)
+        let listGap = scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4)
+        self.headerTop = headerTop; self.listGap = listGap
+        horizontalInsets = [
             header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
-            footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            hint.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-            hint.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-        ])
+            trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: 8),
+            actions.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            trailingAnchor.constraint(equalTo: actions.trailingAnchor, constant: 8),
+        ]
+        NSLayoutConstraint.activate(
+            horizontalInsets + [
+                separator.topAnchor.constraint(equalTo: topAnchor),
+                separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                separator.heightAnchor.constraint(equalToConstant: 1),
+                headerTop, listGap,
+                scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+                scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+                scroll.bottomAnchor.constraint(equalTo: actions.topAnchor, constant: -4),
+
+                actions.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+                hint.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+                hint.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+                hint.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            ])
+        Theme.whenChanged(self) { [weak self] in self?.updateStyle() }
         observer = NotificationCenter.default.addObserver(forName: ShelfStore.changed, object: nil, queue: .main) { [weak self] _ in self?.reload() }
         reload()
     }
@@ -128,7 +155,45 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
 
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
+    private var lastCompact: Bool?
+    override func layout() {
+        super.layout()
+        if lastCompact != compact { updateStyle() }
+    }
+
+    private func updateStyle() {
+        let compact = self.compact
+        lastCompact = compact
+        headerTop?.constant = compact ? 15 : 8
+        listGap?.constant = compact ? 12 : 4
+        horizontalInsets.forEach { $0.constant = compact ? Tokens.Space.m : Tokens.Space.s }
+        tray.isHidden = !compact
+        addShelf.isHidden = !compact
+        footerCount.isHidden = !compact
+        count.isHidden = compact
+        tray.image = NSImage(systemSymbolName: DesignStyle.symbol("shelf", "tray"), accessibilityDescription: nil)
+        tray.contentTintColor = Theme.accent
+        addShelf.image = NSImage(systemSymbolName: DesignStyle.symbol("add-shelf", "plus"), accessibilityDescription: nil)
+        addShelf.contentTintColor = Theme.windowTextInactive
+        shelves.font = compact ? Theme.boldFont : .systemFont(ofSize: Tokens.FontSize.small, weight: .semibold)
+        shelves.contentTintColor = compact ? Theme.windowText : Theme.windowTextInactive
+        footerCount.font = Theme.smallFont
+        table.rowHeight = compact ? max(28, DesignStyle.metric("sidebarRowHeight", 32) * DesignStyle.metric("density", 1) - 2) : 34
+        copyHere.primary = true
+        for button in [copyHere, moveHere] {
+            button.imagePosition = compact ? .noImage : .imageLeading
+            button.styled = compact && DesignStyle.option("controls", "native") == "frost"
+            button.invalidateIntrinsicContentSize()
+            button.needsDisplay = true
+        }
+        showCount()
+        let selected = table.selectedRowIndexes
+        table.reloadData()
+        table.selectRowIndexes(selected, byExtendingSelection: false)
+        needsDisplay = true
+    }
     override func draw(_ dirtyRect: NSRect) {
+        guard !compact else { return }
         Theme.sidebarBackground.setFill()
         bounds.fill()
     }
@@ -195,6 +260,9 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
             ? nil
             : FileFormat.itemCount(items.count) + (missing > 0 ? ", \(missing) unavailable (missing or disconnected)" : "")
         count.textColor = missing > 0 ? Theme.negativeText : Theme.windowTextInactive
+        footerCount.textColor = count.textColor
+        footerCount.stringValue = count.stringValue
+        footerCount.toolTip = count.toolTip
     }
 
     /// The selected items, or all of them when none is selected.
@@ -212,12 +280,30 @@ final class ShelfPanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMe
         let item = items[row]
         // Until it's been looked for: as it was added, nothing wrong with it yet.
         let state = states[item.id] ?? (item.url.isFileURL ? .available(item.url) : .remote(item.url))
-        let v = ShelfRowView()
+        let simple = compact && state.problem == nil
+        let v = ShelfRowView(compact: simple)
+        if simple {
+            let id = item.id
+            v.removeItem = { [weak self] in self?.removeWithUndo([id]) }
+            v.removeButton.setAccessibilityLabel("Remove " + item.name + " from Shelf")
+        }
         let url = state.url ?? item.url
         let file = files[item.id]
         v.icon.image =
             file.map { Icons.shared.image(for: $0, size: 22) }
             ?? Icons.shared.image(url.isFileURL ? "unknown" : "folder-remote", size: 22) ?? NSImage()
+
+        if simple, let file, let preview = Thumbnails.shared.cachedPreview(for: file, near: 22) {
+            v.icon.image = preview
+            v.icon.imageScaling = .scaleProportionallyUpOrDown
+        } else if simple, ["pdf", "md", "txt"].contains(url.pathExtension.lowercased()),
+            DesignStyle.option("sidebarIcons", "files") == "symbols",
+            ["Native macOS", Icons.nativeColourTheme].contains(Settings.shared.presentationPreferences.iconTheme)
+        {
+            v.icon.image = NSImage(systemSymbolName: DesignStyle.symbol("document", "doc.text"), accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
+            v.icon.contentTintColor = url.pathExtension.lowercased() == "pdf" ? Theme.negativeText : Theme.windowTextInactive
+        }
         v.name.stringValue = LocationNaming.name(for: url)
         if let problem = state.problem {
             // What's wrong first: a long location is cut, not the problem.
@@ -470,8 +556,12 @@ final class ShelfRowView: NSView {
     let icon = NSImageView()
     let name = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: "")
+    let removeButton = NSButton()
+    var removeItem: (() -> Void)?
+    @objc private func removeEntry() { removeItem?() }
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) { self.init(frame: frame, compact: false) }
+    init(frame: NSRect = .zero, compact: Bool) {
         super.init(frame: frame)
         name.lineBreakMode = .byTruncatingMiddle
         name.font = Theme.font
@@ -481,6 +571,34 @@ final class ShelfRowView: NSView {
         for v in [icon, name, detail] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
+        }
+        if compact {
+            detail.isHidden = true
+            removeButton.isBordered = false
+            removeButton.title = ""
+            removeButton.imagePosition = .imageOnly
+            removeButton.image = NSImage(systemSymbolName: DesignStyle.symbol("remove-shelf-item", "xmark"), accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: Tokens.FontSize.caption, weight: .regular))
+            removeButton.contentTintColor = Theme.windowTextInactive
+            removeButton.target = self
+            removeButton.action = #selector(removeEntry)
+            removeButton.toolTip = "Remove from Shelf"
+            removeButton.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(removeButton)
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tokens.Space.s),
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 22),
+                icon.heightAnchor.constraint(equalToConstant: 22),
+                name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Tokens.Space.s),
+                name.trailingAnchor.constraint(equalTo: removeButton.leadingAnchor),
+                name.centerYAnchor.constraint(equalTo: centerYAnchor),
+                removeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                removeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tokens.Space.s),
+                removeButton.widthAnchor.constraint(equalToConstant: 22),
+                removeButton.heightAnchor.constraint(equalToConstant: 22),
+            ])
+            return
         }
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -502,4 +620,34 @@ final class ShelfRowView: NSView {
 extension NSPasteboard.PasteboardType {
     /// Shelf items dragged within the shelf (reordering).
     static let shelfItems = NSPasteboard.PasteboardType("app.porpoise.shelf-item")
+}
+
+private final class ShelfActionButton: NSButton {
+    var styled = false
+    var primary = false
+    override var intrinsicContentSize: NSSize {
+        guard styled else { return super.intrinsicContentSize }
+        return NSSize(width: 56, height: max(28, DesignStyle.metric("controlHeight", 36) - 4))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard styled else { super.draw(dirtyRect); return }
+        let radius = min(bounds.height / 2, DesignStyle.metric("controlRadius", 18))
+        if primary {
+            DesignStyle.drawSelection(in: bounds.insetBy(dx: 1, dy: 1), radius: radius)
+        } else {
+            DesignStyle.drawFrost(in: bounds.insetBy(dx: 1, dy: 1), radius: radius)
+        }
+        if isHighlighted {
+            Theme.windowText.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        }
+        let selected = primary && DesignStyle.option("selection", "solid") != "outline"
+        let text = NSAttributedString(
+            string: title,
+            attributes: [
+                .font: Theme.boldFont, .foregroundColor: (selected ? Theme.selectionText : Theme.windowText).withAlphaComponent(isEnabled ? 1 : 0.55),
+            ])
+        text.draw(at: CGPoint(x: floor(bounds.midX - text.size().width / 2), y: floor(bounds.midY - text.size().height / 2)))
+    }
 }

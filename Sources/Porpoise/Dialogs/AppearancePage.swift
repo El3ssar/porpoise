@@ -23,7 +23,7 @@ enum AppearancePage {
         ) { i in
             s.updateAppearance { $0.folderVariant = variants[i] }
         }
-        f.note(
+        f.help(
             "Install freedesktop themes in ~/Library/Application Support/Porpoise/icons, then reopen Settings. Missing icons fall back to Tela-circle."
         )
         f.section("Fonts & Density")

@@ -99,7 +99,8 @@ extension DesignThemeLibrary {
         }
         f.disclosure("Component Styles") {
             for (key, title) in [
-                ("settingsNavigation", "Settings navigation:"), ("navigation", "Path bar:"), ("sidebarPicker", "Sidebar switch:"),
+                ("settingsForm", "Settings form:"), ("settingsNavigation", "Settings navigation:"), ("navigation", "Path bar:"),
+                ("sidebarPicker", "Sidebar switch:"),
                 ("sidebarIcons", "Sidebar icons:"),
                 ("controls", "Controls:"), ("tabs", "Tabs:"), ("selection", "Selection:"), ("rows", "Rows:"),
                 ("status", "Status bar:"), ("font", "Type style:"), ("material", "Material:"), ("backdrop", "Backdrop:"),

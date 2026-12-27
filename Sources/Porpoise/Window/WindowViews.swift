@@ -4,12 +4,17 @@ import PorpoiseServices
 
 /// Panel split view with a thin, Breeze-colored divider.
 final class ThinSplitView: NSSplitView {
+    var separatesPanels = false
     var dividerColorOverride: NSColor?
-    override var dividerColor: NSColor { dividerColorOverride ?? Theme.frame }
-    override var dividerThickness: CGFloat { 1 }
+    override var dividerColor: NSColor { separatesPanels && DesignStyle.current != nil ? .clear : (dividerColorOverride ?? Theme.frame) }
+    override var dividerThickness: CGFloat { separatesPanels ? DesignStyle.metric("gutter", 1) : 1 }
 }
 
 final class DolphinWindow: NSWindow {
+    #if PORPOISE_TEST_HOOKS
+    var simulatesKeyWindow = false
+    override var isKeyWindow: Bool { simulatesKeyWindow || super.isKeyWindow }
+    #endif
     /// Traffic-light placement of a macOS 26 window with a unified toolbar.
     private static let trafficLightsLeft: CGFloat = 16
     private static let trafficLightsSpacing: CGFloat = 20
@@ -117,6 +122,7 @@ final class MainColumnView: NSView {
 /// The root view: toolbar, tab bar, panels and tab content (flipped, laid out manually).
 final class RootView: NSView {
     weak var controller: MainWindowController?
+    let sheetShade = SheetShade()
     override var isFlipped: Bool { true }
     override func layout() {
         super.layout()
@@ -124,5 +130,37 @@ final class RootView: NSView {
     }
     override func draw(_ dirty: NSRect) {
         DesignStyle.drawBackdrop(in: bounds)
+    }
+}
+
+/// The sheet retains the native keyboard loop, hit testing and animation. Only the parent is shaded.
+final class SheetShade: NSView {
+    enum Role: String { case scrim, panelScrim, previewScrim }
+    var role: Role = .scrim
+    func show(on root: RootView) {
+        frame = root.bounds
+        autoresizingMask = [.width, .height]
+        setAccessibilityElement(false)
+        root.addSubview(self, positioned: .above, relativeTo: nil)
+        needsDisplay = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirty: NSRect) {
+        guard let variant = DesignStyle.variant, !DesignStyle.opaque,
+            let color = variant.colors[role.rawValue], let opacity = variant.opacity[role.rawValue]
+        else { return }
+        DesignStyle.color(color).withAlphaComponent(opacity).setFill()
+        bounds.intersection(dirty).fill()
+    }
+}
+
+extension MainWindowController {
+    func windowWillBeginSheet(_ notification: Notification) {
+        root.sheetShade.show(on: root)
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        root.sheetShade.removeFromSuperview()
     }
 }

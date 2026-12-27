@@ -20,19 +20,19 @@ final class AppsView: NSView, NSTextFieldDelegate {
     let grid: AppsGridView
     private let backdrop = AppsBackdrop()
     private let scroll = NSScrollView()
-    private let searchGlass = GlassGroup(cornerRadius: 19)
+    private let searchGlass = GlassGroup(cornerRadius: 18)
     let field = NSTextField()
     private let magnifier = NSImageView()
     private let clearButton = NSButton()
     var onShowFiles: (() -> Void)?
-    private let filesButton = NSButton(title: "Show as Files", target: nil, action: nil)
+    private let filesButton = EntryButton(title: "Show as Files", target: nil, action: nil)
     private let noResults = NSTextField(labelWithString: "No Results")
 
     /// The search changed the filter: the reload that follows (from the model) animates.
     private var animateNextReload = false
 
-    private static let searchHeight: CGFloat = 38
-    private static let searchTop: CGFloat = 26
+    private static let searchHeight: CGFloat = 36
+    private static let searchTop: CGFloat = 20
 
     init(model: DirectoryModel) {
         self.model = model
@@ -47,27 +47,26 @@ final class AppsView: NSView, NSTextFieldDelegate {
         scroll.autohidesScrollers = true
         scroll.automaticallyAdjustsContentInsets = false
         // The grid scrolls under the glass search field.
-        // 22 under the field: the 20-pt gap plus the field's 2-pt glass rim.
-        scroll.contentInsets = NSEdgeInsets(
-            top: Self.searchTop + Self.searchHeight + Tokens.Space.xl + Tokens.Space.xxs, left: 0, bottom: Tokens.Space.xxl, right: 0)
+        scroll.contentInsets = NSEdgeInsets(top: Self.searchTop + Self.searchHeight + 9, left: 0, bottom: 0, right: 0)
         addSubview(scroll)
         grid.owner = self
 
         magnifier.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
-        magnifier.symbolConfiguration = .init(pointSize: 15, weight: .medium)
+        magnifier.symbolConfiguration = .init(pointSize: 14, weight: .regular)
         magnifier.contentTintColor = Theme.viewTextInactive
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: Tokens.FontSize.title3)
+        field.font = .systemFont(ofSize: Tokens.FontSize.body + 1)
         field.textColor = Theme.viewText
         field.cell?.isScrollable = true
         field.cell?.wraps = false
         field.placeholderAttributedString = NSAttributedString(
             string: "Search",
             attributes: [
-                .foregroundColor: Theme.viewTextInactive, .font: NSFont.systemFont(ofSize: Tokens.FontSize.title3),
+                .foregroundColor: Theme.viewTextInactive, .font: NSFont.systemFont(ofSize: Tokens.FontSize.body + 1),
             ])
+        field.setAccessibilityLabel("Search Applications")
         field.delegate = self
         clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Clear")
         clearButton.isBordered = false
@@ -97,15 +96,27 @@ final class AppsView: NSView, NSTextFieldDelegate {
         super.layout()
         backdrop.frame = bounds
         scroll.frame = bounds
-        let w = max(80, min(460, bounds.width - 40))
-        searchGlass.frame = CGRect(x: (bounds.width - w) / 2, y: Self.searchTop, width: w, height: Self.searchHeight)
+        let inset = min(21, bounds.width * 0.05)
+        let actionWidth = min(120, bounds.width - 2 * inset)
+        let stacked = bounds.width < 330
+        let available = bounds.width - 2 * inset - (stacked ? 0 : actionWidth + Tokens.Space.m)
+        let w = max(0, min(321, available))
+        let x = min(inset + available - w, (bounds.width - w) / 2)
+        searchGlass.frame = CGRect(x: x, y: Self.searchTop, width: w, height: Self.searchHeight)
         let h = Self.searchHeight
         magnifier.frame = CGRect(x: 14, y: (h - 18) / 2, width: 18, height: 18)
         clearButton.frame = CGRect(x: w - 32, y: (h - 18) / 2, width: 18, height: 18)
         let fh = ceil(field.intrinsicContentSize.height)
-        field.frame = CGRect(x: 40, y: (h - fh) / 2, width: w - 40 - 38, height: fh)
-        filesButton.sizeToFit()
-        filesButton.frame.origin = CGPoint(x: max(8, bounds.width - filesButton.frame.width - 12), y: 4)
+        field.frame = CGRect(x: 38, y: (h - fh) / 2, width: max(0, w - 72), height: fh)
+        let buttonY = stacked ? searchGlass.frame.maxY + Tokens.Space.s : searchGlass.frame.midY - 15.5
+        filesButton.frame = CGRect(
+            x: stacked ? (bounds.width - actionWidth) / 2 : bounds.width - inset - actionWidth, y: buttonY, width: actionWidth, height: 31)
+        let top = max(filesButton.frame.maxY, searchGlass.frame.maxY) + 9
+        if scroll.contentInsets.top != top {
+            let atTop = scroll.contentView.bounds.minY <= -scroll.contentInsets.top
+            scroll.contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+            if atTop { scroll.contentView.scroll(to: CGPoint(x: 0, y: -top)) }
+        }
         grid.resize(width: scroll.contentSize.width)
         noResults.sizeToFit()
         noResults.frame.origin = CGPoint(x: (bounds.width - noResults.frame.width) / 2, y: bounds.height * 0.42)

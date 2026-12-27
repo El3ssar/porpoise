@@ -7,7 +7,26 @@ extension PlacesPanel {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
+    // A pinned footer never accepts bookmark creation or reorder, even on the row edges.
+    private func trashDrop(_ sender: NSDraggingInfo) -> (urls: [URL], target: URL, operation: NSDragOperation)? {
+        let types = sender.draggingPasteboard.types ?? []
+        let point = convert(sender.draggingLocation, from: nil)
+        guard !isHidden, snapshot == nil, bounds.contains(point), rowIndex(at: point) == 0,
+            !types.contains(.placeEntry), !types.contains(.placeSection),
+            let target = entry(at: 0)?.url, LocationKind.of(target) == .trash
+        else { return nil }
+        let operation = DropTargetPolicy.operation(for: sender)
+        guard operation == .move || operation == .generic, sender.draggingSourceOperationMask.contains(operation) else { return nil }
+        let urls = DropTargetPolicy.urls(sender)
+        return Self.takesDrops(urls, into: target) ? (urls, target, operation) : nil
+    }
+
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if isFooter {
+            guard let drop = trashDrop(sender) else { return setDrop(nil, insert: nil) }
+            setDrop(0, insert: nil)
+            return drop.operation
+        }
         let p = convert(sender.draggingLocation, from: nil)
         let i = rowIndex(at: p)
         let insertion = i.map { p.y < rows[$0].y + rows[$0].height / 2 ? $0 : $0 + 1 } ?? rows.count
@@ -97,6 +116,11 @@ extension PlacesPanel {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         defer { setDrop(nil, insert: nil); dragFolderCheck = nil }
+        if isFooter {
+            guard let drop = trashDrop(sender), let delegate else { return false }
+            delegate.places(self, drop: drop.urls, onto: drop.target, operation: drop.operation)
+            return true
+        }
         // Where it's released, against the rows as they are now: a volume mounted or an account changed mid-drag
         // moves the rows, and the index found by the last update may be another place's by now.
         _ = draggingUpdated(sender)

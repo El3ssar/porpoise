@@ -6,8 +6,11 @@ extension PlacesPanel {
     // MARK: Context menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        placeMenu(at: rowIndex(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    func placeMenu(at i: Int?) -> NSMenu {
         let m = NSMenu()
-        let i = rowIndex(at: convert(event.locationInWindow, from: nil))
         func add(_ title: String, _ icon: String?, _ action: Selector, _ obj: Any? = nil) {
             let it = m.addItem(withTitle: title, action: action, keyEquivalent: "")
             it.target = self

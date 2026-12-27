@@ -7,6 +7,8 @@ import PorpoiseServices
 final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private let outline = FolderOutlineView()
     private let scroll = NSScrollView()
+    private let heading = NSTextField(labelWithString: "Folders")
+    private var compact: Bool { DesignStyle.option("sidebarPicker", "segmented") == "compact" }
     private var remoteTree: RemoteFolderTree?
     private var root: Node
     var onNavigate: ((URL, Bool) -> Void)?
@@ -200,6 +202,17 @@ final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         addSubview(scroll)
+        addSubview(heading)
+        Theme.whenChanged(self) { [weak self] in
+            guard let self else { return }
+            heading.isHidden = !compact
+            heading.textColor = Theme.windowTextInactive
+            heading.font = DesignStyle.font(size: max(10, Theme.fontSize - 1), weight: .semibold)
+            outline.rowHeight =
+                compact
+                ? max(24, DesignStyle.metric("sidebarRowHeight", 32) * DesignStyle.metric("density", 1) - 1 - outline.intercellSpacing.height) : 24
+            needsLayout = true
+        }
         // A legacy scroller (always shown, as in Breeze or with a mouse) narrows the clip view: the column follows it.
         scroll.contentView.postsFrameChangedNotifications = true
         ancestryObservers.append(
@@ -242,7 +255,10 @@ final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
 
     override func layout() {
         super.layout()
-        scroll.frame = bounds
+        let headerHeight: CGFloat = compact ? PlacesPanel.Metrics.headerHeight + Tokens.Space.s : 0
+        heading.frame = CGRect(
+            x: Tokens.Space.m, y: bounds.height - PlacesPanel.Metrics.headerHeight - 1, width: max(0, bounds.width - 2 * Tokens.Space.m), height: 20)
+        scroll.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - headerHeight))
         fitIndentation(depth: followDepth)
         fitColumn()
     }
@@ -584,7 +600,21 @@ final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
     func outlineView(_ o: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let url = nodeURL(item) else { return nil }
         let v = (o.makeView(withIdentifier: Self.cellID, owner: self) as? NSTableCellView) ?? makeCell()
-        v.imageView?.image = Icons.shared.image(IconTheme.folderIconName(url), size: 16)
+        v.textField?.font = Theme.font
+        let imageName = IconTheme.folderIconName(url)
+        if compact, DesignStyle.option("sidebarIcons", "files") == "symbols",
+            ["Native macOS", Icons.nativeColourTheme].contains(Settings.shared.presentationPreferences.iconTheme)
+        {
+            let symbol = DesignStyle.symbol(imageName, imageName == "user-home" ? "house" : "folder")
+            v.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(
+                .init(pointSize: 14, weight: .regular))
+            v.imageView?.contentTintColor = Theme.accent
+            v.imageView?.imageScaling = .scaleProportionallyUpOrDown
+        } else {
+            v.imageView?.contentTintColor = nil
+            v.imageView?.imageScaling = .scaleProportionallyDown
+            v.imageView?.image = Icons.shared.image(imageName, size: 16)
+        }
         if let n = item as? RemoteFolderTree.Node {
             v.textField?.stringValue = n.name + (n.isLoading ? " — Loading…" : "")
             v.toolTip = n.message ?? n.name
@@ -635,8 +665,12 @@ final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
     private final class FolderCell: NSTableCellView {
         override func layout() {
             super.layout()
-            imageView?.frame = CGRect(x: 2, y: 4, width: 16, height: 16)
-            textField?.frame = CGRect(x: 22, y: 3, width: max(0, bounds.width - 24), height: 17)
+            let compact = DesignStyle.option("sidebarPicker", "segmented") == "compact"
+            let symbolSize: CGFloat = compact ? 19 : 16
+            imageView?.frame = CGRect(x: 2, y: bounds.midY - symbolSize / 2, width: symbolSize, height: symbolSize)
+            let h = max(17, Theme.fontSize + 4)
+            let left: CGFloat = compact ? 27 : 22
+            textField?.frame = CGRect(x: left, y: floor(bounds.midY - h / 2), width: max(0, bounds.width - left - 2), height: h)
         }
     }
 
@@ -659,7 +693,18 @@ final class FoldersPanel: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
         fitIndentation(depth: followDepth)
     }
 
-    func outlineView(_ o: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { BreezeRowView() }
+    func outlineView(_ o: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { compact ? FolderRowView() : BreezeRowView() }
+
+    private final class FolderRowView: NSTableRowView {
+        override var interiorBackgroundStyle: NSView.BackgroundStyle {
+            isSelected && DesignStyle.option("selection", "solid") != "outline" ? .emphasized : .normal
+        }
+        override func drawSelection(in dirtyRect: NSRect) {
+            let frame = bounds.insetBy(dx: PlacesPanel.Metrics.pillInset, dy: 1)
+            guard !frame.isEmpty else { return }
+            DesignStyle.drawSelection(in: frame, radius: min(frame.height / 2, DesignStyle.metric("sidebarSelectionRadius", Tokens.Radius.row)))
+        }
+    }
 
     // MARK: Mouse
 

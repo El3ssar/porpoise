@@ -10,15 +10,23 @@ final class ChecksumWindow: DiskUtilityWindow {
     private let expected = NSTextField()
     init(roots: [URL]) {
         self.roots = roots
-        super.init(title: "Checksums", columns: [("path", "File", 270), ("algorithm", "Algorithm", 110), ("digest", "Checksum / verification", 550)])
-        algorithm.addItems(withTitles: ChecksumAlgorithm.allCases.map(\.title)); toolbar.addArrangedSubview(algorithm)
-        toolbar.addArrangedSubview(ClosureButton(title: "Calculate") { [weak self] _ in self?.calculate() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Verify Manifest…") { [weak self] _ in self?.verify() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Export Manifest…") { [weak self] _ in self?.export() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Copy Checksum") { [weak self] _ in self?.copyDigest() })
+        super.init(
+            title: "Checksums", columns: [("path", "File", 270), ("algorithm", "Algorithm", 110), ("digest", "Checksum / verification", 550)],
+            scene: .checksums)
+        fileRoot = roots.count == 1 ? roots.first : nil
+        algorithm.addItems(withTitles: ChecksumAlgorithm.allCases.map(\.title)); addTool(algorithm, "number", 132)
+        addTool(ClosureButton(title: "Calculate") { [weak self] _ in self?.calculate() }, "equal.circle", 116)
+        addTool(ClosureButton(title: "Verify Manifest…") { [weak self] _ in self?.verify() }, "checkmark.seal", 161)
+        addTool(ClosureButton(title: "Export Manifest…") { [weak self] _ in self?.export() }, "square.and.arrow.up", 165)
+        addTool(ClosureButton(title: "Copy Checksum") { [weak self] _ in self?.copyDigest() }, "doc.on.doc", 182)
         expected.placeholderString = "Paste expected checksum"; expected.font = .monospacedSystemFont(ofSize: Tokens.FontSize.small, weight: .regular)
+        if drawsUtilityChrome { expected.bezelStyle = .roundedBezel; expected.controlSize = .large }
         let compare = NSStackView(views: [expected, ClosureButton(title: "Compare") { [weak self] _ in self?.compare() }])
         stack.insertArrangedSubview(compare, at: 1); compare.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        if drawsUtilityChrome {
+            compare.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            stack.setCustomSpacing(Tokens.Space.xxl, after: compare)
+        }
         expected.setContentHuggingPriority(.defaultLow, for: .horizontal)
         note(
             "SHA-256 and SHA-512 are recommended. MD5 and SHA-1 are legacy integrity checks. Folder selections include physical regular files recursively; symlinks are skipped."

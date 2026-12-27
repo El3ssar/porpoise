@@ -13,7 +13,35 @@ protocol PlacesPanelDelegate: AnyObject {
 /// Dolphin's Places panel, custom-drawn (section headers, icon rows, capacity bars for devices).
 final class PlacesPanel: NSView {
     weak var delegate: PlacesPanelDelegate?
-    var currentURL: URL? { didSet { needsDisplay = true } }
+    var currentURL: URL? { didSet { footer?.currentURL = currentURL; needsDisplay = true } }
+    /// Frozen input for previews. In this mode no capacity lookup or Trash inspection is needed.
+    struct Snapshot {
+        var sections: [(PlaceSection, [PlaceEntry])]
+        var collapsed: Set<PlaceSection>
+        var capacities: [URL: StorageCapacity]
+        var trashIsFull = false
+        var tagColors: [String: Int] = [:]
+    }
+    var snapshot: Snapshot? { didSet { reload() } }
+    var collapsed: Set<PlaceSection> { snapshot?.collapsed ?? PlacesModel.shared.collapsedSections }
+    weak var footer: PlacesPanel? { didSet { reload() } }
+    private(set) var isFooter = false
+    let more = NSButton()
+    private func setPinnedEntry(_ entry: PlaceEntry?, snapshot: Snapshot?) {
+        self.snapshot = snapshot
+        let nowHidden = entry == nil
+        if let entry { rows = [Row(kind: .entry(entry), y: 0, height: rowHeight)] } else { rows = [] }
+        if isHidden != nowHidden { isHidden = nowHidden; window?.contentView?.needsLayout = true }
+        needsDisplay = true
+    }
+    override func layout() {
+        super.layout()
+        if isFooter { more.frame = CGRect(x: max(0, bounds.width - 40), y: max(0, (bounds.height - 32) / 2), width: 32, height: 32) }
+    }
+    @objc private func showMore() {
+        guard !rows.isEmpty else { return }
+        placeMenu(at: 0).popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
+    }
     /// Highlight the menu's target while tracking, without navigating away from the current location.
     var contextMenuURL: URL?
 
@@ -156,10 +184,27 @@ final class PlacesPanel: NSView {
 
     override var isFlipped: Bool { true }
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) { self.init(frame: frame, isFooter: false) }
+    init(frame: NSRect, isFooter: Bool) {
+        self.isFooter = isFooter
         super.init(frame: frame)
         // .URL: cloud folders (Google Drive) dragged from the view.
         registerForDraggedTypes([.fileURL, .URL, .placeEntry, .placeSection])
+        if isFooter {
+            isHidden = true
+            setAccessibilityRole(.list)
+            more.title = ""
+            more.isBordered = false
+            more.imagePosition = .imageOnly
+            more.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+            more.contentTintColor = Theme.windowTextInactive
+            more.toolTip = "Trash Options"
+            more.setAccessibilityLabel("Trash Options")
+            more.target = self
+            more.action = #selector(showMore)
+            addSubview(more)
+            return
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: PlacesModel.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: Settings.changed, object: nil)
         reload()
@@ -174,7 +219,8 @@ final class PlacesPanel: NSView {
         return max(height.rounded(), CGFloat(Settings.shared.placesIconSize) + 12, Theme.fontSize + 8)
     }
     private var rowMetrics: [CGFloat] = []
-    private var currentMetrics: [CGFloat] { [rowHeight, Metrics.topInset, Theme.fontSize] }
+    private var currentMetrics: [CGFloat] { [rowHeight, Metrics.topInset, Theme.fontSize, pinsTrash ? 1 : 0] }
+    private var pinsTrash: Bool { footer != nil && DesignStyle.option("sidebarPicker", "segmented") == "compact" }
 
     @objc private func settingsChanged(_ n: Notification) {
         // A palette-only change must not trigger new capacity queries.
@@ -199,16 +245,23 @@ final class PlacesPanel: NSView {
     }
 
     @objc func reload() {
+        guard !isFooter else { return }
         rowMetrics = currentMetrics
         let regularHeight = rowHeight
         let styled = DesignStyle.current != nil
         var y = Metrics.topInset
         var out: [Row] = []
-        for (sec, entries) in PlacesModel.shared.sections() {
+        let sections = snapshot?.sections ?? PlacesModel.shared.sections()
+        let pinned = pinsTrash ? sections.lazy.flatMap(\.1).first(where: { $0.icon == "user-trash" }) : nil
+        footer?.setPinnedEntry(pinned, snapshot: snapshot)
+        let folded = collapsed
+        for (sec, entries) in sections {
+            let entries = entries.filter { $0 != pinned }
+            if entries.isEmpty && !folded.contains(sec) { continue }
             out.append(Row(kind: .header(sec), y: y, height: Metrics.headerHeight))
             y += Metrics.headerHeight
-            for e in entries where !PlacesModel.shared.collapsedSections.contains(sec) {
-                let extra = styled && e.isEjectable ? max(32, Theme.fontSize + 17) : Metrics.volumeExtraHeight
+            for e in entries where !folded.contains(sec) {
+                let extra = styled ? (e.isEjectable ? max(43, Theme.fontSize + 17) : 0) : Metrics.volumeExtraHeight
                 let h = e.isVolume ? regularHeight + extra : regularHeight
                 out.append(Row(kind: .entry(e), y: y, height: h))
                 y += h
@@ -232,7 +285,7 @@ final class PlacesPanel: NSView {
         hover = nil
         dropIndex = nil
         dropInsertBefore = nil
-        if let w = window {
+        if snapshot == nil, let w = window {
             let p = convert(w.mouseLocationOutsideOfEventStream, from: nil)
             if visibleRect.contains(p) { hover = hoverIndex(at: p) }
         }

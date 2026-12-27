@@ -45,6 +45,29 @@ import Testing
         #expect(navigation.pageButtons[6].state == .on)
     }
 
+    @Test func groupedFormsReflowWithoutReplacingTheBoundControl() throws {
+        var checked = false
+        let form = FormBuilder()
+        form.section("Test")
+        form.check("Toggle", checked) { checked = $0 }
+        form.help("What the toggle does")
+        let row = try #require(form.stack.arrangedSubviews[1] as? NSStackView)
+        let button = try #require(row.arrangedSubviews.last as? SettingsCheckButton)
+        let document = SettingsFormDocument(form: form)
+        document.setFrameSize(NSSize(width: 961, height: 600))
+        #expect(document.groupedRows && button.showsSwitch)
+        #expect(button.toolTip == "What the toggle does")
+        button.performClick(nil)
+        #expect(checked)
+        let columns = try DesignThemeLibrary.editing(Settings.shared.appearancePreferences) { $0.options["settingsForm"] = "columns" }
+        Settings.shared.appearancePreferences = columns
+        Theme.lookChanged()
+        #expect(!document.groupedRows && !button.showsSwitch)
+        #expect(button.state == .on && row.arrangedSubviews.last === button)
+        button.performClick(nil)
+        #expect(!checked)
+    }
+
     @Test func compactWindowOffersEveryPageWithoutOverlappingForms() throws {
         let owner = SettingsWindowController(page: "General")
         let window = try #require(owner.window)

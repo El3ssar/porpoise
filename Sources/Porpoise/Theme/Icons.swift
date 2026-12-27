@@ -380,7 +380,10 @@ final class Icons {
         var image = type.map { NSWorkspace.shared.icon(for: $0) } ?? NSWorkspace.shared.icon(forFile: item.url.path)
         // A copy: macOS may hand out one shared image per type, and the size set below would change it everywhere.
         image = image.copy() as? NSImage ?? image
-        if item.isBrowsableFolder { image = folderImage(image, size: size, dark: Theme.isDark) }
+        // Keep custom artwork and mounted disk icons in their original colours.
+        if item.isBrowsableFolder, !item.hasCustomIcon, item.url.path != "/", item.url.deletingLastPathComponent().path != "/Volumes" {
+            image = folderImage(image, size: size, dark: Theme.isDark)
+        }
         image.size = NSSize(width: size, height: size)
         store(image, key, size: size)
         return image
