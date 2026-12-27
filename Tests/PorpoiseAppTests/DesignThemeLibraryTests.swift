@@ -37,6 +37,9 @@ import Testing
         #expect(try DesignTheme.decode(child.encoded()) == child)
         #expect(throws: Error.self) { try DesignThemeLibrary.importing(data, into: AppearancePreferences()) }
         #expect(throws: Error.self) { try DesignThemeLibrary.adding(child, to: imported, name: "PRINT") }
+        let classic = try DesignThemeLibrary.importing(Data(#"{"version":2,"name":"Classic","extends":"Glass"}"#.utf8), into: base)
+        #expect(classic.themeName == "Classic Copy")
+        #expect(throws: Error.self) { try DesignThemeLibrary.editing(imported) { $0.name = "Classic" } }
     }
 
     @Test func legacyImportsStillWorkAndVersionedFilesCannotDowngradeToPalettes() throws {
@@ -96,17 +99,38 @@ import Testing
     @Test(.isolatedSettings) @MainActor func openFormFollowsSavedDesignsAndSwitchesLive() throws {
         _ = NSApplication.shared
         let form = FormBuilder()
+        DesignThemeLibrary.designPicker(form)
         DesignThemeLibrary.controls(form)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let selector = try #require(
             descendants(form.view).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.contains(DesignTheme.glass.name) })
+        #expect(selector.accessibilityLabel() == "Design")
+        #expect(selector.itemTitles == ["Glass", "Classic"])
+        #expect(selector.titleOfSelectedItem == "Glass")
+        let styles = try #require(descendants(form.view).compactMap { $0 as? NSButton }.first { $0.title == "Show Component Styles" })
+        styles.performClick(nil)
+        let controls = try #require(descendants(form.view).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.contains("Frost") })
+        #expect(!controls.isHiddenOrHasHiddenAncestor)
+        selector.selectItem(withTitle: "Classic")
+        _ = selector.sendAction(selector.action, to: selector.target)
+        #expect(Settings.shared.appearancePreferences.usesSystemColors)
+        #expect(styles.isHiddenOrHasHiddenAncestor && controls.isHiddenOrHasHiddenAncestor)
+        let palette = try #require(
+            descendants(form.view).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.contains("Dracula") })
+        #expect(palette.accessibilityLabel() == "Palette")
+        #expect(!palette.isHiddenOrHasHiddenAncestor && palette.titleOfSelectedItem == AppearanceTheme.systemName)
+        palette.selectItem(withTitle: "Dracula")
+        _ = palette.sendAction(palette.action, to: palette.target)
+        #expect(Settings.shared.appearancePreferences.themeName == "Dracula" && selector.titleOfSelectedItem == "Classic")
         let saved = try DesignThemeLibrary.adding(.glass, to: Settings.shared.appearancePreferences, name: "Evening")
         Settings.shared.appearancePreferences = saved
         #expect(selector.titleOfSelectedItem == "Evening")
-        for name in [AppearanceTheme.systemName, DesignTheme.glass.name, "Evening"] {
+        for name in ["Classic", DesignTheme.glass.name, "Evening", "Classic"] {
             selector.selectItem(withTitle: name)
             _ = selector.sendAction(selector.action, to: selector.target)
-            #expect(Settings.shared.appearancePreferences.themeName == name)
+            #expect(Settings.shared.appearancePreferences.themeName == (name == "Classic" ? "Dracula" : name))
+            #expect(palette.isHiddenOrHasHiddenAncestor == (name != "Classic"))
+            #expect(controls.isHiddenOrHasHiddenAncestor == (name == "Classic"))
         }
     }
 }

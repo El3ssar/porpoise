@@ -13,39 +13,9 @@ Porpoise is a dense native file workspace: location, filenames and selection com
 
 ## Writing a theme
 
-Choose **Settings › Appearance › Export Theme** with Glass selected for a full working document.
-To change only a few values, save the following as UTF-8 JSON and use **Import Theme**.
-
-```json
-{
-  "version": 2,
-  "name": "Reading",
-  "extends": "Glass",
-  "metrics": { "rowHeight": 40, "duration.fold": 0.18 },
-  "options": { "tabs": "underline", "rows": "striped" },
-  "light": { "colors": { "text": "#28231b" } },
-  "dark": { "colors": { "text": "#fff7eb" } }
-}
-```
-
-A parent is Glass or a design already in your library. Objects merge by key, including individual colors in each variant.
-Arrays replace the entire inherited array. Import resolves the parent once. Export includes the resolved values for both
-appearances, so the recipient does not need your parent theme. Duplicate names receive a suffix. The library stores up to
-16 user designs. Each file and its expanded export must fit in 64 KiB.
-
-| Key | What it controls |
-| --- | --- |
-| `metrics` | Dimensions and type sizes in points, angles in degrees, density and motion multipliers. Keys such as `radius.card`, `spacing.m` and `duration.fold` are literal strings. Durations are in seconds. |
-| `options` | Presentation choices such as separate or inline paths, sidebar or toolbar settings navigation, flat or frosted controls, and gradient, solid or outline selections. |
-| `symbols` | Porpoise icon names mapped to SF Symbol names. A missing symbol falls back to the original icon. |
-| `light`, `dark` | Semantic `colors` as `#RRGGBB`, `gradients` with two to eight colors, `opacity` fractions, and at most eight radial `lights`. Positions are fractions from the upper left. Radius is relative to the shorter side. |
-
-The [example](Example.theme.json) changes composition, typography and motion together. The authoritative
-[metric ranges and option lists](../Sources/PorpoiseCore/DesignTheme.swift) and
-[complete Glass document](../Sources/PorpoiseCore/GlassDesign.swift) define the vocabulary.
-Use `DesignTheme.decode` for files. The loader rejects unknown keys, unsupported versions and out-of-range values before
-applying a design. The format has no commands, callbacks, external resources, or paths to load.
-Classic palette JSON and KDE files still use their original importers.
+See [Create a Porpoise theme](../docs/themes/README.md) for the full file format, schema,
+examples and compatibility rules. [Glass](../Sources/PorpoiseCore/GlassDesign.swift) uses the same
+[decoder](../Sources/PorpoiseCore/DesignTheme.swift) as imported designs.
 
 Views consume semantic values through `DesignStyle`, `Theme`, `Tokens` and `Motion`. A component can change presentation
 while retaining the same controllers, actions, selection and keyboard focus order for its layout. Respect explicit user

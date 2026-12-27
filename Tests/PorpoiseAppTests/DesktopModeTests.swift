@@ -1394,11 +1394,10 @@ import Testing
         let surface = desktop.desktopMenu(for: 0)
         for menu in [native, surface] {
             #expect(menu.minimumWidth == 270)
-            #if compiler(>=6.4)
             if #available(macOS 27, *) {
-                #expect(menu.item(withTitle: "Open")?.preferredImageVisibility == .visible)
+                let open = try #require(menu.item(withTitle: "Open"))
+                #expect((open.value(forKey: "preferredImageVisibility") as? NSNumber)?.intValue == 1)
             }
-            #endif
             let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
             #expect(Array(titles.prefix(5)) == ["Open", "Open With", "Quick Look", "Get Info", "Rename…"])
             let apps = try #require(menu.item(withTitle: "Open With")?.submenu)

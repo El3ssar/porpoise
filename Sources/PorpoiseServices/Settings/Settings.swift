@@ -207,6 +207,7 @@ public final class Settings {
                 "fileDiff.lastApp",
             ]
         keys.forEach(d.removeObject(forKey:))
+        d.set(false, forKey: Migration.classicDefaultKey)
         appearanceLock.lock()
         presentationCache = nil
         appearanceLock.unlock()

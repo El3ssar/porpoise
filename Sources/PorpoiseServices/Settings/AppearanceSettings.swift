@@ -18,8 +18,13 @@ extension Settings {
     }
 
     private func decodeAppearanceLocked(_ store: UserDefaults) -> AppearancePreferences {
-        guard let data = store.data(forKey: "appearancePreferences") else {
+        func initialAppearance() -> AppearancePreferences {
             var value = AppearancePreferences()
+            if store.bool(forKey: Migration.classicDefaultKey) { value.themeName = AppearanceTheme.systemName }
+            return value
+        }
+        guard let data = store.data(forKey: "appearancePreferences") else {
+            var value = initialAppearance()
             if let legacy = store.string(forKey: "terminalApp"),
                 let choice = ExternalTerminalChoice.allCases.first(where: { $0.bundleID == legacy })
             {
@@ -30,7 +35,7 @@ extension Settings {
         if let cache = appearanceCache, cache.data == data { return cache.value }
         guard let value = try? JSONDecoder().decode(AppearancePreferences.self, from: data),
             (try? value.validate()) != nil
-        else { return AppearancePreferences() }
+        else { return initialAppearance() }
         appearanceCache = (data, value)
         return value
     }

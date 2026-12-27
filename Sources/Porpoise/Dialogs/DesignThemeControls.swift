@@ -59,27 +59,45 @@ extension DesignThemeLibrary {
         f.wide(row)
     }
 
+    static func designPicker(_ f: FormBuilder) {
+        let settings = Settings.shared
+        func choices() -> [DesignTheme?] { [.glass, nil] + settings.appearancePreferences.designThemes }
+        func selected() -> Int {
+            let active = settings.appearancePreferences.designTheme?.name
+            return choices().firstIndex { $0?.name == active } ?? 1
+        }
+        func titles() -> [String] {
+            let current = settings.appearancePreferences
+            // A prerelease library could contain a design called Classic. Keep its file
+            // and selected name intact, but give the picker a unique display title.
+            return choices().map { choice in
+                guard let name = choice?.name else { return "Classic" }
+                return name == "Classic" ? availableName("Classic (Imported)", in: current) : name
+            }
+        }
+        f.popup("Design:", items: titles, selected()) { i in
+            let options = choices()
+            guard options.indices.contains(i) else { return }
+            settings.updateAppearance { $0.selectDesign(options[i]) }
+        }
+        let palettes = AppearancePreferences.classicPalettes
+        f.popup("Palette:", palettes, palettes.firstIndex(of: settings.appearancePreferences.themeName) ?? 0) { select(palettes[$0]) }
+        f.visibleWhen { settings.appearancePreferences.designTheme == nil }
+    }
+
     static func controls(_ f: FormBuilder) {
         let settings = Settings.shared
-        func names() -> [String] {
-            let saved = settings.appearancePreferences.designThemes.map(\.name)
-            return [DesignTheme.glass.name] + saved + [AppearanceTheme.systemName, "Follow system"] + AppearanceTheme.builtIns.map(\.name) + [
-                "Custom"
-            ]
-        }
-        f.popup("Current theme:", items: names, names().firstIndex(of: settings.appearancePreferences.themeName) ?? 0) { i in
-            let options = names()
-            guard options.indices.contains(i) else { return }
-            select(options[i])
-        }
         let active = { settings.appearancePreferences.designTheme != nil }
         let saved = {
             let p = settings.appearancePreferences
             return p.designThemes.contains { $0.name == p.themeName }
         }
         f.button("Duplicate…", enabled: active) { nameTheme(renaming: false) }
+        f.visibleWhen(active)
         f.button("Rename…", enabled: saved) { nameTheme(renaming: true) }
+        f.visibleWhen(saved)
         f.button("Remove…", enabled: saved, remove)
+        f.visibleWhen(saved)
         f.note("Editing Glass creates a copy. Changes appear immediately in open windows.")
         f.visibleWhen(active)
         for (key, title, unit) in [
@@ -97,7 +115,7 @@ extension DesignThemeLibrary {
             }
             f.visibleWhen(active)
         }
-        f.disclosure("Component Styles") {
+        f.disclosure("Component Styles", visibleWhen: active) {
             for (key, title) in [
                 ("settingsForm", "Settings form:"), ("settingsNavigation", "Settings navigation:"), ("navigation", "Path bar:"),
                 ("sidebarPicker", "Sidebar switch:"),

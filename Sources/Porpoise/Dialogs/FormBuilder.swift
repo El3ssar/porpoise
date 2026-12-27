@@ -207,6 +207,7 @@ final class FormBuilder: NSObject {
         _ set: @escaping (Int) -> Void
     ) {
         let p = ClosurePopup { set($0.indexOfSelectedItem) }
+        p.setAccessibilityLabel(label.hasSuffix(":") ? String(label.dropLast()) : label)
         let row = labeled(label, p)
         stack.addArrangedSubview(row)
         track(row, enabled: enabled) { [weak p] in
@@ -382,7 +383,7 @@ final class FormBuilder: NSObject {
     }
 
     /// Progressive disclosure keeps advanced controls reachable without giving them equal weight on first visit.
-    func disclosure(_ title: String, build: () -> Void) {
+    func disclosure(_ title: String, visibleWhen available: (() -> Bool)? = nil, build: () -> Void) {
         let button = ClosureButton(title: "Show " + title) { _ in }
         let row = NSStackView(views: [labelColumnSpacer(), button])
         row.spacing = Tokens.Space.s
@@ -390,12 +391,19 @@ final class FormBuilder: NSObject {
         let start = stack.arrangedSubviews.count
         build()
         let children = Array(stack.arrangedSubviews.dropFirst(start))
-        children.forEach { $0.isHidden = true }
-        button.handler = { [weak button] _ in
-            let expanded = children.first?.isHidden == true
-            children.forEach { $0.isHidden = !expanded }
+        var expanded = false
+        let update = { [weak button, weak row] in
+            let visible = available?() ?? true
+            row?.isHidden = !visible
+            children.forEach { $0.isHidden = !visible || !expanded }
             button?.title = (expanded ? "Hide " : "Show ") + title
             button?.setAccessibilityValue(expanded ? 1 : 0)
+        }
+        update()
+        if available != nil { refreshers.append(update) }
+        button.handler = { _ in
+            expanded.toggle()
+            update()
         }
     }
 

@@ -6,14 +6,27 @@ public enum Migration {
     private static let doneKey = "migratedFromDolphin"
 
     private static let settingsKey = "importedDolphinPreferences"
+    static let classicDefaultKey = "appearance.classicDefault"
 
     public static func run() {
+        recordAppearanceDefault(in: Settings.store)
         Settings.store.removeObject(forKey: "compare.recents")
         guard !Settings.isTesting else { return }
         let support = Settings.supportFolder
         run(
             from: oldDomain, into: .standard, oldPlaces: support.deletingLastPathComponent().appendingPathComponent("Dolphin/places.json"),
             newPlaces: support.appendingPathComponent("places.json"))
+    }
+
+    /// Run before the Dolphin migration writes its own markers. Even a 0.20.1 user who
+    /// never opened Settings has at least the preferences marker. Remember the decision
+    /// separately so that the next launch of a fresh installation still defaults to Glass.
+    static func recordAppearanceDefault(in defaults: UserDefaults) {
+        guard defaults.object(forKey: classicDefaultKey) == nil else { return }
+        let upgraded =
+            defaults.bool(forKey: settingsKey) || defaults.bool(forKey: doneKey)
+            || defaults.object(forKey: "onboardingDone2") != nil || defaults.object(forKey: "appearancePreferences") != nil
+        defaults.set(upgraded, forKey: classicDefaultKey)
     }
 
     /// The import itself, between the given domains and files (tests use throwaway ones).

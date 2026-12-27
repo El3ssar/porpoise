@@ -39,6 +39,11 @@ import Testing
     }
 
     @Test func fileMenuKeepsAlternateDeletionAndHonorsHiddenTagsAndPreview() async throws {
+        let previous = NSApp.mainMenu
+        defer { NSApp.mainMenu = previous; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
+        Settings.shared.shortcutKeySet = .mac
+        NSApp.mainMenu = AppDelegate.shared.buildMainMenu()
+        MenuCommandRegistry.shared.refresh(fillDynamic: false)
         let scratch = try Scratch()
         let url = try scratch.file("photo.png", "sample")
         let owner = W(urls: [scratch.url])
@@ -53,7 +58,9 @@ import Testing
         let trash = try #require(menu.items.firstIndex { $0.action == #selector(W.moveToTrash(_:)) })
         let deletion = try #require(menu.items.dropFirst(trash + 1).first)
         #expect(deletion.isAlternate && deletion.action == #selector(W.deleteItem(_:)))
-        #expect(deletion.keyEquivalentModifierMask == .shift)
+        #expect(menu.items[trash].keyEquivalent == KeyEquivalent.backspace)
+        #expect(deletion.keyEquivalent == menu.items[trash].keyEquivalent)
+        #expect(deletion.keyEquivalentModifierMask == [.command, .option])
         let shelf = try #require(menu.item(withTitle: "Add to Shelf")?.image)
         let symbol = try #require(NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil))
         #expect(shelf.tiffRepresentation == symbol.tiffRepresentation)

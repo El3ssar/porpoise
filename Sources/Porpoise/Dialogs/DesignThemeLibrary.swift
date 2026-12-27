@@ -54,8 +54,7 @@ enum DesignThemeLibrary {
 
     private static func reserved(_ preferences: AppearancePreferences) -> Set<String> {
         let names =
-            [DesignTheme.glass.name, AppearanceTheme.systemName, "Follow system", "Custom"]
-            + AppearanceTheme.builtIns.map(\.name) + preferences.designThemes.map(\.name)
+            [DesignTheme.glass.name, "Classic"] + AppearancePreferences.classicPalettes + preferences.designThemes.map(\.name)
         return Set(names.map { $0.lowercased() })
     }
 
@@ -78,7 +77,7 @@ enum DesignThemeLibrary {
         copy.name = title
         var next = current
         next.designThemes.append(copy)
-        next.themeName = title
+        next.selectDesign(copy)
         try next.validate()
         return next
     }
@@ -90,6 +89,7 @@ enum DesignThemeLibrary {
         guard let index = current.designThemes.firstIndex(where: { $0.name == current.themeName }) else {
             return try adding(theme, to: current)
         }
+        if theme.name != current.themeName, theme.name.lowercased() == "classic" { throw Failure.name }
         var next = current
         next.themeName = theme.name
         next.designThemes[index] = theme

@@ -119,6 +119,13 @@ public enum ViewDensity: String, Codable, CaseIterable, Sendable {
 public struct AppearancePreferences: Codable, Equatable, Sendable {
     public var version = 1
     public var themeName = DesignTheme.glass.name
+    /// While a design is active, remember the previous Classic palette without changing its colors.
+    public private(set) var lastClassicPalette: String?
+    public static let classicPalettes = [AppearanceTheme.systemName, "Follow system"] + AppearanceTheme.builtIns.map(\.name) + ["Custom"]
+    public mutating func selectDesign(_ design: DesignTheme?) {
+        if Self.classicPalettes.contains(themeName) { lastClassicPalette = themeName }
+        themeName = design?.name ?? lastClassicPalette ?? AppearanceTheme.systemName
+    }
     public var designThemes: [DesignTheme] = []
     public var designTheme: DesignTheme? {
         if themeName == DesignTheme.glass.name { return .glass }
@@ -156,7 +163,11 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(type(of: version).self, forKey: .version) ?? version
-        themeName = try c.decodeIfPresent(type(of: themeName).self, forKey: .themeName) ?? themeName
+        // A missing theme in a legacy preferences file meant the native macOS palette.
+        themeName = try c.decodeIfPresent(type(of: themeName).self, forKey: .themeName) ?? AppearanceTheme.systemName
+        if let palette = try c.decodeIfPresent(String.self, forKey: .lastClassicPalette), Self.classicPalettes.contains(palette) {
+            lastClassicPalette = palette
+        }
         designThemes = try c.decodeIfPresent([DesignTheme].self, forKey: .designThemes) ?? []
         customTheme = try c.decodeIfPresent(type(of: customTheme).self, forKey: .customTheme) ?? nil
         lightThemeName = try c.decodeIfPresent(type(of: lightThemeName).self, forKey: .lightThemeName) ?? lightThemeName

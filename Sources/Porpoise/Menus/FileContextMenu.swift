@@ -239,13 +239,19 @@ enum FileContextMenu {
             }
         }
 
-        #if compiler(>=6.4)
         if #available(macOS 27, *), DesignStyle.current?.symbols.keys.contains(where: { $0.hasPrefix("context.") }) == true {
             for item in menu.items where item.image != nil {
+                #if compiler(>=6.4)
                 item.preferredImageVisibility = .visible
+                #else
+                // The release SDK predates this public property. AppKit 27 defines
+                // NSMenuItemImageVisibilityVisible as 1, with automatic as the default.
+                if item.responds(to: NSSelectorFromString("setPreferredImageVisibility:")) {
+                    item.setValue(NSNumber(value: 1), forKey: "preferredImageVisibility")
+                }
+                #endif
             }
         }
-        #endif
     }
 
     /// Settings › Context Menu: hide switched-off entries, add Copy To / Move To, show Delete next to Trash.

@@ -9,6 +9,7 @@ enum AppearancePage {
         let s = Settings.shared
         f.section("Appearance")
         DesignThemeLibrary.appearanceCards(f)
+        DesignThemeLibrary.designPicker(f)
         f.section("Icons")
         let icons =
             ["Native macOS", Icons.nativeColourTheme, "Tela-circle"] + IconTheme.bundledThemes
@@ -54,8 +55,8 @@ enum AppearancePage {
         }
         f.section("Theme")
         DesignThemeLibrary.controls(f)
-        let themes = [AppearanceTheme.systemName, "Follow system"] + AppearanceTheme.builtIns.map(\.name) + ["Custom"]
-        f.disclosure("Classic Themes") {
+        let themes = AppearancePreferences.classicPalettes
+        f.disclosure("Classic Palettes") {
             f.themeCards(
                 themes, selected: { s.appearancePreferences.themeName },
                 theme: { i in
@@ -94,7 +95,7 @@ enum AppearancePage {
             }
         }
         f.section("Colors")
-        f.note("Colors apply to the current appearance. Switch between Light and Dark above to edit each variant.")
+        f.note("Glass and imported designs have separate light and dark colors. Editing a Classic palette creates a custom palette.")
         f.colorGrid(
             ThemeRole.allCases.map(\.title),
             values: { index in
