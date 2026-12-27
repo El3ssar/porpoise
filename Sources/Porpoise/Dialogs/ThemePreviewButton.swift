@@ -1,9 +1,12 @@
 import AppKit
 import PorpoiseCore
+import PorpoiseServices
 
 /// A keyboard-accessible native button with a miniature browser palette instead of a theme-name popup.
 final class ThemePreviewButton: NSButton {
     private var palette: () -> AppearanceTheme = { AppearanceTheme.builtIns[0] }
+    private var choice: AppearanceChoice?
+    private var observer: NSObjectProtocol?
     private var select: () -> Void = {}
     convenience init(title: String, theme: @escaping () -> AppearanceTheme, action: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -13,12 +16,35 @@ final class ThemePreviewButton: NSButton {
         isBordered = false
         setAccessibilityLabel(title)
     }
+    convenience init(choice: AppearanceChoice) {
+        self.init(title: choice.title, theme: { Theme.palette(dark: choice == .dark) }) {
+            Settings.shared.appearance = choice
+        }
+        self.choice = choice
+        heightAnchor.constraint(equalToConstant: 113).isActive = true
+        observer = NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshChoice()
+        }
+        refreshChoice()
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+
+    private func refreshChoice() {
+        state = Settings.shared.appearance == choice ? .on : .off
+        needsDisplay = true
+    }
+
     @objc private func choose() { select() }
     override func draw(_ dirtyRect: NSRect) {
+        if let choice {
+            drawAppearance(choice)
+            return
+        }
         let theme = palette()
         func color(_ role: ThemeRole) -> NSColor {
             let c = theme[role]
-            return NSColor(srgbRed: Double(c.red) / 255, green: Double(c.green) / 255, blue: Double(c.blue) / 255, alpha: 1)
+            return DesignStyle.color(c)
         }
         let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7)
         color(.viewBackground).setFill(); border.fill()

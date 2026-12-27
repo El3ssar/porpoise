@@ -15,7 +15,11 @@ final class SettingsWindowController: SecondaryWindowController {
     private var builders: [FormBuilder] = []
     init(page initialPage: String? = nil) {
         let tabs = ThemedTabViewController()
-        tabs.tabStyle = .toolbar
+        let navigation = SettingsNavigation(frame: .zero)
+        navigation.tabViewType = .noTabsNoBorder
+        tabs.tabView = navigation
+        let sidebar = SettingsNavigation.prefersSidebar
+        tabs.tabStyle = sidebar ? .unspecified : .toolbar
         var builders: [FormBuilder] = []
         func page(_ title: String, _ symbol: String, _ build: (FormBuilder) -> Void) {
             let vc = NSViewController()
@@ -51,7 +55,8 @@ final class SettingsWindowController: SecondaryWindowController {
         // The page asked for; else General the first time, then the page shown last (an old page's name: where it went).
         let last = (initialPage ?? Settings.store.string(forKey: Self.lastPageKey)).flatMap(SettingsPages.page(named:))
         if let i = tabs.tabViewItems.firstIndex(where: { $0.label == last }) { tabs.selectedTabViewItemIndex = i }
-        tabs.onSelect = { item in
+        tabs.onSelect = { [weak navigation] item in
+            navigation?.selectionChanged()
             Settings.store.set(item.label, forKey: Self.lastPageKey)
             // A page longer than the window says so: its scroller shows for a moment.
             (item.viewController?.view as? NSScrollView)?.flashScrollers()
@@ -66,13 +71,17 @@ final class SettingsWindowController: SecondaryWindowController {
         // Wide enough for every page's toolbar item (narrower hides the last ones behind a » menu), and never narrower
         // than the widest page's rows: a check box's title doesn't wrap, so a narrower window would cut it.
         let minWidth = Self.minimumWidth(builders)
-        w.setContentSize(NSSize(width: max(760, minWidth), height: 580))
+        let available = w.screen?.visibleFrame.size ?? NSScreen.main?.visibleFrame.size ?? NSSize(width: 1200, height: 750)
+        let size = sidebar ? NSSize(width: min(1200, available.width), height: min(750, available.height)) : NSSize(width: 760, height: 580)
+        navigation.install(in: tabs, window: w, minimumWidth: minWidth)
+        w.setContentSize(NSSize(width: max(size.width, minWidth), height: max(420, size.height)))
         w.contentMinSize = NSSize(width: minWidth, height: 420)
         w.isReleasedWhenClosed = false
         self.builders = builders
         super.init(window: w)
         Self.window = w
         w.center()
+        w.contentView?.layoutSubtreeIfNeeded()
         DispatchQueue.main.async { w.makeFirstResponder(nil) }
     }
 
@@ -91,6 +100,7 @@ final class SettingsWindowController: SecondaryWindowController {
             let i = tabs.tabViewItems.firstIndex(where: { $0.label == name })
         else { return }
         tabs.selectedTabViewItemIndex = i
+        window?.contentView?.layoutSubtreeIfNeeded()
         guard let section, let scroll = tabs.tabViewItems[i].viewController?.view as? NSScrollView, let doc = scroll.documentView,
             let heading = Self.heading(section, in: doc)
         else { return }
@@ -162,7 +172,9 @@ final class FadingScrollView: NSScrollView {
 /// The fade itself: the window's background, from clear at the top to opaque at the bottom.
 final class ScrollEdgeFade: NSView {
     override func draw(_ dirtyRect: NSRect) {
-        NSGradient(colors: [Theme.windowBackground.withAlphaComponent(0), Theme.windowBackground])?.draw(in: bounds, angle: -90)
+        let background =
+            window?.windowController is SettingsWindowController && SettingsNavigation.prefersSidebar ? Theme.viewBackground : Theme.windowBackground
+        NSGradient(colors: [background.withAlphaComponent(0), background])?.draw(in: bounds, angle: -90)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

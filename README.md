@@ -44,7 +44,7 @@ To remove the app and both services, disconnect external drives, quit Porpoise a
   exclude folders or enable content indexing for text files. Filter by `ext:`, `size:`, `dm:`, `path:`, `folder:`
   or `regex:`. For searches outside the index, Porpoise can use the bundled fd and ripgrep in folders and
   Spotlight for broader searches. Content matches show the matching line.
-- **Looks:** ten themes (Breeze Light/Dark, Nord, Dracula, Solarized Light/Dark, Gruvbox, Catppuccin, Tokyo Night,
+- **Looks:** Glass, native macOS and ten classic palettes (Breeze Light/Dark, Nord, Dracula, Solarized Light/Dark, Gruvbox, Catppuccin, Tokyo Night,
   High Contrast), system light/dark pairing, live colour editor, and import/export. Choose native or freedesktop icons,
   folder colours, fonts and density in Settings › Appearance; icons glide when the window or a pane is resized.
 - **Applications:** an app library instead of a plain folder: every app (including Apple's own) as big icons, a
@@ -116,9 +116,13 @@ archives, export portable archives, and open the template folder in Application 
 
 ## Appearance and terminals
 
-Settings › Appearance has theme preview cards, grouped controls and compact colour grids; changes preview in open windows. Import KDE `.colors` files or Porpoise theme JSON,
-edit the semantic colours and 16 ANSI colours, then export a theme. **Export Appearance** also includes fonts, density,
-icon choices, shell and terminal settings; **Import Appearance** validates the complete file before applying it.
+Glass is the default for new preferences. Settings › Appearance lets you switch designs, preview light and dark appearances,
+and customise a copy. Existing macOS, built-in palette and KDE `.colors` choices remain available.
+
+Use **Import Theme** to try the [example design](design/Example.theme.json) and **Export Theme** to share a self-contained
+copy. See [Writing a theme](design/DESIGN-SYSTEM.md#writing-a-theme) for the JSON format. A theme only describes presentation.
+**Export Appearance** also includes personal preferences, saved designs, shell arguments and terminal commands. Review those
+settings before sharing an appearance backup.
 
 Choose Tela-circle, Papirus, Breeze, Fluent, WhiteSur, Colloid or native macOS icons. Folder colours preserve shading,
 including special folders and sidebar icons; choose a preset or use the Folder tint colour well.

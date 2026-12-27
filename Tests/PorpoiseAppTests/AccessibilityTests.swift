@@ -184,7 +184,8 @@ import Testing
 
     /// In a browser window, Tab goes through Places, the path in the title bar and the tab bar, and back to the list;
     /// ⇧Tab goes back the same way. Hidden bars' buttons are skipped.
-    @Test func tabOrderInTheBrowserWindowIncludesThePath() throws {
+    @Test(arguments: [DesignTheme.glass.name, AppearanceTheme.systemName]) func tabOrderInTheBrowserWindowIncludesThePath(_ theme: String) throws {
+        Settings.shared.updateAppearance { $0.themeName = theme }
         NSApplication.shared.setActivationPolicy(.prohibited)
         let saved = KeyboardAccess.isFull
         defer { KeyboardAccess.isFull = saved }
@@ -205,10 +206,12 @@ import Testing
             w.selectNextKeyView(nil)
             forward.append(name(w.firstResponder))
         }
-        // Reading order: the sidebar, the toolbar with the path, the tab bar, then back to the list.
+        // Reading order follows the path placement chosen by the theme.
         let places = forward.firstIndex(of: "PlacesPanel"), path = forward.firstIndex(of: "BreadcrumbView")
         let tabs = forward.firstIndex(of: "TabBarView")
-        #expect(places != nil && path != nil && tabs != nil && places! < path! && path! < tabs!, "\(forward)")
+        #expect(
+            places != nil && path != nil && tabs != nil && places! < min(path!, tabs!)
+                && (theme == AppearanceTheme.systemName ? path! < tabs! : tabs! < path!), "\(forward)")
         #expect(w.firstResponder === wc.view.list, "\(forward)")
         var backward: [String] = []
         for _ in 0..<stops {

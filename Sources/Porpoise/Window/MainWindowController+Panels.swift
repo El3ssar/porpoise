@@ -49,7 +49,7 @@ extension MainWindowController {
         // (setPosition only moves space between neighbours, so two zero-sized neighbours would stay at zero).
         for split in [outer, hSplit, vSplit] { split.adjustSubviews() }
         if sidebarVisible {
-            outer.setPosition(PanelSize.sidebarWidth.fitted(in: outer.bounds.width, divider: outer.dividerThickness), ofDividerAt: 0)
+            outer.setPosition(fittedSidebar(in: outer.bounds.width, divider: outer.dividerThickness), ofDividerAt: 0)
         }
         mainColumn.layoutSubtreeIfNeeded()
         vSplit.layoutSubtreeIfNeeded()
@@ -184,9 +184,23 @@ extension MainWindowController {
     }
 
     /// Places/Folders sit below the title bar area; the strip above them (with the traffic lights) drags the window.
+    private func fittedSidebar(in width: CGFloat, divider: CGFloat) -> CGFloat {
+        let size = PanelSize.sidebarWidth
+        guard size.stored == nil, let preferred = DesignStyle.current?.metric("sidebarWidth") else { return size.fitted(in: width, divider: divider) }
+        let range = size.dividerRange(in: width, divider: divider)
+        return min(range.upperBound, max(range.lowerBound, preferred))
+    }
     func layoutSidebar() {
-        let th = window?.styleMask.contains(.fullScreen) == true ? 0 : Theme.toolbarHeight
-        leftStack.frame = CGRect(x: 0, y: 0, width: sidebar.bounds.width, height: max(0, sidebar.bounds.height - th))
+        let gap = DesignStyle.metric("gutter", 0)
+        let top =
+            window?.styleMask.contains(.fullScreen) == true && DesignStyle.option("sidebarPicker", "segmented") == "segmented"
+            ? gap : Theme.toolbarHeight
+        let width = max(0, sidebar.bounds.width - 2 * gap)
+        sidebarMaterial.frame = CGRect(x: gap, y: gap, width: width, height: max(0, sidebar.bounds.height - 2 * gap))
+        sidebarSurface.frame = sidebarMaterial.frame
+        navigator.compactPicker.frame = CGRect(
+            x: max(0, sidebar.bounds.width - gap - 41), y: sidebar.bounds.height - top / 2 - 16, width: 32, height: 32)
+        leftStack.frame = CGRect(x: gap, y: gap, width: width, height: max(0, sidebar.bounds.height - top - gap))
     }
 
     /// Animates the divider of `slot`'s split view between collapsed and the panel's remembered size.
@@ -211,7 +225,7 @@ extension MainWindowController {
         case .sidebar:
             divider = 0
             collapsed = 0
-            open = PanelSize.sidebarWidth.fitted(in: split.bounds.width, divider: d)
+            open = fittedSidebar(in: split.bounds.width, divider: d)
             current = split.arrangedSubviews[0].frame.width
         }
         let from = opening ? collapsed : current
@@ -277,12 +291,12 @@ extension MainWindowController {
     /// size, smaller while the window is too small for it and the files, and back again when the window grows.
     /// Window setup lays the splits out while the window is still zero-sized, and only the files area follows
     /// later resizes, so without this a panel could stay at zero, swallow the files, or stay shrunk.
-    private func fitPanel(of sv: NSSplitView) {
+    func fitPanel(of sv: NSSplitView) {
         fittingPanels = true
         defer { fittingPanels = false }
         let d = sv.dividerThickness
         if sv === outer, sidebarVisible, outer.arrangedSubviews.first === sidebar {
-            let target = PanelSize.sidebarWidth.fitted(in: outer.bounds.width, divider: d)
+            let target = fittedSidebar(in: outer.bounds.width, divider: d)
             if abs(sidebar.frame.width - target) > 0.5 { outer.setPosition(target, ofDividerAt: 0) }
         } else if sv === hSplit, showInformation, hSplit.arrangedSubviews.last === information {
             let w = hSplit.bounds.width, target = PanelSize.informationWidth.fitted(in: w, divider: d)

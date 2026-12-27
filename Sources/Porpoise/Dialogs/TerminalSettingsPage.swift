@@ -44,15 +44,31 @@ enum TerminalSettingsPage {
             f.colorGrid(
                 (0..<16).map { "ANSI \($0)" },
                 values: { index in
-                    let c = s.appearancePreferences.theme(dark: Theme.isDark).terminalPalette[index]
+                    let prefs = s.appearancePreferences
+                    let colors = prefs.terminalScheme == "Custom" ? prefs.customTerminalPalette?.colors : nil
+                    let c = (colors ?? prefs.theme(dark: Theme.isDark).terminalPalette)[index]
                     return NSColor(rgb: c.red, c.green, c.blue)
                 },
                 set: { index, color in
                     guard let c = color.usingColorSpace(.sRGB) else { return }
                     s.updateAppearance { p in
                         var theme = Theme.palette(dark: Theme.isDark)
+                        if p.designTheme != nil, p.terminalScheme == "Custom", let palette = p.customTerminalPalette {
+                            theme.terminalPalette = palette.colors
+                        }
                         theme.terminalPalette[index] = ThemeColor(
                             Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+                        if p.designTheme != nil {
+                            var palette = p.terminalScheme == "Custom" ? p.customTerminalPalette : nil
+                            if palette == nil {
+                                palette = TerminalPalette(
+                                    name: "Custom", background: theme[.viewBackground], foreground: theme[.text], colors: theme.terminalPalette)
+                            }
+                            palette?.colors = theme.terminalPalette
+                            p.customTerminalPalette = palette
+                            p.terminalScheme = "Custom"
+                            return
+                        }
                         theme.name = "Custom"; p.customTheme = theme; p.themeName = "Custom"
                     }
                 })

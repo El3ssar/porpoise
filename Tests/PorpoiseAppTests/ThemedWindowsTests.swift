@@ -114,6 +114,7 @@ import Testing
     /// had replaced when the user switches back: checkboxes, radio buttons, pop-ups, header rows, the accent, tables'
     /// alternating rows.
     @Test(.isolatedSettings) @MainActor func theNativeThemeKeepsAppKitsControls() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let root = NSView()
         let check = NSButton(checkboxWithTitle: "Check", target: nil, action: nil)
         let radio = NSButton(radioButtonWithTitle: "Radio", target: nil, action: nil)

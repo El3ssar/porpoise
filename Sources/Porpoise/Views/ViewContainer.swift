@@ -250,6 +250,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         list = PaneList(model: model)
         history = NavigationHistory(start: url)
         super.init(frame: .zero)
+        DesignStyle.stylePane(self)
         clipsToBounds = true
         list.delegate = self
         let clip = PaneClip(frame: scroll.contentView.frame)

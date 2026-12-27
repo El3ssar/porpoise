@@ -2,29 +2,49 @@ import Foundation
 import PorpoiseCore
 
 extension Settings {
+    /// Drawing and animation use a value snapshot. Replace it atomically at the same
+    /// boundary as the persisted appearance, including when a test swaps defaults.
+    public var presentationPreferences: AppearancePreferences {
+        appearanceLock.lock(); defer { appearanceLock.unlock() }
+        let store = Settings.store
+        if let cached = presentationCache, cached.store === store { return cached.value }
+        return readAppearanceLocked(store)
+    }
+
+    private func readAppearanceLocked(_ store: UserDefaults) -> AppearancePreferences {
+        let value = decodeAppearanceLocked(store)
+        presentationCache = (store, value)
+        return value
+    }
+
+    private func decodeAppearanceLocked(_ store: UserDefaults) -> AppearancePreferences {
+        guard let data = store.data(forKey: "appearancePreferences") else {
+            var value = AppearancePreferences()
+            if let legacy = store.string(forKey: "terminalApp"),
+                let choice = ExternalTerminalChoice.allCases.first(where: { $0.bundleID == legacy })
+            {
+                value.externalTerminal = choice
+            }
+            return value
+        }
+        if let cache = appearanceCache, cache.data == data { return cache.value }
+        guard let value = try? JSONDecoder().decode(AppearancePreferences.self, from: data),
+            (try? value.validate()) != nil
+        else { return AppearancePreferences() }
+        appearanceCache = (data, value)
+        return value
+    }
+
     public var appearancePreferences: AppearancePreferences {
         get {
             appearanceLock.lock(); defer { appearanceLock.unlock() }
-            guard let data = Settings.store.data(forKey: "appearancePreferences") else {
-                var value = AppearancePreferences()
-                if let legacy = Settings.store.string(forKey: "terminalApp"),
-                    let choice = ExternalTerminalChoice.allCases.first(where: { $0.bundleID == legacy })
-                {
-                    value.externalTerminal = choice
-                }
-                return value
-            }
-            if let cache = appearanceCache, cache.data == data { return cache.value }
-            guard let value = try? JSONDecoder().decode(AppearancePreferences.self, from: data),
-                (try? value.validate()) != nil
-            else { return AppearancePreferences() }
-            appearanceCache = (data, value)
-            return value
+            return readAppearanceLocked(Settings.store)
         }
         set {
             guard (try? newValue.validate()) != nil, let data = try? JSONEncoder().encode(newValue) else { return }
             appearanceLock.lock()
             appearanceCache = (data, newValue)
+            presentationCache = (Settings.store, newValue)
             Settings.store.set(data, forKey: "appearancePreferences")
             appearanceLock.unlock()
             NotificationCenter.default.post(name: Settings.changed, object: "appearancePreferences")

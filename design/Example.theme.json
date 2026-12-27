@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "name": "Composition sample",
+  "extends": "Glass",
+  "options": {
+    "navigation": "inline",
+    "settingsNavigation": "toolbar",
+    "tabs": "underline",
+    "controls": "flat",
+    "sidebarPicker": "segmented",
+    "selection": "outline",
+    "rows": "striped",
+    "status": "standard",
+    "font": "serif",
+    "backdrop": "solid"
+  },
+  "metrics": {
+    "gutter": 0, "windowInset": 0, "sidebarWidth": 184, "sidebarRadius": 0,
+    "paneRadius": 2, "splitGap": 1, "controlRadius": 4,
+    "motion": 0.5, "blur": 5, "density": 0.9,
+    "radius.card": 4, "spacing.m": 10, "duration.fold": 0.32
+  },
+  "symbols": { "go-previous": "arrow.left", "user-home": "house.fill" },
+  "light": {
+    "colors": { "accent": "#8f5100", "text": "#312919", "windowBackground": "#f0eee7", "viewBackground": "#fffdf9", "alternateRow": "#f5f2ea" }
+  },
+  "dark": {
+    "colors": { "accent": "#ffc981", "text": "#fff4db", "windowBackground": "#251f18", "viewBackground": "#312921", "alternateRow": "#392f24" }
+  }
+}

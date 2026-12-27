@@ -20,6 +20,7 @@ import Testing
     }
 
     @Test func tabGoesThroughSidebarLocationListInformationAndTerminalAndBack() throws {
+        Settings.shared.showZoomSlider = true
         let saved = KeyboardAccess.isFull
         defer { KeyboardAccess.isFull = saved }
         KeyboardAccess.isFull = { true }

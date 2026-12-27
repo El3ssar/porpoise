@@ -118,7 +118,12 @@ public enum ViewDensity: String, Codable, CaseIterable, Sendable {
 /// Complete portable appearance settings. This schema is versioned independently of UserDefaults keys.
 public struct AppearancePreferences: Codable, Equatable, Sendable {
     public var version = 1
-    public var themeName = AppearanceTheme.systemName
+    public var themeName = DesignTheme.glass.name
+    public var designThemes: [DesignTheme] = []
+    public var designTheme: DesignTheme? {
+        if themeName == DesignTheme.glass.name { return .glass }
+        return designThemes.first { $0.name == themeName }
+    }
     public var customTheme: AppearanceTheme?
     public var lightThemeName = "Breeze Light"
     public var darkThemeName = "Breeze Dark"
@@ -152,6 +157,7 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(type(of: version).self, forKey: .version) ?? version
         themeName = try c.decodeIfPresent(type(of: themeName).self, forKey: .themeName) ?? themeName
+        designThemes = try c.decodeIfPresent([DesignTheme].self, forKey: .designThemes) ?? []
         customTheme = try c.decodeIfPresent(type(of: customTheme).self, forKey: .customTheme) ?? nil
         lightThemeName = try c.decodeIfPresent(type(of: lightThemeName).self, forKey: .lightThemeName) ?? lightThemeName
         darkThemeName = try c.decodeIfPresent(type(of: darkThemeName).self, forKey: .darkThemeName) ?? darkThemeName
@@ -187,6 +193,17 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
             // Becomes part of an icon's file name: a plain name only.
             !folderVariant.isEmpty, folderVariant.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" })
         else { throw AppearanceError.invalidTheme }
+        if !designThemes.isEmpty {
+            var names = Set(
+                (AppearanceTheme.builtIns.map(\.name) + [DesignTheme.glass.name, AppearanceTheme.systemName, "Follow system", "Custom"]).map {
+                    $0.lowercased()
+                })
+            guard designThemes.count <= 16 else { throw DesignTheme.Invalid("A maximum of 16 saved designs is supported.") }
+            for design in designThemes {
+                guard names.insert(design.name.lowercased()).inserted else { throw DesignTheme.Invalid("That theme name is already in use.") }
+                try design.validate()
+            }
+        }
         try customTheme?.validate()
         if let p = customTerminalPalette, p.colors.count != 16 { throw AppearanceError.invalidTerminalScheme }
         if externalTerminal == .custom { _ = try TerminalCommandTemplate.expand(externalCommand, directory: "/") }
@@ -194,6 +211,7 @@ public struct AppearancePreferences: Codable, Equatable, Sendable {
     /// The native theme: colours from macOS, not from a palette.
     public var usesSystemColors: Bool { themeName == AppearanceTheme.systemName }
     public func theme(dark: Bool) -> AppearanceTheme {
+        if let designTheme { return designTheme.palette(dark: dark) }
         if usesSystemColors { return AppearanceTheme.system(dark: dark) }
         if themeName == "Custom", let customTheme { return customTheme }
         let name = themeName == "Follow system" ? (dark ? darkThemeName : lightThemeName) : themeName

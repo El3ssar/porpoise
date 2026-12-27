@@ -2,6 +2,33 @@ import AppKit
 import PorpoiseCore
 import PorpoiseServices
 
+/// Shared by location tabs and Places. Other icon themes keep their own artwork.
+@MainActor enum LocationGlyph {
+    private static let symbols = [
+        "view-split-left-right": "rectangle.split.2x1", "list-add": "plus", "media-eject": "eject", "user-home": "house", "user-desktop": "macwindow",
+        "folder-documents": "doc", "folder-download": "arrow.down.circle",
+        "folder-pictures": "photo", "folder-music": "music.note", "folder-videos": "film", "view-list-icons": "square.grid.2x2",
+        "folder": "folder", "folder-cloud": "cloud", "document-open-recent": "clock", "folder-open-recent": "clock.arrow.circlepath",
+        "drive-harddisk": "internaldrive", "drive-removable-media-usb": "externaldrive", "user-trash": "trash",
+        "user-trash-full": "trash.fill", "network-workgroup": "network", "folder-network": "network", "folder-remote": "network",
+    ]
+
+    static func draw(_ name: String, in rect: CGRect, pointSize: CGFloat, color: NSColor, alpha: CGFloat = 1) -> Bool {
+        guard DesignStyle.current != nil, DesignStyle.option("sidebarIcons", "files") == "symbols" else { return false }
+        let theme = Settings.shared.appearancePreferences.iconTheme
+        guard theme == "Native macOS" || theme == Icons.nativeColourTheme else { return false }
+        let symbol = DesignStyle.symbol(name, symbols[name] ?? "")
+        guard !symbol.isEmpty, let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) else { return false }
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular).applying(.init(paletteColors: [color]))
+        let image = glyph.withSymbolConfiguration(config) ?? glyph
+        // Wide symbols must not intrude on text or the eject target.
+        let scale = min(1, (rect.width + 6) / max(1, image.size.width), (rect.height + 6) / max(1, image.size.height))
+        let width = image.size.width * scale, height = image.size.height * scale
+        let target = CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+        image.draw(in: target, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
+        return true
+    }
+}
 extension PlacesPanel {
     // MARK: Capacity and trash state
 
@@ -78,20 +105,25 @@ extension PlacesPanel {
 
     /// Finder-style section header: small, semibold, secondary color.
     private func drawHeader(_ sec: PlaceSection, index i: Int, in r: CGRect) {
+        let styled = DesignStyle.current != nil
         let hovered = headerHover == i
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: Tokens.FontSize.small, weight: .semibold),
+            .font: styled
+                ? NSFontManager.shared.convert(Theme.boldFont, toSize: max(10, Theme.fontSize - 1))
+                : NSFont.systemFont(ofSize: Tokens.FontSize.small, weight: .semibold),
             .foregroundColor: Theme.windowTextInactive,
         ]
         if let account = PlacesModel.shared.account(for: sec) {
             drawAccountHeader(account, in: r, attrs: attrs)
         } else {
-            (sec.rawValue as NSString).draw(at: CGPoint(x: Metrics.iconX, y: r.minY + 9), withAttributes: attrs)
+            (sec.rawValue as NSString).draw(at: CGPoint(x: styled ? 13 : Metrics.iconX, y: styled ? r.midY - 7 : r.minY + 9), withAttributes: attrs)
         }
         // Fold chevron (Finder shows it on hover; folded sections always show theirs).
         let collapsed = PlacesModel.shared.collapsedSections.contains(sec)
         let turning = foldSection?.sec == sec && foldProgress < 1
-        guard hovered || collapsed || turning, let img = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) else { return }
+        guard styled || hovered || collapsed || turning, let img = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil) else {
+            return
+        }
         let conf = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
             .applying(.init(paletteColors: [Theme.windowTextInactive.withAlphaComponent(hovered ? 0.85 : 0.5)]))
         let c = img.withSymbolConfiguration(conf) ?? img
@@ -152,7 +184,10 @@ extension PlacesPanel {
 
     private func drawEntry(_ e: PlaceEntry, index i: Int, in r: CGRect) {
         let current = isCurrent(e)
-        drawBackground(current: current, index: i, in: r)
+        let styled = DesignStyle.current != nil
+        let active = styled && current && window?.isKeyWindow != false
+        let emphasized = active && DesignStyle.option("selection", "solid") != "outline"
+        drawBackground(current: current, emphasized: active, index: i, in: r)
         let iconSize = CGFloat(Settings.shared.placesIconSize)
         let alpha: CGFloat = e.hidden ? 0.45 : 1
         let iy = e.isVolume ? r.minY + (rowHeight - iconSize) / 2 + 1 : r.midY - iconSize / 2
@@ -162,9 +197,12 @@ extension PlacesPanel {
             NSBezierPath(ovalIn: iconRect.insetBy(dx: iconSize * 0.2, dy: iconSize * 0.2)).fill()
         } else {
             let name = e.icon == "user-trash" && trashIsFull() ? "user-trash-full" : e.icon
-            let solid = current && hasKeyFocus
-            if let img = Icons.shared.image(
-                name, size: iconSize, selected: Tokens.isNative ? solid : current, folder: e.url.isFileURL && !e.isVolume, symbols: false)
+            let solid = styled ? emphasized : current && hasKeyFocus
+            if !LocationGlyph.draw(
+                name, in: iconRect, pointSize: max(10, iconSize - 1), color: emphasized ? Theme.selectionText : Theme.accent, alpha: alpha),
+                let img = Icons.shared.image(
+                    name, size: iconSize, selected: styled || Tokens.isNative ? solid : current, folder: e.url.isFileURL && !e.isVolume,
+                    symbols: false)
             {
                 if Tokens.isNative && current && !solid {
                     drawTinted(img, in: iconRect, color: Theme.accent, alpha: alpha)
@@ -181,20 +219,45 @@ extension PlacesPanel {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: Theme.font,
-            .foregroundColor: (Tokens.isNative && current && hasKeyFocus ? Theme.selectionText : Theme.windowText).withAlphaComponent(alpha),
+            .font: styled && current ? Theme.boldFont : Theme.font,
+            .foregroundColor: (emphasized || Tokens.isNative && current && hasKeyFocus ? Theme.selectionText : Theme.windowText).withAlphaComponent(
+                alpha),
             .paragraphStyle: p,
         ]
         let title = e.hidden ? e.title + " (hidden)" : e.title
         (title as NSString).draw(in: CGRect(x: tx, y: ty, width: r.width - tx - 14 - ejectW, height: lh + 3), withAttributes: attrs)
 
         if e.isVolume, let c = capacities[e.url], c.total > 0 {
-            CapacityBar.draw(fraction: c.fraction, in: CGRect(x: tx, y: ty + lh + 4, width: r.width - tx - 16 - ejectW, height: 3))
+            let showsSummary = styled && e.isEjectable
+            let bar = CGRect(
+                x: tx, y: showsSummary ? r.minY + rowHeight + 1 : ty + lh + 4, width: max(0, r.width - tx - (showsSummary ? 21 : 16 + ejectW)),
+                height: showsSummary ? 5 : 3)
+            if emphasized {
+                Theme.viewBackground.setFill()
+                let track = bar.insetBy(dx: -1, dy: -1)
+                NSBezierPath(roundedRect: track, xRadius: track.height / 2, yRadius: track.height / 2).fill()
+            }
+            CapacityBar.draw(fraction: c.fraction, in: bar)
+            if showsSummary {
+                let summary = "\(FileFormat.size(c.free)) free of \(FileFormat.size(c.total))"
+                (summary as NSString).draw(
+                    in: CGRect(x: tx, y: bar.maxY + 7, width: max(0, r.width - tx - 8), height: Theme.fontSize + 2),
+                    withAttributes: [
+                        .font: Theme.smallFont, .foregroundColor: emphasized ? Theme.selectionText : Theme.windowTextInactive, .paragraphStyle: p,
+                    ])
+            }
         }
-        if e.isEjectable, let img = Icons.shared.image("media-eject", size: Metrics.ejectIconSize, symbols: false) {
+        if e.isEjectable {
             let s = Metrics.ejectIconSize
+            let target = CGRect(x: r.maxX - (styled ? 32 : Metrics.ejectIconRightOffset), y: r.minY + (rowHeight - s) / 2, width: s, height: s)
+            if LocationGlyph.draw(
+                "media-eject", in: target, pointSize: Tokens.FontSize.small, color: emphasized ? Theme.selectionText : Theme.windowTextInactive)
+            {
+                return
+            }
+            guard let img = Icons.shared.image("media-eject", size: s, symbols: false) else { return }
             img.draw(
-                in: CGRect(x: r.maxX - Metrics.ejectIconRightOffset, y: r.minY + (rowHeight - s) / 2, width: s, height: s),
+                in: target,
                 from: .zero, operation: .sourceOver, fraction: hover == i ? 1 : 0.55, respectFlipped: true, hints: nil)
         }
     }
@@ -213,9 +276,24 @@ extension PlacesPanel {
 
     /// Rounded, inset highlight like a Mac sidebar: current place, drop target or hover. The native theme's current
     /// place is the accent at 18% (grey in a window that isn't key), solid when the sidebar has the keyboard.
-    private func drawBackground(current: Bool, index i: Int, in r: CGRect) {
+    private func drawBackground(current: Bool, emphasized: Bool, index i: Int, in r: CGRect) {
+        let styled = DesignStyle.current != nil
+        let pill = r.insetBy(dx: Metrics.pillInset, dy: styled ? 2 : 1)
+        guard pill.width > 0 else { return }
+        let radius = min(pill.height / 2, DesignStyle.metric("sidebarSelectionRadius", Metrics.pillRadius))
+        if emphasized {
+            DesignStyle.drawSelection(in: pill, radius: radius)
+            if hasKeyFocus || dropIndex == i {
+                let inner = pill.insetBy(dx: 2, dy: 2)
+                (DesignStyle.option("selection", "solid") == "outline" ? Theme.windowText : Theme.selectionText).setStroke()
+                NSBezierPath(roundedRect: inner, xRadius: max(0, radius - 2), yRadius: max(0, radius - 2)).stroke()
+            }
+            return
+        }
         let fill: NSColor
-        if Tokens.isNative, current, !hasKeyFocus, dropIndex != i {
+        if styled && current && dropIndex != i {
+            fill = Tokens.unemphasizedSelection
+        } else if Tokens.isNative, current, !hasKeyFocus, dropIndex != i {
             fill = window?.isKeyWindow == false ? Tokens.unemphasizedSelection : Theme.accent.withAlphaComponent(0.18)
         } else if current && hasKeyFocus {
             fill = Theme.selection
@@ -227,8 +305,7 @@ extension PlacesPanel {
             return
         }
         fill.setFill()
-        let pill = CGRect(x: Metrics.pillInset, y: r.minY + 1, width: r.width - 2 * Metrics.pillInset, height: r.height - 2)
-        NSBezierPath(roundedRect: pill, xRadius: Metrics.pillRadius, yRadius: Metrics.pillRadius).fill()
+        NSBezierPath(roundedRect: pill, xRadius: radius, yRadius: radius).fill()
     }
 
     /// The line where a dragged folder or place would be inserted; also at the end of a section.

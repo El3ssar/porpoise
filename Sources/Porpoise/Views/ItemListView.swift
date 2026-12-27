@@ -154,8 +154,11 @@ class ItemListView: NSView {
     // MARK: Metrics
 
     static var pad: CGFloat { CGFloat(Settings.shared.appearancePreferences.density.padding) }
-    static let sidePadding: CGFloat = 20
-    static let headerHeight: CGFloat = 26
+    static var sidePadding: CGFloat { DesignStyle.metric("gutter", 20) }
+    static var headerHeight: CGFloat { DesignStyle.metric("headerHeight", 26) + DesignStyle.metric("rowTop", 0) }
+    var presentation = ItemPresentation()
+    var defaultDetailsIcon: CGFloat?
+    var adaptiveDetails = false
     /// Margin around the items in Icons and Compact modes.
     static let margin: CGFloat = 8
     /// Details: indentation per tree level.
@@ -169,7 +172,7 @@ class ItemListView: NSView {
     private(set) var font: NSFont
     private(set) var lineHeight: CGFloat
     /// Icon size; `liveIconSize` overrides it during pinch / slider / animated zoom (committed when done).
-    var iconSize: CGFloat { liveIconSize ?? model.props.iconSize(for: mode) }
+    var iconSize: CGFloat { liveIconSize ?? (mode == .details ? defaultDetailsIcon : nil) ?? model.props.iconSize(for: mode) }
     private(set) var liveIconSize: CGFloat?
     /// True while a zoom is being saved (the container then keeps the scroll position).
     private(set) var committingZoom = false
@@ -331,17 +334,27 @@ class ItemListView: NSView {
         guard changesLayout || key.map(drawingKeys.contains) == true else { return }
         if key == nil || key == "dateStyle" { stopRelativeDateRefresh() }
         guard changesLayout else { needsDisplay = true; return }
-        let f = Settings.shared.labelFont
+        presentation = ItemPresentation()
+        refreshLabelFont()
+        if key.map({ ["allExtensions", "dateStyle", "permStyle", "binaryUnits"].contains($0) }) ?? true { compactTextMeasurement = nil }
+        iconsLabelCache = [:]
+        relayout()
+    }
+
+    private var usesDetailsFont = false
+    func refreshLabelFont() {
+        usesDetailsFont = mode == .details
+        let f = usesDetailsFont ? presentation.label : Settings.shared.labelFont
         if f != font {
             font = f
             lineHeight = Self.lineHeight(of: f)
             textWidthCache = [:]
             compactTextMeasurement = nil
         }
-        if key.map({ ["allExtensions", "dateStyle", "permStyle", "binaryUnits"].contains($0) }) ?? true { compactTextMeasurement = nil }
-        // The number of label lines may have changed too; refilling this for the visible items is cheap.
-        iconsLabelCache = [:]
-        relayout()
+    }
+
+    func refreshFontAfterModeChange() {
+        if usesDetailsFont != (mode == .details) { refreshLabelFont() }
     }
 
     private func thumbnailReady(_ n: Notification) {

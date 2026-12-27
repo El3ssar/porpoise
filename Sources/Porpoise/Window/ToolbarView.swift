@@ -7,15 +7,32 @@ import PorpoiseServices
 /// bar that sits right of the full-height sidebar.
 final class ToolbarView: NSView {
     let linkFolders = PairToolbarButton(icon: nil, tooltip: "Linked Browsing")
+    let pathBar = ToolbarPathBar()
+    private let folderTitle = NSTextField(labelWithString: "")
+    private let searchGroup = GlassGroup()
+    private let splitGroup = GlassGroup()
+    private let modes: [(ViewMode, ToolbarSymbolButton)] = [ViewMode.details, .icons, .columns].map {
+        ($0, ToolbarSymbolButton(icon: $0.iconName, tooltip: $0.title))
+    }
+    private let sortButton = ToolbarSymbolButton(icon: "view-sort", tooltip: "Sort By")
+    private let shelfButton = ToolbarSymbolButton(icon: "bookmarks", tooltip: "Shelf")
+    private let infoButton = ToolbarSymbolButton(icon: "documentinfo", tooltip: "Information")
+    private let filters = (0..<2).map { _ in ToolbarSymbolButton(icon: "view-filter", tooltip: "Filter") }
+    private let options = (0..<2).map { _ in ToolbarSymbolButton(icon: "view-settings", tooltip: "View Settings") }
+    private var separate: Bool { DesignStyle.option("navigation", "inline") == "separate" }
+    private var controller: MainWindowController? {
+        guard let owner = window?.windowController as? MainWindowController, owner.tabs.indices.contains(owner.current) else { return nil }
+        return owner
+    }
     private let pairGroup = GlassGroup()
-    let back = FlatButton(icon: "go-previous", tooltip: "Back")
-    let forward = FlatButton(icon: "go-next", tooltip: "Forward")
-    let up = FlatButton(icon: "go-up", tooltip: "Up")
+    let back = ToolbarSymbolButton(icon: "go-previous", tooltip: "Back")
+    let forward = ToolbarSymbolButton(icon: "go-next", tooltip: "Forward")
+    let up = ToolbarSymbolButton(icon: "go-up", tooltip: "Up")
     let viewMode = FlatButton(icon: "view-list-icons", tooltip: "Change View Mode")
-    let split = FlatButton(icon: "view-split-left-right", title: "Split", tooltip: "Split view")
+    let split = ToolbarSymbolButton(icon: "view-split-left-right", title: "Split", tooltip: "Split view")
     var splitTooltipTitle = "Split view"
-    let search = FlatButton(icon: "edit-find", tooltip: "Search")
-    let hamburger = FlatButton(icon: "application-menu", tooltip: "Main Menu")
+    let search = ToolbarSymbolButton(icon: "edit-find", tooltip: "Search")
+    let hamburger = ToolbarSymbolButton(icon: "application-menu", tooltip: "Main Menu")
     private var shortcutsObserver: NSObjectProtocol?
     private var customGroups: [ToolbarCommand: GlassGroup] = [:]
     private var extraButtons: [ToolbarCommand: FlatButton] = [:]
@@ -31,17 +48,22 @@ final class ToolbarView: NSView {
     var navigatorViews: [BreadcrumbView] = [] {
         didSet {
             guard !navigatorViews.elementsEqual(oldValue, by: ===) else { return }
-            for g in fieldGroups { g.content.subviews.filter { v in !navigatorViews.contains { $0 === v } }.forEach { $0.removeFromSuperview() } }
+            for g in fieldGroups {
+                g.content.subviews.compactMap { $0 as? BreadcrumbView }.filter { v in !navigatorViews.contains { $0 === v } }.forEach {
+                    $0.removeFromSuperview()
+                }
+            }
             for (i, n) in navigatorViews.enumerated() where n.superview !== fieldGroups[i].content {
                 n.removeFromSuperview()
                 fieldGroups[i].content.addSubview(n)
             }
             fieldGroups[1].isHidden = navigatorViews.count < 2
+            pathBar.needsLayout = true
             needsLayout = true
         }
     }
     /// x-ranges (in window coordinates) of the split panes, so each navigator sits above its pane.
-    var paneRanges: [ClosedRange<CGFloat>] = [] { didSet { if paneRanges != oldValue { needsLayout = true } } }
+    var paneRanges: [ClosedRange<CGFloat>] = [] { didSet { if paneRanges != oldValue { needsLayout = true; pathBar.needsLayout = true } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -67,7 +89,7 @@ final class ToolbarView: NSView {
         for b in [split, search, hamburger] { actionGroup.content.addSubview(b) }
         for v in [navGroup, modeGroup, fieldGroups[0], fieldGroups[1], actionGroup, hairline] as [NSView] { addSubview(v) }
         for command in ToolbarCommand.allCases where ![.back, .forward, .up, .viewMode, .location, .split, .search, .menu].contains(command) {
-            let button = FlatButton(icon: nil, tooltip: command.title)
+            let button = ToolbarSymbolButton(icon: command.rawValue, tooltip: command.title)
             button.iconSize = 18
             extraButtons[command] = button
         }
@@ -81,6 +103,7 @@ final class ToolbarView: NSView {
         }
         fieldGroups[0].identifier = .init("Porpoise.toolbar.location.primary")
         fieldGroups[1].identifier = .init("Porpoise.toolbar.location.secondary")
+        configurePresentation()
         setAccessibilityRole(.toolbar)
         shortcutsObserver = NotificationCenter.default.addObserver(forName: Settings.changed, object: nil, queue: .main) { [weak self] note in
             guard let change = SettingsChange(note) else { return }  // Malformed payloads are ignored here.
@@ -121,11 +144,13 @@ final class ToolbarView: NSView {
         super.layout()
         background.frame = bounds
         hairline.frame = CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1)
-        if Settings.shared.toolbarCommands != Settings.shared.defaultToolbarCommands
+        let custom =
+            Settings.shared.toolbarCommands != Settings.shared.defaultToolbarCommands
             || Settings.shared.customToolsIfLoaded.contains(where: { $0.placements.contains(.toolbar) })
-        {
-            layoutCustom(); return
-        }
+        let expanded = separate && !custom
+        setPresentation(expanded: expanded)
+        if custom { layoutCustom(); return }
+        if expanded { layoutCommandGroups(); return }
         restoreDefaultGroups()
         let gh = Self.capsuleHeight
         let gy = (bounds.height - gh) / 2
@@ -178,6 +203,9 @@ final class ToolbarView: NSView {
             if let button = button(for: command) { update(button, command: command) }
         }
         update(linkFolders, command: .link)
+        if let binding = ToolbarCommand.search.menuBinding {
+            search.shortcut = MenuCommandRegistry.shared.shortcut(for: binding.action, tag: binding.tag).display
+        }
     }
 
     func updateAvailability(in owner: MainWindowController) {
@@ -268,6 +296,7 @@ final class ToolbarView: NSView {
         viewMode.showsMenuIndicator = false; viewMode.isSplitButton = false
         customGroups.values.forEach { $0.isHidden = true }
         var commands = Settings.shared.toolbarCommands
+        if separate { commands.removeAll { $0 == .location } }
         if Settings.shared.customToolsIfLoaded.contains(where: { $0.placements.contains(.toolbar) }), !commands.contains(.customTools) {
             commands.append(.customTools)
         }
@@ -281,7 +310,7 @@ final class ToolbarView: NSView {
             commands.append(.menu)  // Overflow actions remain reachable through the main menu.
         }
         let fixed = commands.filter { $0 != .location }
-        let desiredField = navigatorViews.count == 2 ? 180.0 : 100.0
+        let desiredField = separate ? 0 : navigatorViews.count == 2 ? 180.0 : 100.0
         let bw = max(24, min(42, (available - desiredField - CGFloat(commands.count - 1) * gap) / CGFloat(max(1, fixed.count))))
         let locationWidth = max(0, available - CGFloat(fixed.count) * bw - CGFloat(commands.count - 1) * gap)
         var x = leftInset
@@ -308,6 +337,7 @@ final class ToolbarView: NSView {
     /// Location field(s) between `minX` and `maxX`: capped in width so the toolbar keeps free space to grab the
     /// window; in a split, one field per pane, the second starting where the right pane starts (Dolphin).
     private func layoutFields(from minX: CGFloat, to maxX: CGFloat, y: CGFloat, height: CGFloat) {
+        guard !separate else { return }
         let seam = paneRanges.count == 2 ? convert(CGPoint(x: paneRanges[1].lowerBound, y: 0), from: nil).x : (minX + maxX) / 2
         let pairWidth: CGFloat = 34
         let pairGap = pairWidth / 2 + Self.groupSpacing
@@ -334,6 +364,154 @@ final class ToolbarView: NSView {
         // A sliver of a field shows nothing useful (a tiny window with sidebar): leave the space empty instead.
         for (i, g) in fieldGroups.enumerated() { g.isHidden = i >= navigatorViews.count || g.frame.width < Self.minUsableFieldWidth }
         for (i, n) in navigatorViews.enumerated() { n.frame = fieldGroups[i].bounds.insetBy(dx: 4, dy: 1) }
+    }
+
+    // MARK: Presentation
+    private func configurePresentation() {
+        pathBar.owner = self
+        for v in [splitGroup, searchGroup, folderTitle] as [NSView] { addSubview(v) }
+        folderTitle.lineBreakMode = .byTruncatingTail
+        for (i, pair) in modes.enumerated() {
+            let (mode, b) = pair
+            b.symbol = ["list.bullet", "square.grid.2x2", "rectangle.split.3x1"][i]
+            b.onClick = { [weak self] in
+                guard let owner = self?.controller, owner.canPerformToolbarCommand(.viewMode) else { return }
+                owner.show(mode)
+            }
+            b.menuProvider = { [weak self] in self?.controller?.viewSettingsMenu() }
+        }
+        sortButton.symbol = "arrow.up.arrow.down"
+        sortButton.menuProvider = { [weak self] in self?.controller?.sortMenu() }
+        shelfButton.symbol = "tray"; infoButton.symbol = "info.circle"
+        for (b, tag) in [(shelfButton, 4), (infoButton, 1)] {
+            b.onClick = { [weak self] in
+                let item = NSMenuItem(); item.tag = tag
+                self?.controller?.togglePanel(item)
+                self?.needsLayout = true
+            }
+        }
+        for i in fieldGroups.indices {
+            filters[i].symbol = "line.3.horizontal.decrease"
+            filters[i].onClick = { [weak self] in self?.activatePane(i)?.showFilterBar(nil) }
+            options[i].symbol = "chevron.down"
+            options[i].menuProvider = { [weak self] in self?.activatePane(i)?.viewSettingsMenu() }
+        }
+        Theme.whenChanged(self) { [weak self] in
+            self?.needsLayout = true
+            self?.pathBar.needsLayout = true
+        }
+    }
+
+    private func activatePane(_ index: Int) -> MainWindowController? {
+        guard let owner = controller, navigatorViews.indices.contains(index) else { return nil }
+        owner.breadcrumbActivated(navigatorViews[index])
+        return owner
+    }
+
+    private func setPresentation(expanded: Bool) {
+        let below = separate
+        background.isHidden = below; hairline.isHidden = below
+        for (i, group) in fieldGroups.enumerated() {
+            let host: NSView = below ? pathBar : self
+            if group.superview !== host { group.removeFromSuperview(); host.addSubview(group) }
+            for button in [filters[i], options[i]] {
+                if below && button.superview == nil { group.content.addSubview(button) }
+                if !below && button.superview != nil { button.removeFromSuperview() }
+            }
+        }
+        if below { pairGroup.isHidden = true; pathBar.needsLayout = true }
+        searchGroup.isHidden = !expanded; splitGroup.isHidden = !expanded; folderTitle.isHidden = !expanded
+        if !expanded {
+            if let terminal = extraButtons[.terminal], terminal.superview === actionGroup.content { terminal.removeFromSuperview() }
+            if linkFolders.superview !== pairGroup.content { linkFolders.removeFromSuperview(); pairGroup.content.addSubview(linkFolders) }
+            for b in modes.map({ $0.1 }) + [shelfButton, infoButton, sortButton] where b.superview != nil { b.removeFromSuperview() }
+            for b in [back, forward, up, split, search, hamburger] + extraButtons.values.compactMap({ $0 as? ToolbarSymbolButton }) {
+                b.symbol = nil; b.selected = false; b.searchCaption = nil
+            }
+            split.showsMenuIndicator = navigatorViews.count == 2; split.isSplitButton = split.showsMenuIndicator
+        }
+    }
+
+    func layoutPathBar() {
+        guard separate else { return }
+        let width = pathBar.bounds.width, h = min(pathBar.bounds.height, DesignStyle.metric("controlHeight", 36) - 2)
+        let inset = DesignStyle.metric("gutter", 8) + 1
+        for (i, g) in fieldGroups.enumerated() {
+            g.isHidden = !navigatorViews.indices.contains(i)
+            guard !g.isHidden else { continue }
+            let x, end: CGFloat
+            if navigatorViews.count == 2 && paneRanges.count == 2 {
+                x = max(0, pathBar.convert(CGPoint(x: paneRanges[i].lowerBound, y: 0), from: nil).x)
+                end = min(width, pathBar.convert(CGPoint(x: paneRanges[i].upperBound, y: 0), from: nil).x)
+            } else {
+                let w = width / CGFloat(navigatorViews.count)
+                x = CGFloat(i) * w; end = x + w
+            }
+            let w = max(0, end - x - 2 * inset)
+            g.frame = CGRect(x: x + inset, y: floor((pathBar.bounds.height - h) / 2), width: w, height: h)
+            let n = navigatorViews[i]
+            let show = w >= 155 && !n.isEditing
+            for (j, b) in [filters[i], options[i]].enumerated() {
+                b.isHidden = !show
+                b.frame = CGRect(x: w - 68 + CGFloat(j) * 30, y: 0, width: 30, height: h)
+                b.isEnabled = !((controller?.tab.containers[safe: i])?.showsAirDrop ?? false)
+            }
+            n.frame = CGRect(x: 4, y: 1, width: max(0, w - (show ? 72 : 8)), height: max(0, h - 2))
+        }
+    }
+
+    private func layoutCommandGroups() {
+        customGroups.values.forEach { $0.isHidden = true }
+        let layout = ToolbarArrangement(
+            bounds: bounds, leading: leftInset, height: DesignStyle.metric("controlHeight", 36), gutter: DesignStyle.metric("gutter", 8))
+        let owner = controller
+        let mode = owner?.view.showsApps == true ? ViewMode.icons : owner?.view.model.props.mode
+        let font = NSFontManager.shared.convert(Theme.boldFont, toSize: Theme.fontSize + 5)
+        if folderTitle.font != font { folderTitle.font = font }
+        folderTitle.textColor = Theme.windowText
+        let heading = owner.map { PlacesModel.shared.title(for: $0.view.url) ?? $0.view.url.folderName } ?? ""
+        if folderTitle.stringValue != heading { folderTitle.stringValue = heading }
+        let h = folderTitle.intrinsicContentSize.height
+        folderTitle.frame = CGRect(x: layout.title.minX, y: floor(layout.title.midY - h / 2), width: layout.title.width, height: h)
+        folderTitle.isHidden = layout.condensed
+        viewMode.showsMenuIndicator = false; viewMode.isSplitButton = false
+        split.showsTitle = false; split.showsMenuIndicator = false; split.isSplitButton = false
+        split.selected = navigatorViews.count == 2
+        back.symbol = "chevron.left"; forward.symbol = "chevron.right"; up.symbol = "arrow.up"
+        split.symbol = "rectangle.split.2x1"; search.symbol = "magnifyingglass"
+        search.searchCaption =
+            (owner?.view.searchBar.isHidden == false ? owner?.view.searchBar.field.stringValue : nil).flatMap { $0.isEmpty ? nil : $0 } ?? "Search"
+        let menu = Settings.shared.shortcutKeySet == .mac ? extraButtons[.action] ?? hamburger : hamburger
+        (menu as? ToolbarSymbolButton)?.symbol = "ellipsis.circle"
+        let terminal = extraButtons[.terminal]
+        (terminal as? ToolbarSymbolButton)?.symbol = "terminal"
+        terminal?.isToggled = owner?.showTerminal == true
+        infoButton.isToggled = owner?.showInformation == true
+        shelfButton.isToggled = owner?.showShelf == true
+        sortButton.isEnabled = viewMode.isEnabled
+        for (m, b) in modes {
+            b.isEnabled = viewMode.isEnabled
+            b.isToggled = m == mode && b.isEnabled
+        }
+        let viewButtons: [FlatButton] = layout.minimal ? [viewMode] : modes.map { $0.1 }
+        let splitButtons: [FlatButton] = layout.minimal ? [split] : [sortButton, split, linkFolders]
+        let panels: [FlatButton] = layout.minimal ? [menu] : [terminal, shelfButton, infoButton, menu].compactMap { $0 }
+        let groups: [(GlassGroup, [FlatButton])] = [
+            (navGroup, [back, forward, up]), (modeGroup, viewButtons), (splitGroup, splitButtons), (actionGroup, panels), (searchGroup, [search]),
+        ]
+        for (i, pair) in groups.enumerated() {
+            let (group, buttons) = pair
+            group.isHidden = false
+            group.frame = group === searchGroup ? layout.search : layout.groups[i]
+            for old in group.content.subviews where !buttons.contains(where: { $0 === old }) { old.removeFromSuperview() }
+            for (j, b) in buttons.enumerated() {
+                if b.superview !== group.content { b.removeFromSuperview(); group.content.addSubview(b) }
+                b.isHidden = false
+                b.frame =
+                    group === searchGroup
+                    ? group.bounds : CGRect(x: 4 + layout.step * CGFloat(j), y: 2, width: layout.step, height: max(0, group.bounds.height - 4))
+            }
+        }
     }
 
     // Empty toolbar space behaves like a title bar: drag moves the window, double-click zooms.
@@ -400,7 +578,7 @@ final class PairToolbarButton: FlatButton {
             (iconName == "edit-unlink" ? Theme.transferChanged.withAlphaComponent(0.16) : Theme.selection.withAlphaComponent(0.32)).setFill()
             NSBezierPath(ovalIn: bounds).fill()
         }
-        let name = "link"
+        let name = DesignStyle.symbol("insert-link", "link")
         if shownSymbol != name {
             symbol.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
             shownSymbol = name

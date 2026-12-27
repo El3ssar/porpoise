@@ -24,6 +24,7 @@ import Testing
         let s = try Scratch()
         try s.folder("Atlas")
         try s.file("notes.txt", "n")
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         Tokens.accentOverride = NSColor(srgbRed: 1, green: 0.2, blue: 0.6, alpha: 1)
         defer { Tokens.accentOverride = nil }
         let model = try await DirectoryModel.loaded(s.url) { $0.props.mode = .icons }

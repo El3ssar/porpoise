@@ -17,7 +17,7 @@ final class GlassGroup: NSView {
         super.init(frame: .zero)
         if #available(macOS 26.0, *) {
             let g = NSGlassEffectView()
-            g.contentView = content
+
             // Resolved again on every change of look or palette (a layer-backed tint keeps the colour it was given).
             Theme.whenChanged(self) { [weak g] in g?.tintColor = Theme.windowBackground.usingColorSpace(.sRGB)?.withAlphaComponent(0.35) }
             glass = g
@@ -30,9 +30,16 @@ final class GlassGroup: NSView {
             v.wantsLayer = true
             v.layer?.cornerCurve = .continuous
             v.layer?.masksToBounds = true
-            v.addSubview(content)
+
             glass = v
             addSubview(v)
+        }
+        addSubview(content)
+        Theme.whenChanged(self) { [weak self] in
+            guard let self else { return }
+            glass?.isHidden = DesignStyle.option("controls", "native") != "native"
+            needsDisplay = true
+            needsLayout = true
         }
         ring.wantsLayer = true
         ring.isHidden = true
@@ -46,12 +53,23 @@ final class GlassGroup: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    private var radius: CGFloat { min(bounds.height / 2, fixedRadius ?? DesignStyle.metric("controlRadius", bounds.height / 2)) }
+    override var isFlipped: Bool { true }
+    override func draw(_ dirty: NSRect) {
+        switch DesignStyle.option("controls", "native") {
+        case "frost": DesignStyle.drawFrost(in: bounds, radius: radius)
+        case "flat":
+            Theme.panelBackground.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        default: break
+        }
+    }
+
     override func layout() {
         super.layout()
         glass?.frame = bounds
         content.frame = bounds
         ring.frame = bounds
-        let radius = fixedRadius ?? bounds.height / 2
         ring.layer?.cornerRadius = radius
         if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView {
             g.cornerRadius = radius

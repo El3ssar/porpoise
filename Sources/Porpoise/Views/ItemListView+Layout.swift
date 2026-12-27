@@ -70,6 +70,7 @@ extension ItemListView {
             compactPendingRename = nil
         }
         cloudRects = [:]
+        refreshFontAfterModeChange()
         cacheGeometryTopology()
         groupHeaderFrames = []
         let width = max(layoutWidthOverride ?? visibleWidth, 100)
@@ -348,13 +349,25 @@ extension ItemListView {
 
     /// Details: one row per item; Name takes the width the other columns leave, unless the user sized it.
     private func layoutDetails(width: CGFloat) -> NSSize {
-        detailsRoles = [.name] + model.props.roles(for: .details)
-        let h = 2 * Self.pad + max(iconSize, lineHeight) + 2
         let side = Self.sidePadding, groupH = groupHeaderHeight
         let saved = ViewStyleStore().columnWidths
+        let props = model.props
+        let compact = width <= presentation.compactWidth
+        adaptiveDetails = presentation.adaptive && props.extraRoles[ViewMode.details.rawValue] == nil
+        let roles: [ItemRole] =
+            adaptiveDetails ? (compact ? [.modificationTime, .size] : [.modificationTime, .type, .size]) : props.roles(for: .details)
+        detailsRoles = [.name] + roles
+        let widths = adaptiveDetails ? presentation.widths(compact: compact) : [:]
+        let sizeKey = ViewMode.details.rawValue + (props.previews ? ".preview" : "")
+        let defaultSize = compact ? presentation.compactIconWidth : presentation.iconWidth
+        defaultDetailsIcon = defaultSize > 0 && props.sizes[sizeKey] == nil && props.zoom[sizeKey] == nil ? defaultSize : nil
+        let h =
+            presentation.styled
+            ? presentation.height(compact: compact, icon: iconSize, line: lineHeight, padding: Self.pad)
+            : 2 * Self.pad + max(iconSize, lineHeight) + 2
         var fixed: CGFloat = 0
         for r in detailsRoles.dropFirst() {
-            let w = saved[r.rawValue] ?? r.defaultColumnWidth
+            let w = saved[r.rawValue] ?? widths[r] ?? r.defaultColumnWidth
             columnWidths[r] = w
             fixed += w
         }
@@ -454,7 +467,9 @@ extension ItemListView {
 
     /// Width that fits the widest value of a column (header double-click).
     func fittingWidth(for role: ItemRole) -> CGFloat {
-        var w = textWidth(role.title) + 36
+        var w =
+            max(textWidth(columnTitle(for: role)), (columnTitle(for: role) as NSString).size(withAttributes: [.font: presentation.heading]).width)
+            + 36
         for r in model.rows.prefix(2000) {
             var tw = textWidth(role == .name ? model.displayName(for: r.item) : model.text(for: role, of: r.item)) + 18
             if role == .name { tw += iconSize + 20 + CGFloat(r.depth) * Self.indentPerLevel + expanderWidth }
@@ -530,22 +545,27 @@ extension ItemListView {
             return CGRect(x: f.minX + 2 * pad, y: f.midY - s / 2, width: s, height: s)
         case .details:
             let indent = CGFloat(model.rows[i].depth) * Self.indentPerLevel + expanderWidth
-            return CGRect(x: f.minX + indent + pad, y: f.midY - s / 2, width: s, height: s)
+            return CGRect(
+                x: f.minX + indent + (presentation.styled ? max(0, presentation.inset - expanderWidth) : pad), y: f.midY - s / 2, width: s, height: s)
         case .columns:
             return CGRect(x: f.minX + 6, y: f.midY - s / 2, width: s, height: s)
         }
     }
 
     var expanderWidth: CGFloat {
-        (mode == .details && Settings.shared.detailsExpandableFolders && !model.isSearching) ? 18 : 0
+        (mode == .details && Settings.shared.detailsExpandableFolders && !model.isSearching)
+            ? (presentation.styled ? min(16, max(14, presentation.inset)) : 18) : 0
     }
+
+    var disclosureSize: CGFloat { min(16, expanderWidth - 2) }
 
     func expanderRect(_ i: Int) -> CGRect? {
         let item = model.rows[i].item
         guard expanderWidth > 0, item.isBrowsableFolder, !model.isKnownEmpty(item) else { return nil }
         let f = frames[i]
         let x = f.minX + CGFloat(model.rows[i].depth) * Self.indentPerLevel
-        return CGRect(x: x, y: f.midY - 8, width: 16, height: 16)
+        let size = disclosureSize
+        return CGRect(x: x, y: f.midY - size / 2, width: size, height: size)
     }
 
     func nameTextRect(_ i: Int) -> CGRect {
@@ -560,7 +580,8 @@ extension ItemListView {
             return CGRect(x: ir.maxX + 6, y: f.minY, width: f.maxX - ir.maxX - 10, height: f.height)
         case .details:
             let nameW = columnWidths[.name] ?? 200
-            return CGRect(x: ir.maxX + 6, y: f.minY, width: f.minX + nameW - ir.maxX - 12, height: f.height)
+            let x = ir.maxX + presentation.nameGap
+            return CGRect(x: x, y: f.minY, width: max(0, f.minX + nameW - x - 6), height: f.height)
         case .columns:
             return CGRect(x: ir.maxX + 6, y: f.minY, width: max(0, f.maxX - Self.chevronWidth - 4 - ir.maxX - 6), height: f.height)
         }
@@ -586,6 +607,11 @@ extension ItemListView {
         case .details:
             let ir = iconRect(i)
             if Settings.shared.detailsHighlightEntireRow {
+                if presentation.styled {
+                    // Tree controls stay outside the selection in both the expanded and collapsed states.
+                    let start = expanderRect(i)?.maxX ?? f.minX
+                    return CGRect(x: start, y: f.minY, width: max(0, f.maxX - start), height: f.height)
+                }
                 let x = ir.minX - 6
                 return CGRect(x: x, y: f.minY + 1, width: f.maxX - x, height: f.height - 2)
             }
@@ -614,6 +640,7 @@ extension ItemListView {
         case .details:
             // "Click on icon or name only": the rest of the row is background (rubber band starts there).
             return candidates.first { i in
+                if expanderRect(i)?.insetBy(dx: -2, dy: -2).contains(p) == true { return true }
                 let ir = iconRect(i), tr = nameTextRect(i)
                 let tw = textWidth(model.displayName(for: model.rows[i].item))
                 return CGRect(x: ir.minX - 2, y: frames[i].minY, width: tr.minX - ir.minX + tw + 6, height: frames[i].height).contains(p)

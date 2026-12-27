@@ -8,9 +8,7 @@ enum AppearancePage {
     static func build(_ f: FormBuilder) {
         let s = Settings.shared
         f.section("Appearance")
-        f.popup("Appearance:", AppearanceChoice.allCases.map(\.title), AppearanceChoice.allCases.firstIndex(of: s.appearance) ?? 0) {
-            s.appearance = AppearanceChoice.allCases[$0]
-        }
+        DesignThemeLibrary.appearanceCards(f)
         f.section("Icons")
         let icons =
             ["Native macOS", Icons.nativeColourTheme, "Tela-circle"] + IconTheme.bundledThemes
@@ -54,20 +52,20 @@ enum AppearancePage {
                 s.applyAppearanceIconSizes()
             }
         }
-        let themes = [AppearanceTheme.systemName, "Follow system"] + AppearanceTheme.builtIns.map(\.name) + ["Custom"]
         f.section("Theme")
-        f.themeCards(
-            themes, selected: { s.appearancePreferences.themeName },
-            theme: { i in
-                if let theme = AppearanceTheme.builtIns.first(where: { $0.name == themes[i] }) { return theme }
-                if themes[i] == AppearanceTheme.systemName { return Tokens.palette(dark: Theme.isDark) }
-                return s.appearancePreferences.theme(dark: Theme.isDark)
-            }
-        ) { i in
-            s.updateAppearance { p in
-                if themes[i] == "Custom", p.customTheme == nil { p.customTheme = Theme.palette(dark: Theme.isDark) }
-                p.themeName = themes[i]
-            }
+        DesignThemeLibrary.controls(f)
+        let themes = [AppearanceTheme.systemName, "Follow system"] + AppearanceTheme.builtIns.map(\.name) + ["Custom"]
+        f.disclosure("Classic Themes") {
+            f.themeCards(
+                themes, selected: { s.appearancePreferences.themeName },
+                theme: { i in
+                    let name = themes[i]
+                    if name == AppearanceTheme.systemName { return Tokens.palette(dark: Theme.isDark) }
+                    var p = s.appearancePreferences
+                    p.themeName = name
+                    return p.theme(dark: Theme.isDark)
+                }
+            ) { DesignThemeLibrary.select(themes[$0]) }
         }
         let names = AppearanceTheme.builtIns.map(\.name)
         f.popup("System light theme:", names, names.firstIndex(of: s.appearancePreferences.lightThemeName) ?? 0) { i in
@@ -84,19 +82,19 @@ enum AppearancePage {
             s.updateAppearance { $0.codeTheme = CodeTheme.allCases[i] }
         }
         f.button("Import Theme…") {
-            readFile(extensions: ["json", "colors"]) { url, data in
-                let theme =
-                    try url.pathExtension.lowercased() == "colors"
-                    ? AppearanceTheme.kde(String(decoding: data, as: UTF8.self), name: url.deletingPathExtension().lastPathComponent)
-                    : AppearanceTheme.decode(data)
-                s.updateAppearance {
-                    $0.customTheme = theme; $0.themeName = "Custom"
-                }
+            readFile(extensions: ["json", "colors"], load: DesignThemeLibrary.read) { url, data in
+                let kdeName = url.pathExtension.lowercased() == "colors" ? url.deletingPathExtension().lastPathComponent : nil
+                DesignThemeLibrary.change { try DesignThemeLibrary.importing(data, kdeName: kdeName, into: $0) }
             }
         }
-        f.button("Export Theme…") { writeFile(name: "Porpoise-theme.json") { try Theme.palette(dark: Theme.isDark).encoded() } }
+        f.button("Export Theme…") {
+            writeFile(name: "Porpoise-theme.json") {
+                if let design = s.appearancePreferences.designTheme { return try design.encoded() }
+                return try Theme.palette(dark: Theme.isDark).encoded()
+            }
+        }
         f.section("Colors")
-        f.note("Changing a color creates a custom theme. Changes preview immediately in open windows.")
+        f.note("Colors apply to the current appearance. Switch between Light and Dark above to edit each variant.")
         f.colorGrid(
             ThemeRole.allCases.map(\.title),
             values: { index in
@@ -107,12 +105,18 @@ enum AppearancePage {
             set: { index, color in
                 let role = ThemeRole.allCases[index]
                 guard let c = color.usingColorSpace(.sRGB) else { return }
-                s.updateAppearance { p in
-                    if role == .folderTint { p.folderVariant = "default" }
+                let value = ThemeColor(
+                    Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+                DesignThemeLibrary.change { current in
+                    var next = current
+                    if role == .folderTint { next.folderVariant = "default" }
+                    if next.designTheme != nil {
+                        return try DesignThemeLibrary.editing(next) { $0.setColor(role, value, dark: Theme.isDark) }
+                    }
                     var theme = Theme.palette(dark: Theme.isDark)
-                    theme[role] = ThemeColor(
-                        Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
-                    theme.name = "Custom"; p.customTheme = theme; p.themeName = "Custom"
+                    theme[role] = value
+                    theme.name = "Custom"; next.customTheme = theme; next.themeName = "Custom"
+                    return next
                 }
             })
         f.section("Share all appearance settings")
@@ -146,11 +150,11 @@ enum AppearancePage {
         String(data: (try? JSONEncoder().encode(Settings.shared.appearancePreferences.shellArguments)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
     }
     static func show(_ error: Error) { NSAlert(error: error).runModal() }
-    static func readFile(extensions: [String], action: (URL, Data) throws -> Void) {
+    static func readFile(extensions: [String], load: (URL) throws -> Data = { try Data(contentsOf: $0) }, action: (URL, Data) throws -> Void) {
         let panel = NSOpenPanel(); panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) };
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try action(url, Data(contentsOf: url)) } catch { show(error) }
+        do { try action(url, load(url)) } catch { show(error) }
     }
     private static func writeFile(name: String, data: () throws -> Data) {
         let panel = NSSavePanel(); panel.nameFieldStringValue = name

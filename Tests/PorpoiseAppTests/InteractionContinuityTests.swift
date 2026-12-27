@@ -130,8 +130,11 @@ import Testing
         func itemListQuickLook(_ view: ItemListView) {}
     }
 
-    @Test func disclosureOutsideSelectionKeepsItsNormalInk() async throws {
+    @Test(arguments: [AppearanceTheme.systemName, DesignTheme.glass.name]) func disclosureOutsideSelectionKeepsItsNormalInk(theme: String)
+        async throws
+    {
         _ = NSApplication.shared
+        Settings.shared.updateAppearance { $0.themeName = theme }
         let scratch = try Scratch()
         _ = try scratch.folder("Folder")
         _ = try scratch.file("Folder/Child")
@@ -146,6 +149,8 @@ import Testing
             let image = try #require(list.picture(ofRow: 0, part: arrow))
             return try #require(image.dataProvider?.data) as Data
         }
+        Settings.shared.detailsClickAnywhere = false
+        #expect(list.index(at: CGPoint(x: arrow.midX, y: arrow.midY)) == 0)
         for full in [true, false] {
             Settings.shared.detailsHighlightEntireRow = full
             #expect(arrow.maxX <= list.highlightRect(0).minX)

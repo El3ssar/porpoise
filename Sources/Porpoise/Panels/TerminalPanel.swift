@@ -108,7 +108,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
+        DesignStyle.stylePane(self)
         hairline.wantsLayer = true
         Theme.whenChanged(self) { [weak self] in
             self?.layer?.backgroundColor = Theme.windowBackground.cgColor

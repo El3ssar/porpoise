@@ -111,8 +111,11 @@ import Testing
         #expect(!window.isVisible && !window.isKeyWindow)
     }
 
-    @Test func dateColumnsRenderInBothAppearancesWithoutPresenting() throws {
+    @Test(arguments: [AppearanceTheme.systemName, DesignTheme.glass.name]) func dateColumnsRenderInBothAppearancesWithoutPresenting(theme: String)
+        throws
+    {
         let app = NSApplication.shared
+        Settings.shared.updateAppearance { $0.themeName = theme }
         let previous = app.appearance
         defer { app.appearance = previous; Theme.lookChanged() }
         let scratch = try Scratch()
@@ -131,9 +134,10 @@ import Testing
         model.props.mode = .details
         let list = ItemListView(model: model)
         let root = NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 310))
-        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 800, height: 284))
+        let headerHeight = ItemListView.headerHeight
+        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 800, height: root.bounds.height - headerHeight))
         scroll.documentView = list; root.addSubview(scroll)
-        let header = DetailsHeaderView(frame: CGRect(x: 0, y: 284, width: 800, height: 26))
+        let header = DetailsHeaderView(frame: CGRect(x: 0, y: scroll.frame.maxY, width: 800, height: headerHeight))
         header.list = list; root.addSubview(header)
         let window = NSWindow(contentRect: root.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = root
@@ -142,16 +146,25 @@ import Testing
             Settings.shared.appearance = appearance; app.appearance = Theme.appearance; Theme.lookChanged()
             window.appearance = Theme.appearance
             list.computeLayout()
-            #expect(list.columnWidths[.modificationTime] == 200)
+            if theme == AppearanceTheme.systemName {
+                #expect(list.columnWidths[.modificationTime] == 200)
+            } else {
+                #expect(list.columnWidths[.modificationTime] == 204)
+            }
             #expect(!window.isVisible && !window.isKeyWindow && list.relativeDateTimer == nil)
             if let folder = ProcessInfo.processInfo.environment["PORPOISE_DATE_CAPTURES"] {
                 let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
                 window.effectiveAppearance.performAsCurrentDrawingAppearance { root.cacheDisplay(in: root.bounds, to: bitmap) }
                 let directory = URL(fileURLWithPath: folder)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let prefix = theme == AppearanceTheme.systemName ? "modified-dates" : "modified-dates-glass"
                 try #require(bitmap.representation(using: .png, properties: [:])).write(
-                    to: directory.appendingPathComponent("modified-dates-\(appearance.rawValue).png"))
+                    to: directory.appendingPathComponent("\(prefix)-\(appearance.rawValue).png"))
             }
+            list.setColumnWidth(176, for: .modificationTime)
+            #expect(list.columnWidths[.modificationTime] == 176)
+            list.resetColumnWidths()
+            #expect(list.columnWidths[.modificationTime] == (theme == AppearanceTheme.systemName ? 200 : 204))
         }
     }
 

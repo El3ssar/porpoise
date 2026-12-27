@@ -18,15 +18,15 @@ final class PlacesPanel: NSView {
     var contextMenuURL: URL?
 
     enum Metrics {
-        static let topInset: CGFloat = 4
+        @MainActor static var topInset: CGFloat { DesignStyle.current == nil ? 4 : 2 }
         static let headerHeight: CGFloat = 26
         static let sectionGap: CGFloat = 8
         /// Device rows are taller to fit the capacity bar.
         static let volumeExtraHeight: CGFloat = 8
         static let minRowHeight: CGFloat = 28
-        static let iconX: CGFloat = 18
-        static let iconTextGap: CGFloat = 8
-        static let pillInset: CGFloat = 8
+        @MainActor static var iconX: CGFloat { DesignStyle.current == nil ? 18 : 17 }
+        @MainActor static var iconTextGap: CGFloat { DesignStyle.current == nil ? 8 : 12 }
+        @MainActor static var pillInset: CGFloat { DesignStyle.current == nil ? 8 : 7 }
         static let pillRadius: CGFloat = 6
         static let ejectIconSize: CGFloat = 16
         /// Eject icon's left edge, from the row's right edge.
@@ -169,13 +169,18 @@ final class PlacesPanel: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var rowHeight: CGFloat { max(Metrics.minRowHeight, CGFloat(Settings.shared.placesIconSize) + 12) }
+    var rowHeight: CGFloat {
+        let height = DesignStyle.metric("sidebarRowHeight", Metrics.minRowHeight) * DesignStyle.metric("density", 1)
+        return max(height.rounded(), CGFloat(Settings.shared.placesIconSize) + 12, Theme.fontSize + 8)
+    }
+    private var rowMetrics: [CGFloat] = []
+    private var currentMetrics: [CGFloat] { [rowHeight, Metrics.topInset, Theme.fontSize] }
 
     @objc private func settingsChanged(_ n: Notification) {
-        // Only the icon size (or a full reset) changes this panel.
+        // A palette-only change must not trigger new capacity queries.
         let key = n.object as? String
         if key == nil || key == "placesIcon" { reload() }
-        if key == "appearancePreferences" || key == "appearance" { needsDisplay = true }
+        if key == "appearancePreferences" || key == "appearance" { if currentMetrics != rowMetrics { reload() } else { needsDisplay = true } }
     }
 
     /// The frame height must cover every row, or rows past it draw but can't be clicked. Size it whenever the
@@ -194,13 +199,17 @@ final class PlacesPanel: NSView {
     }
 
     @objc func reload() {
+        rowMetrics = currentMetrics
+        let regularHeight = rowHeight
+        let styled = DesignStyle.current != nil
         var y = Metrics.topInset
         var out: [Row] = []
         for (sec, entries) in PlacesModel.shared.sections() {
             out.append(Row(kind: .header(sec), y: y, height: Metrics.headerHeight))
             y += Metrics.headerHeight
             for e in entries where !PlacesModel.shared.collapsedSections.contains(sec) {
-                let h = e.isVolume ? rowHeight + Metrics.volumeExtraHeight : rowHeight
+                let extra = styled && e.isEjectable ? max(32, Theme.fontSize + 17) : Metrics.volumeExtraHeight
+                let h = e.isVolume ? regularHeight + extra : regularHeight
                 out.append(Row(kind: .entry(e), y: y, height: h))
                 y += h
             }

@@ -76,6 +76,7 @@ final class DolphinWindow: NSWindow {
 /// Tab bar (when shown) on top of the current tab's views.
 final class CenterColumnView: NSView {
     weak var tabBar: TabBarView?
+    weak var pathBar: NSView?
     weak var host: NSView?
     override var isFlipped: Bool { true }
     override func layout() {
@@ -84,6 +85,12 @@ final class CenterColumnView: NSView {
         if let t = tabBar, !t.isHidden {
             t.frame = CGRect(x: 0, y: 0, width: bounds.width, height: TabBarView.height)
             y = TabBarView.height
+        }
+        if let pathBar {
+            let height = DesignStyle.option("navigation", "inline") == "separate" ? DesignStyle.metric("pathHeight", 51) : 0
+            pathBar.isHidden = height == 0
+            pathBar.frame = CGRect(x: 0, y: y, width: bounds.width, height: height)
+            y += height
         }
         guard let host else { return }
         host.frame = CGRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y))
@@ -99,7 +106,11 @@ final class MainColumnView: NSView {
     override func layout() {
         super.layout()
         let th = Theme.toolbarHeight
-        content?.frame = CGRect(x: 0, y: th, width: bounds.width, height: max(0, bounds.height - th))
+        let gap = DesignStyle.metric("gutter", 0)
+        let start = (superview as? NSSplitView)?.arrangedSubviews.first === self ? gap : 0
+        content?.frame = CGRect(
+            x: start, y: th, width: max(0, bounds.width - start - DesignStyle.metric("windowInset", 0)),
+            height: max(0, bounds.height - th - DesignStyle.metric("windowInset", 0)))
     }
 }
 
@@ -112,7 +123,6 @@ final class RootView: NSView {
         controller?.layoutRoot()
     }
     override func draw(_ dirty: NSRect) {
-        Theme.windowBackground.setFill()
-        dirty.fill()
+        DesignStyle.drawBackdrop(in: bounds)
     }
 }

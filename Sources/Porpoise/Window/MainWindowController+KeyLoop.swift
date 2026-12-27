@@ -13,7 +13,9 @@ extension MainWindowController {
     var keyLoop: [NSView] {
         let panes: [NSView] = [tab.primary, tab.secondary].compactMap { $0 }
         let sections: [NSView?] =
-            [leftStack, toolbar, tabBar] + panes + [showInformation ? information : nil, showTerminal ? terminal : nil]
+            [navigator.compactPicker, leftStack, toolbar, tabBar, toolbar.pathBar] + panes + [
+                showInformation ? information : nil, showTerminal ? terminal : nil,
+            ]
         return sections.compactMap { $0 }.flatMap { Self.keyViews(in: $0) }
     }
 
