@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.1
+
+- Routine updates no longer open Drive Setup just because no test drive is connected. You can still open it from **Tools → Automatic Drive Mounting…**.
+- When you restore a file that Finder moved to your Mac’s Trash, Porpoise can suggest its original location in your home folder. Review the destination or choose another folder.
+- Porpoise checks for pending transfers before ejecting network and virtual volumes and warns if a service remounts the volume during ejection.
+
+**Before updating**, eject and disconnect external drives. The installer requires administrator approval. The NTFS and ext4 drivers are unchanged. Keep backups and eject drives before unplugging them. Sync errors can cause lost saves.
+
 ## 0.21.0
 
 - **Choose your look.** New installations start with Glass. Upgrading keeps your existing appearance, including custom palettes. Switch between Classic and Glass in **Settings → Appearance → Design**.

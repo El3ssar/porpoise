@@ -52,7 +52,7 @@ body {
   white-space: nowrap;
 }
 .skip:focus { display: block; padding: 1rem; text-align: center }
-:focus-visible, input:focus-visible + label {
+:focus-visible {
   outline: 3px solid var(--link);
   outline-offset: 4px;
 }
@@ -100,7 +100,7 @@ header nav a, footer nav a, .brand {
 header nav a:hover, footer nav a:hover, [aria-current] { color: var(--link); text-decoration: underline }
 
 /* Native screenshots stay legible and can open at their original size. */
-.hero, .band, .install, .support { text-align: center }
+.hero, .install, .support { text-align: center }
 .hero { position: relative; isolation: isolate; padding-top: clamp(1.75rem, 3.5vw, 3.25rem) }
 .hero::before {
   content: "";
@@ -174,32 +174,15 @@ kbd {
 }
 .story:nth-child(even) { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr) }
 .story:nth-child(even) .shot { grid-area: 1 / 1 }
-.story p:not(.label), .columns p { margin-top: 1rem }
-.band, .install {
+.story p, .columns p { margin-top: 1rem }
+.install {
   background:
     radial-gradient(ellipse at top, var(--halo), transparent 65%),
     radial-gradient(ellipse at 84% 90%, var(--pink), transparent 42%),
     linear-gradient(130deg, var(--blue), var(--violet));
   padding-block: clamp(3.2rem, 7vw, 6rem);
 }
-fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 1.85rem auto 0; max-width: 51rem }
-fieldset label {
-  display: inline-block;
-  cursor: pointer;
-  padding: .68rem 1.35rem;
-  font: 600 1rem/1.4 -apple-system, system-ui, sans-serif;
-  background: var(--glass);
-  color: var(--ink);
-  border-radius: 1.5rem;
-  margin: .25rem;
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-fieldset input:checked + label { background: var(--tint); color: white }
-fieldset label:hover { text-decoration: underline; text-underline-offset: .2em }
-.designs { margin-top: 2rem }
-#glass:checked ~ .designs a:last-child,
-#classic:checked ~ .designs a:first-child { display: none }
-.band fieldset + p { margin-top: 2rem }
+.locations { border-top: 1px solid var(--line) }
 .columns { margin-top: 2.75rem; display: grid; grid-template-columns: repeat(2, 1fr); gap: 2rem clamp(2rem, 7vw, 6rem) }
 .columns h3:not(:first-child) { margin-top: 2rem }
 .install { border-radius: 2rem; padding-inline: 1.5rem; border: 1px solid var(--line) }
@@ -242,7 +225,6 @@ pre { background: var(--paper); border-radius: .65rem; padding: .8rem; white-spa
   header nav div { justify-content: center; gap: .1rem clamp(.8rem, 4vw, 1.2rem) }
   header nav a:not(.brand) { font-size: .9rem }
   .hero { padding-top: 1.25rem }
-  .hero .label { font-size: .88rem }
   .hero h1 span { display: block }
   .actions:not(.document .actions) { gap: .35rem 1rem }
   .button, .guide { font-size: .96rem }
@@ -254,13 +236,12 @@ pre { background: var(--paper); border-radius: .65rem; padding: .8rem; white-spa
   footer nav { justify-content: center }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .button, fieldset label { transition: background-color .14s, box-shadow .14s }
+  .button { transition: background-color .14s, box-shadow .14s }
 }
 @media (prefers-contrast: more) {
   :root { --quiet: var(--ink); --muted: var(--ink); --line: currentColor }
-  .button, fieldset label { outline: 1px solid currentColor }
+  .button { outline: 1px solid currentColor }
 }
 @media (forced-colors: active) {
-  .button, fieldset label { border: 1px solid ButtonText }
-  fieldset input:checked + label { border: 3px solid Highlight; text-decoration: underline }
+  .button { border: 1px solid ButtonText }
 }
