@@ -26,6 +26,14 @@ struct NativeAccessTest {
         precondition(DriveSetup.verified([.verified, .unknown]))
         precondition(DriveSetup.verified([.unknown, .verified]))
         precondition(DriveSetup.verified([.verified, .verified]))
+        precondition(DriveSetup.quietUpgrade(ready: true, states: [.unknown, .unknown]))
+        precondition(DriveSetup.quietUpgrade(ready: true, states: [.verified, .unknown]))
+        precondition(!DriveSetup.quietUpgrade(ready: false, states: [.unknown, .unknown]))
+        precondition(!DriveSetup.quietUpgrade(ready: true, states: [.verified]))
+        for failed: DriveSetup.Access in [.denied, .offline] {
+            precondition(!DriveSetup.quietUpgrade(ready: true, states: [.unknown, failed]))
+            precondition(!DriveSetup.quietUpgrade(ready: true, states: [failed, .verified]))
+        }
         print("Drive access checks passed")
     }
 }

@@ -12,11 +12,13 @@ public final class TrashService: @unchecked Sendable {
     private final class Ledger {
         let store: UserDefaults
         var origins: [String: String]
+        var identities: [String: String]
         var dirty = false
         var writeScheduled = false
         var pruning = false
         init(store: UserDefaults) {
             self.store = store
+            identities = store.dictionary(forKey: "trashOriginIdentities") as? [String: String] ?? [:]
             origins = store.dictionary(forKey: "trashOrigins") as? [String: String] ?? [:]
         }
     }
@@ -32,6 +34,9 @@ public final class TrashService: @unchecked Sendable {
     private static func persist(_ ledger: Ledger) {
         // One writer holds the lock so an older snapshot cannot overwrite a newer flush.
         guard ledger.dirty else { return }
+        if !ledger.identities.isEmpty || ledger.store.object(forKey: "trashOriginIdentities") != nil {
+            ledger.store.set(ledger.identities, forKey: "trashOriginIdentities")
+        }
         ledger.store.set(ledger.origins, forKey: "trashOrigins")
         ledger.dirty = false
     }
@@ -68,9 +73,27 @@ public final class TrashService: @unchecked Sendable {
         }
     }
 
+    // Finder may reuse a Trash name, including when the same file was put
+    // back, moved to a different folder and trashed again.
+    private static func stamp(_ item: URL) -> String? {
+        guard let id = ReviewedTrash.TrashIdentity(item) else { return nil }
+        var attrs = attrlist()
+        attrs.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        attrs.commonattr = attrgroup_t(ATTR_CMN_ADDEDTIME)
+        var buffer = [UInt8](repeating: 0, count: 4 + MemoryLayout<timespec>.size)
+        let added = buffer.withUnsafeMutableBytes { raw -> timespec in
+            guard getattrlist(item.path, &attrs, raw.baseAddress!, raw.count, UInt32(FSOPT_NOFOLLOW)) == 0,
+                raw.loadUnaligned(as: UInt32.self) == raw.count
+            else { return timespec() }
+            return raw.loadUnaligned(fromByteOffset: 4, as: timespec.self)
+        }
+        return "\(id.inode):\(id.seconds):\(id.nanos):\(id.type):\(added.tv_sec):\(added.tv_nsec)"
+    }
+
     /// Origins are immediately available to Restore. Disk writes coalesce across a batch of jobs.
     /// Empty batches request an off-main prune; they never scan Trash on the caller's thread.
     public func record(_ pairs: [(original: URL, inTrash: URL)]) {
+        let stamps = pairs.map { Self.stamp($0.inTrash) }
         Self.lock.withLock {
             let ledger = Self.ledger()
             if pairs.isEmpty {
@@ -85,7 +108,7 @@ public final class TrashService: @unchecked Sendable {
                         for (path, original) in stale where ledger.origins[path] == original {
                             // An item could have returned to this path while the prune was scanning.
                             if !FileJob.itemExists(at: URL(fileURLWithPath: path)) {
-                                ledger.origins[path] = nil; ledger.dirty = true
+                                ledger.origins[path] = nil; ledger.identities[path] = nil; ledger.dirty = true
                             }
                         }
                         ledger.pruning = false
@@ -93,7 +116,10 @@ public final class TrashService: @unchecked Sendable {
                     }
                 }
             } else {
-                for pair in pairs { ledger.origins[pair.inTrash.path] = pair.original.path }
+                for (pair, stamp) in zip(pairs, stamps) {
+                    ledger.origins[pair.inTrash.path] = pair.original.path
+                    ledger.identities[pair.inTrash.path] = stamp
+                }
                 ledger.dirty = true
                 Self.scheduleWrite(ledger)
             }
@@ -108,9 +134,12 @@ public final class TrashService: @unchecked Sendable {
     }
 
     public func originalLocation(of url: URL) -> URL? {
-        Self.lock.withLock {
-            Self.ledger().origins[url.path].map { URL(fileURLWithPath: $0) }
+        let (original, stamp) = Self.lock.withLock {
+            let ledger = Self.ledger()
+            return (ledger.origins[url.path], ledger.identities[url.path])
         }
+        if let stamp, Self.stamp(url) != stamp { return nil }
+        return original.map { URL(fileURLWithPath: $0) }
     }
 
     /// Disposal happens only after atomic publication. Restore the displaced stage if Trash refuses it.

@@ -98,9 +98,13 @@ stop() {
     done
     disconnected
 }
+# Only a verified package upgrade can skip first-run onboarding. The root-only
+# handoff is reset on every attempt, including retries after an interrupted install.
+upgrade=/private/var/run/$id.upgrade
 case "${0##*/}" in
     preinstall)
         [[ $3 == / ]] || exit 6
+        if [[ -e "$upgrade" || -L "$upgrade" ]]; then rmdir "$upgrade"; fi
         for other in /Applications/{ExtBridge,Volisle}.app; do
             if [[ -e "$other" || -L "$other" ]]; then echo "Independent installation detected, keeping it unchanged." >&2; exit 7; fi
         done
@@ -108,6 +112,7 @@ case "${0##*/}" in
         if [[ -e $helper/owner ]]; then
             pkgutil --pkg-info "$id" >/dev/null
             verify
+            mkdir -m 700 "$upgrade"
             stop
         else
             for fs in ntfs ext4; do if installed "$fs"; then exit 8; fi; done
@@ -133,9 +138,14 @@ case "${0##*/}" in
             if ! installed "$fs"; then stop; exit 11; fi
         done
         retire_legacy
+        mode=--initialize-provider
+        if [[ -d "$upgrade" && ! -L "$upgrade" ]]; then
+            rmdir "$upgrade"
+            mode=--upgrade
+        fi
         user=$(stat -f %u /dev/console)
         if [[ $user -ge 501 ]]; then
-            launchctl asuser "$user" sudo -n -u "#$user" -- /usr/bin/open "$setup" --args --initialize-provider ||
+            launchctl asuser "$user" sudo -n -u "#$user" -- /usr/bin/open -g "$setup" --args "$mode" ||
                 echo "Open Porpoise Drive Setup to review file system extensions." >&2
         fi
         ;;
