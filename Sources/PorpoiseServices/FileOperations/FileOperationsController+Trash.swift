@@ -20,9 +20,16 @@ extension FileOperationsController {
         var unknown: [URL] = []
         var pairs: [(URL, URL)] = []
         for u in urls {
+            guard FileJob.itemExists(at: u) else {
+                showErrors(["“\(u.lastPathComponent)” is no longer available in the Trash."], window: window)
+                continue
+            }
             let orig: URL
             if let suggestion = approved[u] {
-                guard suggestion.stillValid(u) else { unknown.append(u); continue }
+                guard suggestion.stillValid(u) else {
+                    showErrors(["“\(u.lastPathComponent)” or its destination changed. Select the item again."], window: window)
+                    continue
+                }
                 orig = suggestion.destination
             } else if let saved = TrashService.shared.originalLocation(of: u) {
                 orig = saved
