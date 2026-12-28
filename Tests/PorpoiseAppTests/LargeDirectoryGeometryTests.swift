@@ -10,7 +10,9 @@ import Testing
 @Suite(.serialized, .isolatedSettings) @MainActor struct LargeDirectoryGeometryTests {
     init() { _ = NSApplication.shared }
 
-    @Test func regularGeometryMatchesLegacyCellsAcrossGroupsWidthsAndZoom() throws {
+    @Test(arguments: [AppearanceTheme.systemName, DesignTheme.glass.name])
+    func regularGeometryMatchesLegacyCellsAcrossGroupsWidthsAndZoom(theme: String) throws {
+        Settings.shared.updateAppearance { $0.themeName = theme }
         let scratch = try Scratch()
         let model = DirectoryModel(location: scratch.url, prefetchFolders: false)
         model.searchResults = (0..<127).map {
@@ -28,7 +30,7 @@ import Testing
                     view.layoutWidthOverride = width
                     for size: CGFloat in [16, 47.3, 128] {
                         view.previewZoom(size, commitAfter: nil)
-                        let expected = legacyCells(view)
+                        let expected = legacyCells(view, glass: theme == DesignTheme.glass.name)
                         #expect(expected.count == view.frames.count)
                         for (actual, expected) in zip(view.frames, expected) { expectClose(actual, expected) }
                         for i in view.frames.indices {
@@ -242,11 +244,18 @@ import Testing
     }
 
     /// The previous materialized layout, retained here as an independent regression oracle.
-    private func legacyCells(_ view: ItemListView) -> [CGRect] {
+    private func legacyCells(_ view: ItemListView, glass: Bool) -> [CGRect] {
         guard let first = view.frames.first else { return [] }
         let h = first.height, w = first.width
-        let margin = view.mode == .icons ? ItemListView.margin : view.mode == .columns ? ItemListView.columnsTop : 0
-        let x = view.mode == .icons ? ItemListView.margin : view.mode == .columns ? ItemListView.columnsInset : ItemListView.sidePadding
+        let margin: CGFloat, x: CGFloat
+        switch view.mode {
+        case .icons:
+            (x, margin) = glass ? (12, 20) : (ItemListView.margin, ItemListView.margin)
+        case .columns:
+            (x, margin) = glass ? (7, 12) : (ItemListView.columnsInset, ItemListView.columnsTop)
+        default:
+            (x, margin) = (ItemListView.sidePadding, 0)
+        }
         let headerH = view.model.groups.isEmpty ? 0 : view.lineHeight + 14
         var y = margin, col = 0, lastGroup = -2
         var result: [CGRect] = []

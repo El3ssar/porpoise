@@ -70,7 +70,10 @@ final class ConnectSheet: SecondaryWindowController {
 
     init(open: @escaping (URL) -> Void) {
         self.open = open
-        let w = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        let w =
+            DesignStyle.current != nil
+            ? EntryPanel(title: "Connect")
+            : NSPanel(contentRect: CGRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         w.title = "Connect"
         super.init(window: w)
         NotificationCenter.default.addObserver(self, selector: #selector(accountsChanged), name: CloudAccounts.changed, object: nil)
@@ -91,7 +94,16 @@ final class ConnectSheet: SecondaryWindowController {
         case .already(let id): content = connectedPage(id, already: true)
         case .failed(let provider, let message): content = failedPage(provider, message)
         }
-        let box = ThemedBackgroundView()
+        let designed = window is EntryPanel
+        let box: NSView = designed ? EntrySurface() : ThemedBackgroundView()
+        var width = ConnectTile.rowWidth(ServerKind.allCases.count) + 2 * Tokens.Space.xl + (p == .pick ? 8 : 0)
+        if designed {
+            if case .server = p {
+                width = max(470, ServerForm.designWidth + 2 * (Tokens.Space.xl + ServerForm.sideInset))
+            } else if p == .pick {
+                width = max(730, ConnectTile.rowWidth(ServerKind.allCases.count) + 2 * (Tokens.Space.xl + Tokens.Space.xs))
+            }
+        }
         box.wantsLayer = true
         box.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(content)
@@ -102,8 +114,7 @@ final class ConnectSheet: SecondaryWindowController {
             content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: Tokens.Space.xl),
             content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -Tokens.Space.xl),
             content.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -Tokens.Space.xl),
-            // Six tiles across, at their full width.
-            box.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count) + 2 * Tokens.Space.xl + (p == .pick ? 8 : 0)),
+            box.widthAnchor.constraint(equalToConstant: width),
         ])
         window?.contentView = box
         if let window { Theme.dress(window) }
@@ -119,11 +130,15 @@ final class ConnectSheet: SecondaryWindowController {
 
     private func pickPage() -> NSView {
         let title = Self.heading("Connect")
+        let designed = window is EntryPanel
+        if designed { title.font = DesignStyle.font(size: Tokens.FontSize.title - 2, weight: .semibold) }
         let sub = Self.secondary("Add a cloud account or a server. It appears in the sidebar.")
+        if designed { sub.font = Tokens.font(.body) }
         // Only what can be added now gets a tile; the rest are named on one quiet line under them.
         let cloud = NSStackView(
             views: CloudProvider.allCases.filter { $0.descriptor.canConnectInProduction }.map { p in
-                let t = ConnectTile(title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.descriptor.canConnectInProduction)
+                let t = ConnectTile(
+                    title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.descriptor.canConnectInProduction, horizontal: designed)
                 t.identifier = NSUserInterfaceItemIdentifier("tile-" + p.rawValue)
                 t.onClick = { [weak self] in self?.startCloud(p) }
                 return t
@@ -164,6 +179,12 @@ final class ConnectSheet: SecondaryWindowController {
         // Layout uses alignment rectangles. Reserve the button bezel and label overhang too.
         stack.edgeInsets = NSEdgeInsets(top: Tokens.Space.xxs, left: Tokens.Space.xs, bottom: Tokens.Space.xxs, right: Tokens.Space.xs)
         let footer = Self.row([tip, NSView(), cancel])
+        if designed {
+            let rule = NSBox()
+            rule.boxType = .separator
+            stack.addArrangedSubview(rule)
+            rule.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count)).isActive = true
+        }
         let inset = Tokens.Space.xs + Tokens.Space.xxs
         footer.edgeInsets = NSEdgeInsets(top: inset, left: Tokens.Space.xs, bottom: inset, right: Tokens.Space.s)
         stack.addArrangedSubview(footer)
@@ -191,6 +212,13 @@ final class ConnectSheet: SecondaryWindowController {
         stack.setCustomSpacing(Tokens.Space.xs, after: cloud)
         if let last = cloudLimits.last { stack.setCustomSpacing(Tokens.Space.l, after: last) }
         stack.setCustomSpacing(Tokens.Space.xs, after: servers)
+        if designed {
+            stack.setCustomSpacing(0, after: cloud)
+            if let first = cloudLimits.first { stack.setCustomSpacing(0, after: first) }
+            stack.setCustomSpacing(Tokens.Space.l, after: servers)
+            for label in serverLimits { stack.setCustomSpacing(Tokens.Space.xs, after: label) }
+            if let last = serverLimits.last { stack.setCustomSpacing(Tokens.Space.l, after: last) }
+        }
         footer.widthAnchor.constraint(equalToConstant: ConnectTile.rowWidth(ServerKind.allCases.count)).isActive = true
         return stack
     }
@@ -277,7 +305,7 @@ final class ConnectSheet: SecondaryWindowController {
 
     // MARK: Server form
 
-    private var form: ServerForm?
+    private(set) var form: ServerForm?
 
     private func serverPage(_ kind: ServerKind) -> NSView {
         let f = ServerForm(kind: kind)
@@ -288,12 +316,33 @@ final class ConnectSheet: SecondaryWindowController {
         cancel.keyEquivalent = "\u{1b}"
         let connect = Self.button("Connect", self, #selector(connectServer(_:)))
         connect.keyEquivalent = "\r"
-        let stack = NSStackView(views: [title, f.view, Self.row([back, NSView(), cancel, connect])])
+        let header = Self.row([title])
+        if window is EntryPanel {
+            title.font = DesignStyle.font(size: Tokens.FontSize.title - 2, weight: .semibold)
+            if let image = Self.symbol(kind.symbol) {
+                let mark = NSImageView(image: image)
+                mark.contentTintColor = Theme.accent
+                mark.setAccessibilityElement(false)
+                header.insertArrangedSubview(mark, at: 0)
+            }
+        }
+        let stack = NSStackView(views: [header, f.view, Self.row([back, NSView(), cancel, connect])])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Tokens.Space.l
         stack.setCustomSpacing(Tokens.Space.xxl, after: f.view)
-        stack.views.last?.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        if window is EntryPanel {
+            let side = ServerForm.sideInset
+            stack.edgeInsets = NSEdgeInsets(top: Tokens.Space.xs, left: side, bottom: Tokens.Space.xs, right: side)
+            stack.setCustomSpacing(Tokens.Space.xxl, after: header)
+            let rule = NSBox()
+            rule.boxType = .separator
+            stack.insertArrangedSubview(rule, at: 2)
+            rule.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -2 * side).isActive = true
+            stack.setCustomSpacing(Tokens.Space.xxl + Tokens.Space.xs, after: rule)
+        }
+        stack.views.last?.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -stack.edgeInsets.left - stack.edgeInsets.right).isActive =
+            true
         DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(f.server) }
         return stack
     }
@@ -448,7 +497,9 @@ final class ConnectSheet: SecondaryWindowController {
     }
 
     static func button(_ title: String, _ target: AnyObject, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: target, action: action)
+        let b =
+            DesignStyle.current != nil
+            ? EntryButton(title: title, target: target, action: action) : NSButton(title: title, target: target, action: action)
         b.bezelStyle = .push
         return b
     }
@@ -481,21 +532,24 @@ final class ConnectTile: NSControl {
     private let title: String
     private let image: NSImage?
     private let available: Bool
+    private let horizontal: Bool
     private var hovering = false
     private var pressing = false
     /// Wide enough for the longest name ("S3-compatible", "Windows (SMB)") on one line.
     static let size = CGSize(width: 100, height: 78)
-    static let spacing = Tokens.Space.s
+    static var spacing: CGFloat { Tokens.Space.s }
+    private static var tileWidth: CGFloat { DesignStyle.current == nil ? size.width : max(size.width, (682 - spacing * 5) / 6) }
     static let titleFont = NSFont.systemFont(ofSize: Tokens.FontSize.small, weight: .medium)
-    static func rowWidth(_ count: Int) -> CGFloat { CGFloat(count) * size.width + CGFloat(max(count - 1, 0)) * spacing }
+    static func rowWidth(_ count: Int) -> CGFloat { CGFloat(count) * tileWidth + CGFloat(max(count - 1, 0)) * spacing }
 
-    init(title: String, image: NSImage?, available: Bool) {
+    init(title: String, image: NSImage?, available: Bool, horizontal: Bool = false) {
+        self.horizontal = horizontal
         self.title = title
         self.image = image
         self.available = available
         super.init(frame: CGRect(origin: .zero, size: Self.size))
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: Self.size.width).isActive = true
+        widthAnchor.constraint(equalToConstant: horizontal ? 162 : Self.tileWidth).isActive = true
         heightAnchor.constraint(equalToConstant: Self.size.height).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         toolTip = available ? nil : "\(title) is coming in a later version."
@@ -536,31 +590,41 @@ final class ConnectTile: NSControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: Tokens.Radius.card, yRadius: Tokens.Radius.card)
+        let r = bounds.insetBy(dx: 0.5, dy: horizontal ? 13 : 0.5)
+        let radius = Tokens.Radius.card + (DesignStyle.current != nil ? Tokens.Space.xxs : 0)
+        let path = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        if DesignStyle.current != nil {
+            Theme.viewBackground.setFill()
+            path.fill()
+        }
         let base: CGFloat = pressing ? 0.16 : (hovering && available ? 0.11 : 0.06)
-        Theme.windowText.withAlphaComponent(base).setFill()
+        (DesignStyle.current != nil
+            ? Theme.accent.withAlphaComponent(pressing || (hovering && available) ? base : 0) : Theme.windowText.withAlphaComponent(base)).setFill()
         path.fill()
-        Theme.windowText.withAlphaComponent(0.08).setStroke()
+        (DesignStyle.current != nil ? Theme.frame : Theme.windowText.withAlphaComponent(0.08)).setStroke()
         path.lineWidth = 1
         path.stroke()
         let alpha: CGFloat = available ? 1 : 0.4
         if let image {
-            let s: CGFloat = 30
+            let s: CGFloat = DesignStyle.current == nil ? 30 : 25
             let img = image.isTemplate ? Self.tinted(image) : image
             let w = min(s, img.size.width * s / max(img.size.height, 1))
             img.draw(
-                in: CGRect(x: r.midX - w / 2, y: 12, width: w, height: s), from: .zero, operation: .sourceOver, fraction: alpha,
+                in: CGRect(x: (horizontal ? 25 : r.midX) - w / 2, y: (horizontal ? r.midY : 26) - s / 2, width: w, height: s), from: .zero,
+                operation: .sourceOver, fraction: alpha,
                 respectFlipped: true, hints: nil)
         }
         let p = NSMutableParagraphStyle()
-        p.alignment = .center
+        p.alignment = horizontal ? .left : .center
         p.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: Self.titleFont, .foregroundColor: Theme.windowText.withAlphaComponent(alpha * 0.9),
+            .font: horizontal ? Tokens.font(.body, weight: .medium) : Self.titleFont,
+            .foregroundColor: Theme.windowText.withAlphaComponent(alpha * 0.9),
             .paragraphStyle: p,
         ]
-        (title as NSString).draw(in: CGRect(x: 4, y: 48, width: r.width - 8, height: 15), withAttributes: attrs)
+        let textRect =
+            horizontal ? CGRect(x: 50, y: r.midY - 8, width: r.width - 54, height: 18) : CGRect(x: 4, y: 48, width: r.width - 8, height: 15)
+        (title as NSString).draw(in: textRect, withAttributes: attrs)
         if !available {
             let small: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: Tokens.FontSize.caption), .foregroundColor: Theme.windowTextInactive, .paragraphStyle: p,
@@ -573,7 +637,7 @@ final class ConnectTile: NSControl {
     private static func tinted(_ image: NSImage) -> NSImage {
         NSImage(size: image.size, flipped: false) { r in
             image.draw(in: r)
-            Theme.windowText.set()
+            (DesignStyle.current != nil ? Theme.accent : Theme.windowText).set()
             r.fill(using: .sourceAtop)
             return true
         }
@@ -645,7 +709,12 @@ enum QuotaBar {
 }
 
 /// The server fields: the tile is the type, so there's no Type popup (except under Other).
-final class ServerForm {
+@MainActor final class ServerForm {
+    static var sideInset: CGFloat { Tokens.Space.xs + Tokens.Space.xxs }
+    private static let labelWidth: CGFloat = 78
+    private static let fieldWidth: CGFloat = 332
+    static var designWidth: CGFloat { labelWidth + Tokens.Space.s + fieldWidth }
+
     let kind: ConnectSheet.ServerKind
     let view = NSGridView()
     let server = NSTextField()
@@ -698,10 +767,26 @@ final class ServerForm {
         view.rowAlignment = .firstBaseline
         view.columnSpacing = Tokens.Space.s
         view.rowSpacing = Tokens.Space.s
-        for f in [server, nameField, port, user, folder] { f.widthAnchor.constraint(equalToConstant: 300).isActive = true }
+        let designed = DesignStyle.current != nil
+        if designed {
+            view.column(at: 0).xPlacement = .leading
+            view.column(at: 0).width = Self.labelWidth
+            view.rowSpacing = Tokens.Space.m + Tokens.Space.xxs
+        }
+        for (f, title) in [(server, "Server"), (nameField, "Name"), (port, "Port"), (user, "User"), (folder, kind == .smb ? "Share" : "Folder")] {
+            if designed {
+                EntrySurface.style(f, label: title)
+                f.heightAnchor.constraint(equalToConstant: 31).isActive = true
+            }
+            f.widthAnchor.constraint(equalToConstant: designed ? Self.fieldWidth : 300).isActive = true
+        }
     }
 
-    private static func label(_ s: String) -> NSTextField { NSTextField(labelWithString: s) }
+    private static func label(_ s: String) -> NSTextField {
+        let field = NSTextField(labelWithString: DesignStyle.current != nil && s.hasSuffix(":") ? String(s.dropLast()) : s)
+        if DesignStyle.current != nil { field.textColor = Theme.windowTextInactive }
+        return field
+    }
 
     var name: String? { nameField.stringValue.isEmpty ? nil : nameField.stringValue }
     var addToPlaces: Bool { add.state == .on }

@@ -1,15 +1,9 @@
 # Documentation
 
-Start with [the current roadmap](../ROADMAP.md), [shipped changes](../CHANGELOG.md) and
-[contributor workflow](../CONTRIBUTING.md). Source/status refresh: 2026-11-02, using
-0.19.0 source (`98e1c881`) as the implementation baseline, after full CI passed. Work described
-as planned remains separate from the implemented polish and its scoped validation.
-The 2026-11-03 [everyday polish receipt](validation/BROWSING-POLISH.md) records the next
-interaction/performance follow-up, its source and local evidence, including the remaining
-short-name Compact measurement cost. Hosted/release validation is assessed separately.
+[Using Porpoise](USER-GUIDE.md) · [Creating themes](themes/README.md) · [Build from source](BUILD.md) · [Contributing](../CONTRIBUTING.md)
 
-[ROADMAP.md](../ROADMAP.md) is the single forward-looking checklist for upcoming work,
-research and ideas. Release history and verification receipts stay in their own documents.
+See the [installation guide](https://porpoise.dev/install/) for system requirements and permissions.
+The [changelog](../CHANGELOG.md) covers released features. The [roadmap](../ROADMAP.md) covers planned work.
 
 ## Current contracts
 

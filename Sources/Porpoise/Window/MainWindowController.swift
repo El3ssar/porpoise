@@ -28,9 +28,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     let leftStack = ThinSplitView()  // [navigator (Places | Folders), shelf]
     /// Sidebar host: translucent Desert-tinted material behind Places/Folders (Finder-style).
     let sidebar = NSView()
+    let sidebarSurface = DesignSurface()
     let sidebarMaterial = TintedMaterialView(material: .sidebar, tint: Theme.sidebarBackground, alpha: 0.70)
     let placesScroll = NSScrollView()
     let places = PlacesPanel()
+    let sidebarTrash = PlacesPanel(frame: .zero, isFooter: true)
     lazy var folders = FoldersPanel()
     let navigator = SidebarNavigator()
     lazy var information = InformationPanel()
@@ -167,16 +169,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
         leftStack.isVertical = false
         leftStack.dividerStyle = .thin
         sidebar.addSubview(sidebarMaterial)
+        sidebar.addSubview(sidebarSurface)
         sidebar.addSubview(leftStack)
+        sidebar.addSubview(navigator.compactPicker)
+        sidebar.addSubview(sidebarTrash)
+        sidebarTrash.delegate = self
+        places.footer = sidebarTrash
         sidebarMaterial.autoresizingMask = [.width, .height]
         leftStack.autoresizingMask = [.width, .height]
         hSplit.isVertical = true
+        vSplit.separatesPanels = true
         hSplit.dividerStyle = .thin
         hSplit.delegate = self
         outer.isVertical = true
         outer.dividerStyle = .thin
         outer.delegate = self
-        outer.dividerColorOverride = Theme.color(dark: NSColor.black.withAlphaComponent(0.35), light: NSColor.black.withAlphaComponent(0.12))
+        Theme.whenChanged(self) { [weak self] in
+            guard let self else { return }
+            outer.dividerColorOverride =
+                DesignStyle.current != nil
+                ? .clear : Theme.color(dark: NSColor.black.withAlphaComponent(0.35), light: NSColor.black.withAlphaComponent(0.12))
+            sidebarSurface.apply(to: sidebarMaterial)
+            root.needsLayout = true
+            mainColumn.needsLayout = true
+            centerColumn.needsLayout = true
+            tabBar.needsLayout = true
+            layoutSidebar()
+        }
         mainColumn.content = vSplit
         mainColumn.addSubview(vSplit)
         vSplit.isVertical = false
@@ -186,6 +205,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
         centerColumn.tabBar = tabBar
         centerColumn.host = tabHost
         centerColumn.addSubview(tabBar)
+        centerColumn.pathBar = toolbar.pathBar
+        centerColumn.addSubview(toolbar.pathBar)
         centerColumn.addSubview(tabHost)
         tabBar.delegate = self
         root.addSubview(toolbar)
@@ -352,6 +373,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
                 c.needsLayout = true
             }
         }
+        if changed("appearancePreferences"), !animatingPanels, !rebuildingPanels, !fittingPanels {
+            fitPanel(of: outer)
+            mainColumn.needsLayout = true
+        }
         tabBar.needsLayout = true
         layoutRoot()
         updateTabBar()
@@ -440,9 +465,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     func windowDidExitFullScreen(_ notification: Notification) { layoutRoot() }
     func windowDidBecomeKey(_ notification: Notification) {
         (window as? DolphinWindow)?.positionTrafficLights()
+        refreshSelectionAppearance()
+    }
+
+    private func refreshSelectionAppearance() {
+        places.needsDisplay = true
+        sidebarTrash.needsDisplay = true
         allContainers.forEach { $0.list.needsDisplay = true }
     }
-    func windowDidResignKey(_ notification: Notification) { allContainers.forEach { $0.list.needsDisplay = true } }
+    func windowDidResignKey(_ notification: Notification) { refreshSelectionAppearance() }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if tabs.count > 1 && Settings.shared.confirmCloseTabs {

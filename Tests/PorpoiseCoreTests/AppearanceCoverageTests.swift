@@ -233,21 +233,22 @@ struct AppearanceCoverageTests {
         #expect(p.theme(dark: false).name == "Breeze Light" && p.theme(dark: true).name == "Gruvbox")
     }
 
-    @Test func nativeThemeIsTheDefault() throws {
+    @Test func freshUsesGlassAndOldPreferencesKeepTheNativePalette() throws {
         let fresh = AppearancePreferences()
-        #expect(fresh.themeName == AppearanceTheme.systemName && fresh.usesSystemColors && fresh.iconTheme == "Native macOS")
-        // Saved settings from before the native theme keep what they chose; a file without the key gets the default.
+        #expect(fresh.designTheme == .glass && !fresh.usesSystemColors && fresh.iconTheme == "Native macOS")
+        // Saved settings from before the native theme keep what they chose; a file without the key gets the legacy default.
         let old = try JSONDecoder().decode(AppearancePreferences.self, from: Data(#"{"themeName":"Follow system"}"#.utf8))
         #expect(!old.usesSystemColors && old.theme(dark: true).name == "Breeze Dark")
-        #expect(try JSONDecoder().decode(AppearancePreferences.self, from: Data("{}".utf8)).usesSystemColors)
+        let classic = try JSONDecoder().decode(AppearancePreferences.self, from: Data("{}".utf8))
+        #expect(classic.usesSystemColors && classic.designTheme == nil)
         // Its portable stand-in: stock macOS colours, graphite (not navy) in dark, valid for export.
         for dark in [false, true] {
-            let theme = fresh.theme(dark: dark)
+            let theme = classic.theme(dark: dark)
             #expect(theme.name == AppearanceTheme.systemName && theme.isDark == dark)
             try theme.validate()
         }
-        #expect(fresh.theme(dark: true)[.viewBackground] == ThemeColor(30, 30, 30))
-        #expect(fresh.theme(dark: false)[.accent] == ThemeColor(0, 122, 255) && fresh.theme(dark: true)[.accent] == ThemeColor(10, 132, 255))
+        #expect(classic.theme(dark: true)[.viewBackground] == ThemeColor(30, 30, 30))
+        #expect(classic.theme(dark: false)[.accent] == ThemeColor(0, 122, 255) && classic.theme(dark: true)[.accent] == ThemeColor(10, 132, 255))
         // Not one of the palettes: the built-in list and its terminal schemes are unchanged.
         #expect(!AppearanceTheme.builtIns.contains { $0.name == AppearanceTheme.systemName })
     }

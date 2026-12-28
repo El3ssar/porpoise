@@ -51,6 +51,7 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
     private let alert = NSAlert()
     private let nameField = NSTextField()
     private let targetField = NSTextField()
+    private weak var createButton: NSButton?
     private let message = NSTextField(labelWithString: "")
     private static var active: NewItemDialog?
     private var knownNames: Set<String> = []
@@ -58,7 +59,7 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
     /// creates the item.
     private var named: (names: Set<String>, title: String, create: (String) -> Void)?
 
-    private init(kind: NewItemKind, folder: URL) {
+    init(kind: NewItemKind, folder: URL) {
         self.kind = kind
         self.folder = folder
         super.init()
@@ -84,32 +85,10 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
     }
 
     private func present(window: NSWindow?, done: @escaping (URL) -> Void) {
-        alert.messageText = kind == .folder ? "Create New Folder" : "Create \(kind.menuTitle.replacingOccurrences(of: "…", with: ""))"
-        alert.informativeText = kind == .folder ? "Create new folder in:\n\(named?.title ?? folder.path)" : "File name:"
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
-        alert.icon = Icons.shared.image(kind.icon, size: 64)
-        let hasTarget = kind == .link || kind == .urlLink
-        let v = NSView(frame: CGRect(x: 0, y: 0, width: 340, height: hasTarget ? 86 : 50))
         let existing = named?.names ?? knownNames
         var name = kind.defaultName
         if existing.contains(name) { name = FileFormat.suggestedName(for: name, existing: existing) }
         nameField.stringValue = name
-        nameField.frame = CGRect(x: 0, y: v.frame.height - 24, width: 340, height: 24)
-        nameField.delegate = self
-        message.frame = CGRect(x: 0, y: v.frame.height - 46, width: 340, height: 18)
-        message.font = Theme.smallFont
-        v.addSubview(nameField)
-        v.addSubview(message)
-        if hasTarget {
-            targetField.placeholderString = kind == .urlLink ? "https://…" : "Path to the target"
-            targetField.frame = CGRect(x: 0, y: 4, width: 340, height: 24)
-            targetField.delegate = self
-            v.addSubview(targetField)
-        }
-        alert.accessoryView = v
-        alert.window.initialFirstResponder = nameField
-        validate()
         let handler: (NSApplication.ModalResponse) -> Void = { [self] r in
             defer { NewItemDialog.active = nil }
             guard r == .alertFirstButtonReturn else { return }
@@ -128,7 +107,13 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
                 }
             }
         }
-        alert.runSheet(for: window, handler)
+        if kind == .folder, DesignStyle.current != nil, let window, window.isVisible {
+            let panel = folderPanel()
+            window.beginSheet(panel, completionHandler: handler)
+        } else {
+            configureAlert()
+            alert.runSheet(for: window, handler)
+        }
         // Select the name without extension.
         DispatchQueue.main.async { [self] in
             if let ed = nameField.currentEditor() {
@@ -137,6 +122,87 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
                 ed.selectedRange = NSRange(location: 0, length: ext.isEmpty || kind == .folder ? ns.length : ns.length - ext.count - 1)
             }
         }
+    }
+
+    private func configureAlert() {
+        alert.messageText = kind == .folder ? "Create New Folder" : "Create \(kind.menuTitle.replacingOccurrences(of: "…", with: ""))"
+        alert.informativeText = kind == .folder ? "Create new folder in:\n\(named?.title ?? folder.path)" : "File name:"
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        alert.icon = Icons.shared.image(kind.icon, size: 64)
+        let hasTarget = kind == .link || kind == .urlLink
+        let v = NSView(frame: CGRect(x: 0, y: 0, width: 340, height: hasTarget ? 86 : 50))
+        nameField.frame = CGRect(x: 0, y: v.frame.height - 24, width: 340, height: 24)
+        nameField.delegate = self
+        message.frame = CGRect(x: 0, y: v.frame.height - 46, width: 340, height: 18)
+        message.font = Theme.smallFont
+        v.addSubview(nameField)
+        v.addSubview(message)
+        if hasTarget {
+            targetField.placeholderString = kind == .urlLink ? "https://…" : "Path to the target"
+            targetField.frame = CGRect(x: 0, y: 4, width: 340, height: 24)
+            targetField.delegate = self
+            v.addSubview(targetField)
+        }
+        alert.accessoryView = v
+        alert.window.initialFirstResponder = nameField
+        createButton = alert.buttons.first
+        validate()
+    }
+
+    /// The folder panel uses the same validation, suggestion, and exclusive creation path as the standard prompt.
+    func folderPanel() -> EntryPanel {
+        let title = "Create New Folder"
+        let panel = EntryPanel(title: title)
+        let content = EntrySurface(frame: CGRect(x: 0, y: 0, width: 452, height: 222))
+        let heading = NSTextField(labelWithString: title)
+        heading.font = DesignStyle.font(size: Tokens.FontSize.title2 + 2, weight: .semibold)
+        heading.textColor = Theme.windowText
+        heading.frame = CGRect(x: 86, y: 179, width: 342, height: 26)
+        let folderImage = NSImageView(frame: CGRect(x: 24, y: 158, width: 46, height: 46))
+        folderImage.image = Icons.shared.image("folder", size: 46, folder: true, symbols: false)
+        folderImage.setAccessibilityElement(false)
+        let destination = named?.title ?? (folder.path as NSString).abbreviatingWithTildeInPath
+        let detail = NSTextField(labelWithString: "Create new folder in " + destination)
+        detail.font = Tokens.font(.body)
+        detail.textColor = Theme.windowTextInactive
+        detail.frame = CGRect(x: 86, y: 155, width: 342, height: 20)
+        detail.lineBreakMode = .byTruncatingMiddle
+        detail.toolTip = detail.stringValue
+        EntrySurface.style(nameField, label: "Folder name")
+        nameField.identifier = NSUserInterfaceItemIdentifier("folder-name")
+        nameField.delegate = self
+        nameField.frame = CGRect(x: 24, y: 104, width: 404, height: 31)
+        message.frame = CGRect(x: 24, y: 64, width: 404, height: 34)
+        message.font = Tokens.font(.callout)
+        message.maximumNumberOfLines = 2
+        message.lineBreakMode = .byWordWrapping
+        let cancel = EntryButton(title: "Cancel", target: self, action: #selector(cancelFolder(_:)))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.frame = CGRect(x: 233, y: 28, width: 88, height: 31)
+        let create = EntryButton(title: "Create", target: self, action: #selector(confirmFolder(_:)))
+        create.keyEquivalent = "\r"
+        create.frame = CGRect(x: 332, y: 28, width: 96, height: 31)
+        for child in [heading, folderImage, detail, nameField, message, cancel, create] as [NSView] { content.addSubview(child) }
+        panel.setContentSize(content.frame.size)
+        panel.contentView = content
+        panel.initialFirstResponder = nameField
+        panel.defaultButtonCell = create.cell as? NSButtonCell
+        createButton = create
+        validate()
+        Theme.dress(panel)
+        return panel
+    }
+
+    @objc private func confirmFolder(_ sender: NSButton) {
+        validate()
+        guard sender.isEnabled, let panel = sender.window else { return }
+        panel.sheetParent?.endSheet(panel, returnCode: .alertFirstButtonReturn)
+    }
+
+    @objc private func cancelFolder(_ sender: NSButton) {
+        guard let panel = sender.window else { return }
+        panel.sheetParent?.endSheet(panel, returnCode: .alertSecondButtonReturn)
     }
 
     private func showCreationError(_ error: Error, window: NSWindow?) {
@@ -202,7 +268,7 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
             let problem = Self.nameProblem(name, names: named.names, in: folder)
             message.stringValue = problem?.message ?? ""
             message.textColor = problem?.isError == true ? Theme.negativeText : Theme.neutralText
-            alert.buttons.first?.isEnabled = !name.isEmpty && problem?.isError != true
+            createButton?.isEnabled = !name.isEmpty && problem?.isError != true
             return
         }
         // The name it will have: "Link" is taken when "Link.webloc" is there.
@@ -217,6 +283,6 @@ final class NewItemDialog: NSObject, NSTextFieldDelegate {
         message.textColor = (res?.isError ?? false) ? Theme.negativeText : Theme.neutralText
         // Links need a target: an empty one would make a dangling symlink or an empty .webloc.
         let missingTarget = (kind == .link || kind == .urlLink) && targetField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
-        alert.buttons.first?.isEnabled = !(res?.isError ?? false) && !missingTarget
+        createButton?.isEnabled = !(res?.isError ?? false) && !missingTarget
     }
 }

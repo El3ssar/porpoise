@@ -185,7 +185,40 @@ struct DesktopGridGeometry {
     static func picture(for url: URL) -> NSImage? { pictures[url.standardizedFileURL.path] }
 }
 
-/// Placement only; drawing, labels, hover, selection, accessibility and transitions belong to ItemListView.
+extension ItemListView {
+    /// Only a live transparent desktop needs contrast against arbitrary wallpaper. An embedded grid
+    /// keeps the browser renderer, including when previewing a custom palette.
+    var onStyledDesktop: Bool { presentation.styled && (self as? DesktopGridView)?.onDesktop == true }
+
+    func drawDesktopIconBacking(in rect: CGRect) {
+        let radius = Tokens.Radius.card + 1
+        let backing = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        NSColor.black.withAlphaComponent(DesignStyle.opaque ? 1 : 0.30).setFill()
+        backing.fill()
+        NSColor.white.withAlphaComponent(Theme.increasedContrast ? 1 : 0.68).setStroke()
+        backing.lineWidth = Theme.increasedContrast ? 2 : 1
+        backing.stroke()
+    }
+
+    /// Keep the browser's text measurements for renaming, wrapped names and inline tags.
+    func prepareDesktopLabel(_ label: NSMutableAttributedString, width: CGFloat, selected: Bool, hidden: Bool) {
+        let range = NSRange(location: 0, length: label.length)
+        if !selected { label.addAttribute(.foregroundColor, value: NSColor.white.withAlphaComponent(hidden ? 0.65 : 1), range: range) }
+        if Settings.shared.labelFontName.isEmpty {
+            let face = DesignStyle.font(size: font.pointSize, weight: .semibold)
+            if (label.string as NSString).size(withAttributes: [.font: face]).width <= width {
+                label.addAttribute(.font, value: face, range: range)
+            }
+        }
+        let shadow = NSShadow()
+        shadow.shadowOffset = CGSize(width: 0, height: -1)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.94)
+        shadow.shadowBlurRadius = 4
+        shadow.set()
+    }
+}
+
+/// Placement belongs to the desktop. ItemListView still handles drawing, selection, accessibility and transitions.
 final class DesktopGridView: ItemListView {
     var scope = ""
     var corner = DesktopGridCorner.topRight
@@ -232,9 +265,18 @@ final class DesktopGridView: ItemListView {
     var isAnimating: Bool { transitionAnimator.isRunning }
 
     private func placeItems() -> NSSize {
+        var cell = iconsCellSize
+        if onStyledDesktop {
+            // Reserve breathing room for the label pill and icon edge without clipping multi-line
+            // names or metadata. Keep all custom label widths and scale up for large type.
+            cell.height = max(cell.height, iconSize + lineHeight + 3 * Self.pad + 15)
+            if Settings.shared.iconsLabelWidthIndex == 1 {
+                cell.width = max(iconSize + 4 * Self.pad + 12, 121 * max(1, font.pointSize / Tokens.FontSize.body))
+            }
+        }
         geometry = DesktopGridGeometry(
             viewport: NSSize(width: visibleWidth, height: visibleHeight), count: model.rows.count,
-            corner: corner, cellSize: iconsCellSize, inset: ItemListView.margin)
+            corner: corner, cellSize: cell, inset: ItemListView.margin)
         if snapsToGrid || freeOrigins.isEmpty {
             slots = geometry.slots(count: model.rows.count, preferred: preferred)
             baseFrames = slots.map { geometry.frame(for: $0) }

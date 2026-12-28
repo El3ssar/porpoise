@@ -89,6 +89,30 @@ import Testing
         }
     }
 
+    /// Reflow the actual selected page in both directions. A grouped column must never
+    /// impose its own minimum width on the window, or the compact layout cannot engage.
+    @Test(.isolatedSettings) func groupedSettingsReflowAtTheWindowBoundary() throws {
+        let w = SettingsWindowController(page: "General")
+        let window = try #require(w.window)
+        defer { window.close() }
+        let scroll = try #require(try scrolls(w).first?.1)
+        let doc = try #require(scroll.documentView as? SettingsFormDocument)
+        let heading = try #require(SettingsWindowController.heading("Show on startup", in: doc))
+        for width in [CGFloat(1200), window.contentMinSize.width, CGFloat(1200)] {
+            window.setContentSize(NSSize(width: width, height: 750))
+            window.contentView?.layoutSubtreeIfNeeded()
+            scroll.tile()
+            doc.layoutSubtreeIfNeeded()
+            let grouped = width == 1200
+            #expect(doc.groupedRows == grouped)
+            #expect(abs(doc.frame.width - scroll.contentView.bounds.width) < 1)
+            let parent = try #require(heading.superview)
+            let x = parent.convert(heading.alignmentRect(forFrame: heading.frame), to: doc).minX
+            let expected = grouped ? (doc.frame.width - 737) / 2 : Tokens.Space.xl
+            #expect(abs(x - expected) < 1)
+        }
+    }
+
     /// At the window's narrowest, every page's rows still end inside the 20-pt margin: nothing is cut on the right.
     @Test(.isolatedSettings) func everyPageFitsTheNarrowestWindow() throws {
         let w = SettingsWindowController()

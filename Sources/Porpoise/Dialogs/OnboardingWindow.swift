@@ -7,7 +7,7 @@ import PorpoiseServices
 /// first action on a system-owned item, App Management at the first app moved, Local Network at the first Network visit
 /// (see `SystemIntegration.FirstNeed`). All of them are listed in Porpoise › Permissions. The welcome step also offers
 /// the two choices a newcomer can't find later without knowing where to look: the key set and the default file browser.
-final class OnboardingWindowController: SecondaryWindowController {
+final class OnboardingWindowController: SecondaryWindowController, NSPopoverDelegate {
     static var shared: OnboardingWindowController?
     /// Set once the welcome has been seen (finished, skipped or closed): Porpoise asks in context from then on.
     /// Kept from the earlier four-page assistant, so whoever finished that isn't welcomed again.
@@ -42,9 +42,15 @@ final class OnboardingWindowController: SecondaryWindowController {
     private(set) var step: Step = .welcome
     private var timer: Timer?
     private let pages = NSView()
-    let primary = NSButton(title: "", target: nil, action: nil)
-    let secondary = NSButton(title: "", target: nil, action: nil)
-    let back = NSButton(title: "Back", target: nil, action: nil)
+    private let iconImage: NSImage
+    private let backdrop = OnboardingBackdrop()
+    private var browserPopover: NSPopover?
+    private weak var browserButton: NSButton?
+    private var compact: Bool { DesignStyle.option("onboarding", "detailed") == "compact" }
+    private static let compactSize = NSSize(width: 600, height: 498)
+    let primary = OnboardingButton(title: "", target: nil, action: nil)
+    let secondary = OnboardingButton(title: "", target: nil, action: nil)
+    let back = OnboardingButton(title: "Back", target: nil, action: nil)
     let dots = NSStackView()
     // Welcome page choices.
     let keySet = NSSegmentedControl()
@@ -68,7 +74,8 @@ final class OnboardingWindowController: SecondaryWindowController {
     /// The column text and steps are set in, centred.
     static let column: CGFloat = 480
 
-    init() {
+    init(applicationIcon: NSImage? = nil) {
+        iconImage = applicationIcon ?? NSApp.applicationIconImage
         let w = NSWindow(
             contentRect: CGRect(origin: .zero, size: Self.size), styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: false)
@@ -79,6 +86,10 @@ final class OnboardingWindowController: SecondaryWindowController {
         w.isReleasedWhenClosed = false
         super.init(window: w)
         buildChrome()
+        Theme.whenChanged(self) { [weak self] in
+            guard let self, !self.pages.subviews.isEmpty else { return }
+            self.go(to: self.step)
+        }
         // Closed with the close button (standalone): seen, as with Not Now.
         observers.append(
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
@@ -94,7 +105,7 @@ final class OnboardingWindowController: SecondaryWindowController {
     private var observers: [NSObjectProtocol] = []
 
     required init?(coder: NSCoder) { fatalError() }
-    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    deinit { timer?.invalidate(); observers.forEach(NotificationCenter.default.removeObserver) }
 
     // MARK: Layout
 
@@ -105,6 +116,10 @@ final class OnboardingWindowController: SecondaryWindowController {
         bg.frame = content.bounds
         bg.autoresizingMask = [.width, .height]
         content.addSubview(bg)
+        backdrop.frame = content.bounds
+        backdrop.autoresizingMask = [.width, .height]
+        backdrop.material = bg
+        content.addSubview(backdrop)
         pages.frame = CGRect(x: 0, y: Self.pagesBottom, width: Self.size.width, height: Self.size.height - Self.pagesBottom)
         content.addSubview(pages)
         primary.bezelStyle = .rounded
@@ -160,11 +175,25 @@ final class OnboardingWindowController: SecondaryWindowController {
     }
 
     func go(to s: Step) {
+        browserPopover?.close()
+        browserPopover = nil
+        primary.setAccessibilityHelp(nil)
         step = s
         displayedGrant = nil
         pages.subviews.forEach { $0.removeFromSuperview() }
         timer?.invalidate()
         timer = nil
+        let size = compact ? Self.compactSize : Self.size
+        if window?.contentView?.bounds.size != size { window?.setContentSize(size) }
+        backdrop.isHidden = !compact
+        backdrop.material?.isHidden = compact
+        dots.isHidden = compact
+        if compact {
+            pages.frame = CGRect(x: 0, y: 74, width: size.width, height: size.height - 74)
+            compactPage()
+            return
+        }
+        pages.frame = CGRect(x: 0, y: Self.pagesBottom, width: size.width, height: size.height - Self.pagesBottom)
         switch s {
         case .welcome: buildWelcome()
         case .fullDisk: buildFullDisk()
@@ -199,7 +228,7 @@ final class OnboardingWindowController: SecondaryWindowController {
     // MARK: Pages
 
     private func buildWelcome() {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
+        let icon = NSImageView(image: iconImage)
         icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
         anchored([
@@ -222,6 +251,23 @@ final class OnboardingWindowController: SecondaryWindowController {
     private func choices() -> NSView {
         let caption = NSTextField(labelWithString: "Keyboard shortcuts:")
         caption.font = .systemFont(ofSize: Tokens.FontSize.body)
+        configureChoices()
+        let browser = FormBuilder()
+        Self.defaultFileBrowser(browser, integration: SystemIntegration.browser)
+        browser.stack.removeFromSuperview()
+        browser.stack.edgeInsets = .init(top: 0, left: 0, bottom: 0, right: 0)
+        browser.stack.widthAnchor.constraint(equalToConstant: Self.column).isActive = true
+        let keys = NSStackView(views: [caption, keySet])
+        keys.spacing = Tokens.Space.s
+        let stack = NSStackView(views: [keys, keySetHint, browser.stack])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = Tokens.Space.s
+        stack.setCustomSpacing(Tokens.Space.l, after: keySetHint)
+        return stack
+    }
+
+    private func configureChoices() {
         keySet.segmentCount = ShortcutKeySet.allCases.count
         for (i, set) in ShortcutKeySet.allCases.enumerated() { keySet.setLabel(set.title, forSegment: i) }
         keySet.trackingMode = .selectOne
@@ -232,22 +278,9 @@ final class OnboardingWindowController: SecondaryWindowController {
         keySetHint.font = .systemFont(ofSize: Tokens.FontSize.callout)
         keySetHint.textColor = .secondaryLabelColor
         updateKeySetHint()
-        let browser = FormBuilder()
-        Self.defaultFileBrowser(browser, integration: SystemIntegration.browser)
-        browser.stack.removeFromSuperview()
-        browser.stack.edgeInsets = .init(top: 0, left: 0, bottom: 0, right: 0)
-        browser.stack.widthAnchor.constraint(equalToConstant: Self.column).isActive = true
         defaultBrowser.target = self
         defaultBrowser.action = #selector(defaultBrowserChanged(_:))
         defaultBrowser.state = Self.isDefaultBrowser() ? .on : .off
-        let keys = NSStackView(views: [caption, keySet])
-        keys.spacing = Tokens.Space.s
-        let stack = NSStackView(views: [keys, keySetHint, browser.stack])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = Tokens.Space.s
-        stack.setCustomSpacing(Tokens.Space.l, after: keySetHint)
-        return stack
     }
 
     static func defaultFileBrowser(_ form: FormBuilder, integration: BrowserIntegration) {
@@ -265,6 +298,8 @@ final class OnboardingWindowController: SecondaryWindowController {
         guard let set = ShortcutKeySet.allCases[safe: sender.selectedSegment] else { return }
         Settings.shared.shortcutKeySet = set
         updateKeySetHint()
+        keySet.toolTip = keySetHint.stringValue
+        keySet.setAccessibilityHelp(keySetHint.stringValue)
     }
 
     @objc func defaultBrowserChanged(_ sender: NSButton) {
@@ -322,7 +357,12 @@ final class OnboardingWindowController: SecondaryWindowController {
         anchored(views, spacing: Tokens.Space.xl)
         secondary.title = granted ? "" : "Not Now"
         primary.title = granted ? "Start Using Porpoise" : "Open System Settings"
-        if !granted { timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkAccess() } }
+        watchAccess(access)
+    }
+
+    private func watchAccess(_ access: Access) {
+        displayedGrant = access
+        if access != .ready { timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.checkAccess() } }
         showAccess(access)
     }
 
@@ -347,6 +387,124 @@ final class OnboardingWindowController: SecondaryWindowController {
         return row
     }
 
+    // MARK: Compact presentation
+
+    /// The compact page uses the same step, permission check and command handlers as the detailed page.
+    private func compactPage() {
+        let size = Self.compactSize
+        let page = OnboardingPage(frame: pages.bounds)
+        pages.addSubview(page)
+        let welcome = step == .welcome
+        let access: Access? = welcome ? nil : Self.diskAccess()
+        let granted = access == .ready
+        if let access { watchAccess(access) }
+        let tile = AppDragTile(frame: CGRect(x: 251, y: 40, width: 98, height: 98))
+        tile.image = iconImage
+        tile.canDrag = access == .off
+        page.addSubview(tile)
+        let heading = welcome ? "Welcome to Porpoise" : granted ? "Full Disk Access" : "Choose what Porpoise can access"
+        let headingView = page.line(heading, 163, point: 24, weight: .bold, color: Theme.windowText)
+        headingView.setAccessibilityElement(true)
+        headingView.setAccessibilityLabel("\(heading), Step \(step.rawValue+1) of \(Step.allCases.count)")
+        secondary.title = granted ? "" : "Skip"
+        primary.title = welcome ? "Continue" : granted ? "Start Using Porpoise" : "Open System Settings"
+        if welcome {
+            page.line("Browse two folders side by side, open a terminal here,", 204, point: 14)
+            page.line("or connect a server or cloud drive.", 224, point: 14)
+            configureChoices()
+            let choices = OnboardingChoices(frame: CGRect(x: 40, y: 259, width: 520, height: 104))
+            page.addSubview(choices)
+            choices.line("Keyboard shortcuts", 27, left: 20, weight: .medium, color: Theme.windowText)
+            keySet.translatesAutoresizingMaskIntoConstraints = true
+            keySet.segmentStyle = .rounded
+            keySet.setLabel("Mac", forSegment: 0)
+            keySet.toolTip = keySetHint.stringValue
+            keySet.setAccessibilityHelp(keySetHint.stringValue)
+            keySet.frame = CGRect(x: 294, y: 12, width: 205, height: 30)
+            choices.addSubview(keySet)
+            let roles = NSButton(title: defaultBrowser.title, target: self, action: #selector(showBrowserRoles(_:)))
+            roles.isBordered = false
+            roles.imagePosition = .imageLeading
+            roles.imageHugsTitle = true
+            roles.alignment = .left
+            roles.font = Theme.font
+            if roles.intrinsicContentSize.width > 452 {
+                let font = Theme.font
+                roles.font = NSFontManager.shared.convert(font, toSize: floor(font.pointSize * 452 / roles.intrinsicContentSize.width))
+            }
+            roles.contentTintColor = Theme.windowText
+            roles.identifier = .init("onboarding-browser-roles")
+            roles.toolTip = "Choose which files, folders and disks open in Porpoise"
+            roles.setAccessibilityHelp(roles.toolTip)
+            roles.frame = CGRect(x: 20, y: 63, width: 485, height: 30)
+            browserButton = roles
+            refreshBrowserButton()
+            choices.addSubview(roles)
+            page.line("You can change these later in Settings.", 388, point: 12)
+        } else if let access {
+            page.line("Full Disk Access lets Porpoise read protected folders, including other apps’ data.", 203)
+            page.line("You can use Porpoise without it.", 223)
+            if !granted {
+                let middle =
+                    access == .off
+                    ? "Switch on Porpoise. If it’s missing, drag the app icon to the list." : "Check that Porpoise Helper is switched on."
+                let steps = ["Open System Settings and find Full Disk Access.", middle, "Return to Porpoise to check access."]
+                for (i, text) in steps.enumerated() {
+                    let y = CGFloat(270 + i * 43)
+                    let badge = OnboardingStepBadge(frame: CGRect(x: 57, y: y - 12, width: 24, height: 24))
+                    badge.line(String(i + 1), 12, point: 12, weight: .semibold, color: Theme.accent)
+                    page.addSubview(badge)
+                    page.line(text, y, left: 96, color: Theme.windowText)
+                }
+            }
+            if access != .off {
+                page.line(statusText.stringValue, granted ? 289 : 396, weight: .medium, color: granted ? Theme.success : Theme.windowText)
+            } else {
+                primary.setAccessibilityHelp(statusText.stringValue)
+            }
+            if granted { page.line("Manage access in Porpoise › Permissions.", 329) }
+        }
+        let bottom: CGFloat = 29
+        let width = primary.compactWidth(minimum: welcome ? 117 : 179)
+        let skipWidth = secondary.compactWidth(minimum: welcome ? 80 : 72)
+        let height = max(
+            31, ceil(max(primary.compactTextSize.height, secondary.compactTextSize.height, back.compactTextSize.height)) + Tokens.Space.s)
+        primary.frame = CGRect(x: size.width - 30 - width, y: bottom, width: width, height: height)
+        secondary.frame = CGRect(x: welcome ? 30 : primary.frame.minX - 10 - skipWidth, y: bottom, width: skipWidth, height: height)
+        back.frame = CGRect(x: 30, y: bottom, width: back.compactWidth(minimum: 77), height: height)
+        secondary.isHidden = granted
+        back.isHidden = welcome
+    }
+
+    /// The shortcut to the per-role picker must never switch all three handlers implicitly.
+    @objc private func showBrowserRoles(_ sender: NSButton) {
+        let browser = FormBuilder()
+        Self.defaultFileBrowser(browser, integration: SystemIntegration.browser)
+        let panel = NSPopover()
+        let controller = NSViewController()
+        controller.view = browser.view
+        panel.contentViewController = controller
+        panel.contentSize = browser.view.fittingSize
+        panel.behavior = .transient
+        panel.delegate = self
+        browserPopover = panel
+        panel.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let panel = notification.object as? NSPopover, panel === browserPopover else { return }
+        browserPopover = nil
+        refreshBrowserButton()
+    }
+
+    private func refreshBrowserButton() {
+        guard let browserButton else { return }
+        let enabled = Self.isDefaultBrowser()
+        browserButton.image = NSImage(systemSymbolName: enabled ? "checkmark.square" : "square", accessibilityDescription: nil)
+        browserButton.setAccessibilityValue(enabled ? 1 : 0)
+        browserButton.setAccessibilityValueDescription(enabled ? "Reveal in Porpoise is on" : "Reveal in Porpoise is off")
+    }
+
     // MARK: Actions
 
     /// Porpoise's own switch, and the helper's when it's installed (it does the work on system-owned items).
@@ -359,6 +517,7 @@ final class OnboardingWindowController: SecondaryWindowController {
     }
 
     func checkAccess() {
+        if step == .welcome { refreshBrowserButton(); return }
         guard step == .fullDisk, let displayedGrant, displayedGrant != Self.diskAccess() else { return }
         // Refresh in place without taking focus away from System Settings.
         go(to: .fullDisk)
@@ -400,6 +559,8 @@ final class OnboardingWindowController: SecondaryWindowController {
         finished = true
         timer?.invalidate()
         timer = nil
+        browserPopover?.close()
+        browserPopover = nil
         displayedGrant = nil
         Settings.store.set(true, forKey: Self.doneKey)
         if let w = window, !closing {
@@ -434,12 +595,15 @@ private final class AppDragTile: NSView, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var icon: NSImage { NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath) }
+    var image: NSImage?
+    var canDrag = true { didSet { toolTip = canDrag ? "Drag Porpoise into the list" : nil } }
+    private var icon: NSImage { image ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath) }
 
     override func draw(_ dirtyRect: NSRect) { icon.draw(in: bounds) }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func resetCursorRects() { if canDrag { addCursorRect(bounds, cursor: .openHand) } }
 
     override func mouseDown(with event: NSEvent) {
+        guard canDrag else { return }
         let item = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL)
         item.setDraggingFrame(bounds, contents: icon)
         beginDraggingSession(with: [item], event: event, source: self)

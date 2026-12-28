@@ -4,12 +4,17 @@ import PorpoiseServices
 
 /// Panel split view with a thin, Breeze-colored divider.
 final class ThinSplitView: NSSplitView {
+    var separatesPanels = false
     var dividerColorOverride: NSColor?
-    override var dividerColor: NSColor { dividerColorOverride ?? Theme.frame }
-    override var dividerThickness: CGFloat { 1 }
+    override var dividerColor: NSColor { separatesPanels && DesignStyle.current != nil ? .clear : (dividerColorOverride ?? Theme.frame) }
+    override var dividerThickness: CGFloat { separatesPanels ? DesignStyle.metric("gutter", 1) : 1 }
 }
 
 final class DolphinWindow: NSWindow {
+    #if PORPOISE_TEST_HOOKS
+    var simulatesKeyWindow = false
+    override var isKeyWindow: Bool { simulatesKeyWindow || super.isKeyWindow }
+    #endif
     /// Traffic-light placement of a macOS 26 window with a unified toolbar.
     private static let trafficLightsLeft: CGFloat = 16
     private static let trafficLightsSpacing: CGFloat = 20
@@ -76,6 +81,7 @@ final class DolphinWindow: NSWindow {
 /// Tab bar (when shown) on top of the current tab's views.
 final class CenterColumnView: NSView {
     weak var tabBar: TabBarView?
+    weak var pathBar: NSView?
     weak var host: NSView?
     override var isFlipped: Bool { true }
     override func layout() {
@@ -84,6 +90,12 @@ final class CenterColumnView: NSView {
         if let t = tabBar, !t.isHidden {
             t.frame = CGRect(x: 0, y: 0, width: bounds.width, height: TabBarView.height)
             y = TabBarView.height
+        }
+        if let pathBar {
+            let height = DesignStyle.option("navigation", "inline") == "separate" ? DesignStyle.metric("pathHeight", 51) : 0
+            pathBar.isHidden = height == 0
+            pathBar.frame = CGRect(x: 0, y: y, width: bounds.width, height: height)
+            y += height
         }
         guard let host else { return }
         host.frame = CGRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y))
@@ -99,20 +111,56 @@ final class MainColumnView: NSView {
     override func layout() {
         super.layout()
         let th = Theme.toolbarHeight
-        content?.frame = CGRect(x: 0, y: th, width: bounds.width, height: max(0, bounds.height - th))
+        let gap = DesignStyle.metric("gutter", 0)
+        let start = (superview as? NSSplitView)?.arrangedSubviews.first === self ? gap : 0
+        content?.frame = CGRect(
+            x: start, y: th, width: max(0, bounds.width - start - DesignStyle.metric("windowInset", 0)),
+            height: max(0, bounds.height - th - DesignStyle.metric("windowInset", 0)))
     }
 }
 
 /// The root view: toolbar, tab bar, panels and tab content (flipped, laid out manually).
 final class RootView: NSView {
     weak var controller: MainWindowController?
+    let sheetShade = SheetShade()
     override var isFlipped: Bool { true }
     override func layout() {
         super.layout()
         controller?.layoutRoot()
     }
     override func draw(_ dirty: NSRect) {
-        Theme.windowBackground.setFill()
-        dirty.fill()
+        DesignStyle.drawBackdrop(in: bounds)
+    }
+}
+
+/// The sheet retains the native keyboard loop, hit testing and animation. Only the parent is shaded.
+final class SheetShade: NSView {
+    enum Role: String { case scrim, panelScrim, previewScrim }
+    var role: Role = .scrim
+    func show(on root: RootView) {
+        frame = root.bounds
+        autoresizingMask = [.width, .height]
+        setAccessibilityElement(false)
+        root.addSubview(self, positioned: .above, relativeTo: nil)
+        needsDisplay = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirty: NSRect) {
+        guard let variant = DesignStyle.variant, !DesignStyle.opaque,
+            let color = variant.colors[role.rawValue], let opacity = variant.opacity[role.rawValue]
+        else { return }
+        DesignStyle.color(color).withAlphaComponent(opacity).setFill()
+        bounds.intersection(dirty).fill()
+    }
+}
+
+extension MainWindowController {
+    func windowWillBeginSheet(_ notification: Notification) {
+        root.sheetShade.show(on: root)
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        root.sheetShade.removeFromSuperview()
     }
 }

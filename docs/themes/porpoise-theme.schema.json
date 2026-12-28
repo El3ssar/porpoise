@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Porpoise theme",
+  "description": "A version 2 design or a Classic palette. Porpoise checks installed parents, byte limits and the resolved design on import.",
+  "oneOf": [{"$ref": "#/$defs/design"}, {"$ref": "#/$defs/palette"}],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001F\\u007F-\\u009F]+$"
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#?[a-fA-F0-9]{6}(?![\\s\\S])",
+      "description": "Six hexadecimal sRGB digits. Export uses #RRGGBB."
+    },
+    "identifier": {"type": "string", "pattern": "^[a-zA-Z0-9._-]{1,80}(?![\\s\\S])"},
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windowInset": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "default": 10,
+          "description": "Outer margin around the workspace"
+        },
+        "gutter": {"type": "number", "minimum": 0, "maximum": 24, "default": 8, "description": "Space between surfaces"},
+        "paneRadius": {"type": "number", "minimum": 0, "maximum": 32, "default": 15, "description": "Browser pane corner radius"},
+        "sidebarRadius": {"type": "number", "minimum": 0, "maximum": 40, "default": 23, "description": "Sidebar corner radius"},
+        "sidebarWidth": {"type": "number", "minimum": 160, "maximum": 300, "default": 210, "description": "Preferred sidebar width"},
+        "sidebarSelectionRadius": {"type": "number", "minimum": 0, "maximum": 24, "default": 14, "description": "Sidebar selection corner radius"},
+        "sidebarRowHeight": {"type": "number", "minimum": 26, "maximum": 46, "default": 32, "description": "Base height of a sidebar row"},
+        "tabHeight": {"type": "number", "minimum": 30, "maximum": 48, "default": 35, "description": "Tab height"},
+        "tabRadius": {"type": "number", "minimum": 0, "maximum": 24, "default": 14, "description": "Tab corner radius"},
+        "controlHeight": {"type": "number", "minimum": 28, "maximum": 44, "default": 36, "description": "Toolbar control height"},
+        "controlRadius": {"type": "number", "minimum": 0, "maximum": 24, "default": 18, "description": "Toolbar control radius"},
+        "toolbarHeight": {"type": "number", "minimum": 48, "maximum": 76, "default": 62, "description": "Main toolbar height"},
+        "pathHeight": {"type": "number", "minimum": 42, "maximum": 64, "default": 51, "description": "Height of a separate path bar"},
+        "splitGap": {"type": "number", "minimum": 1, "maximum": 19, "default": 9, "description": "Gap between split panes"},
+        "contextMenuWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 420,
+          "default": 270,
+          "description": "Minimum width of a context menu. Zero leaves sizing to AppKit"
+        },
+        "density": {"type": "number", "minimum": 0.8, "maximum": 1.5, "default": 1, "description": "Row scale, where 1 is 100%"},
+        "rowHeight": {"type": "number", "minimum": 24, "maximum": 52, "default": 35, "description": "Base height of a Details row"},
+        "splitRowHeight": {
+          "type": "number",
+          "minimum": 24,
+          "maximum": 52,
+          "default": 27,
+          "description": "Base height of a compact Details row"
+        },
+        "rowRadius": {"type": "number", "minimum": 0, "maximum": 20, "default": 8, "description": "Row selection corner radius"},
+        "rowInset": {"type": "number", "minimum": 4, "maximum": 24, "default": 14, "description": "Horizontal content inset"},
+        "rowTop": {"type": "number", "minimum": 0, "maximum": 10, "default": 5, "description": "Gap below the column header"},
+        "rowIconSize": {"type": "number", "minimum": 16, "maximum": 32, "default": 26, "description": "Normal row icon size"},
+        "splitRowIconSize": {"type": "number", "minimum": 16, "maximum": 32, "default": 22, "description": "Compact row icon size"},
+        "nameGap": {"type": "number", "minimum": 4, "maximum": 20, "default": 11, "description": "Space between icon and filename"},
+        "compactListWidth": {
+          "type": "number",
+          "minimum": 480,
+          "maximum": 800,
+          "default": 600,
+          "description": "Pane width threshold for compact rows"
+        },
+        "dateWidth": {"type": "number", "minimum": 120, "maximum": 240, "default": 204, "description": "Preferred date column width"},
+        "kindWidth": {"type": "number", "minimum": 90, "maximum": 210, "default": 170, "description": "Preferred kind column width"},
+        "sizeWidth": {"type": "number", "minimum": 75, "maximum": 150, "default": 107, "description": "Preferred size column width"},
+        "headerHeight": {"type": "number", "minimum": 24, "maximum": 42, "default": 28, "description": "Column header height"},
+        "statusHeight": {"type": "number", "minimum": 24, "maximum": 48, "default": 35, "description": "Status bar height"},
+        "columnWidth": {
+          "type": "number",
+          "minimum": 160,
+          "maximum": 320,
+          "default": 218,
+          "description": "Browser column width in Columns view"
+        },
+        "columnHeight": {"type": "number", "minimum": 28, "maximum": 56, "default": 34, "description": "Row height in Columns view"},
+        "columnIconSize": {"type": "number", "minimum": 16, "maximum": 28, "default": 22, "description": "Icon size in Columns view"},
+        "columnPreviewWidth": {
+          "type": "number",
+          "minimum": 200,
+          "maximum": 440,
+          "default": 324,
+          "description": "Preview width in Columns view"
+        },
+        "fontSize": {"type": "number", "minimum": 11, "maximum": 18, "default": 13, "description": "Standard interface text size"},
+        "rowTextSize": {"type": "number", "minimum": 11, "maximum": 18, "default": 13.6, "description": "Filename text size"},
+        "metadataSize": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 16,
+          "default": 12.5,
+          "description": "Secondary file information size"
+        },
+        "headerTextSize": {"type": "number", "minimum": 10, "maximum": 16, "default": 12, "description": "Column title size"},
+        "settingsSidebarWidth": {"type": "number", "minimum": 180, "maximum": 260, "default": 228, "description": "Navigation width in Settings"},
+        "settingsFormWidth": {"type": "number", "minimum": 600, "maximum": 900, "default": 737, "description": "Grouped form width"},
+        "settingsRowHeight": {"type": "number", "minimum": 36, "maximum": 54, "default": 44, "description": "Grouped row height"},
+        "settingsGroupRadius": {"type": "number", "minimum": 0, "maximum": 24, "default": 13, "description": "Grouped form corner radius"},
+        "terminalHeaderHeight": {"type": "number", "minimum": 28, "maximum": 52, "default": 36, "description": "Terminal header height"},
+        "terminalLineSpacing": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1.6,
+          "default": 1.35,
+          "description": "Terminal line height multiplier"
+        },
+        "backdropAngle": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360,
+          "default": 22,
+          "description": "Window gradient angle in degrees"
+        },
+        "selectionAngle": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360,
+          "default": 90,
+          "description": "Selection gradient angle in degrees"
+        },
+        "shadowBlur": {"type": "number", "minimum": 0, "maximum": 24, "default": 4, "description": "Shadow softness"},
+        "shadowOffset": {"type": "number", "minimum": 0, "maximum": 8, "default": 1, "description": "Vertical shadow displacement"},
+        "borderWidth": {"type": "number", "minimum": 0, "maximum": 3, "default": 0.65, "description": "Stroke thickness"},
+        "blur": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "default": 0,
+          "description": "Background blur on frosted sidebar surfaces"
+        },
+        "radius.xsmall": {"type": "number", "minimum": 0, "maximum": 32, "default": 2, "description": "Smallest corners"},
+        "radius.small": {"type": "number", "minimum": 0, "maximum": 32, "default": 4, "description": "Small controls"},
+        "radius.row": {"type": "number", "minimum": 0, "maximum": 32, "default": 6, "description": "Shared row styling"},
+        "radius.medium": {"type": "number", "minimum": 0, "maximum": 32, "default": 8, "description": "Medium controls"},
+        "radius.card": {"type": "number", "minimum": 0, "maximum": 32, "default": 10, "description": "Cards"},
+        "radius.sheet": {"type": "number", "minimum": 0, "maximum": 32, "default": 14, "description": "Sheet content"},
+        "spacing.xxs": {"type": "number", "minimum": 1, "maximum": 4, "default": 2, "description": "Tiny gaps between related details"},
+        "spacing.xs": {"type": "number", "minimum": 2, "maximum": 8, "default": 4, "description": "Padding inside tight controls"},
+        "spacing.s": {"type": "number", "minimum": 4, "maximum": 16, "default": 8, "description": "Gaps between related controls"},
+        "spacing.m": {"type": "number", "minimum": 6, "maximum": 24, "default": 12, "description": "Rows of a form"},
+        "spacing.l": {"type": "number", "minimum": 8, "maximum": 32, "default": 16, "description": "Padding inside a group"},
+        "spacing.xl": {"type": "number", "minimum": 10, "maximum": 40, "default": 20, "description": "Window content margins"},
+        "spacing.xxl": {"type": "number", "minimum": 12, "maximum": 48, "default": 24, "description": "Gap before a button row"},
+        "spacing.xxxl": {"type": "number", "minimum": 16, "maximum": 64, "default": 32, "description": "Large empty states and setup"},
+        "motion": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 2,
+          "default": 1,
+          "description": "Duration multiplier, where 1 is 100%"
+        },
+        "duration.glide": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.3, "description": "Items changing position"},
+        "duration.searchResults": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.45, "description": "Search results appearing"},
+        "duration.remote": {
+          "type": "number",
+          "minimum": 0.02,
+          "maximum": 3,
+          "default": 0.35,
+          "description": "Changes from another location"
+        },
+        "duration.flight": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.42, "description": "Items moving between panes"},
+        "duration.splitOpen": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.28, "description": "Open a split"},
+        "duration.splitClose": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.24, "description": "Close a split"},
+        "duration.splitReset": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.2, "description": "Recenter a split divider"},
+        "duration.panelOpen": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.22, "description": "Show a panel"},
+        "duration.panelClose": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.18, "description": "Hide a panel"},
+        "duration.fold": {
+          "type": "number",
+          "minimum": 0.02,
+          "maximum": 3,
+          "default": 0.24,
+          "description": "Collapse or expand a sidebar section"
+        },
+        "duration.scroll": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.22, "description": "Scroll to a new column"},
+        "duration.zoomStep": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.16, "description": "One zoom step"},
+        "duration.appsGlide": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.34, "description": "Applications grid reflow"},
+        "duration.fade": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.18, "description": "Show or hide a control"},
+        "duration.previewZoom": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.16, "description": "Quick preview zoom"},
+        "duration.progress": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.16, "description": "Progress bar interpolation"},
+        "duration.indeterminate": {
+          "type": "number",
+          "minimum": 0.02,
+          "maximum": 3,
+          "default": 1.2,
+          "description": "One sweep of an indeterminate bar"
+        },
+        "duration.hoverIn": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.085, "description": "Enter a hover state"},
+        "duration.hoverOut": {"type": "number", "minimum": 0.02, "maximum": 3, "default": 0.14, "description": "Leave a hover state"}
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "navigation": {"type": "string", "enum": ["inline", "separate"], "default": "separate", "description": "Path bar placement"},
+        "sidebarPicker": {"type": "string", "enum": ["compact", "segmented"], "default": "compact", "description": "Sidebar switcher"},
+        "sidebarIcons": {"type": "string", "enum": ["files", "symbols"], "default": "symbols", "description": "Sidebar icon source"},
+        "controls": {"type": "string", "enum": ["flat", "frost", "native"], "default": "frost", "description": "Control treatment"},
+        "tabs": {
+          "type": "string",
+          "enum": ["capsule", "document", "underline"],
+          "default": "capsule",
+          "description": "Tab treatment"
+        },
+        "selection": {
+          "type": "string",
+          "enum": ["gradient", "outline", "solid"],
+          "default": "gradient",
+          "description": "Selected items"
+        },
+        "rows": {"type": "string", "enum": ["plain", "striped"], "default": "plain", "description": "File list backgrounds"},
+        "detailColumns": {
+          "type": "string",
+          "enum": ["adaptive", "standard"],
+          "default": "adaptive",
+          "description": "Details column sizing"
+        },
+        "status": {"type": "string", "enum": ["minimal", "standard"], "default": "minimal", "description": "Status bar content"},
+        "font": {
+          "type": "string",
+          "enum": ["monospaced", "rounded", "serif", "system"],
+          "default": "system",
+          "description": "Interface type style"
+        },
+        "material": {
+          "type": "string",
+          "enum": ["frost", "header", "opaque", "sidebar"],
+          "default": "frost",
+          "description": "Surface treatment"
+        },
+        "backdrop": {"type": "string", "enum": ["gradient", "solid"], "default": "gradient", "description": "Window background"},
+        "settingsNavigation": {
+          "type": "string",
+          "enum": ["sidebar", "toolbar"],
+          "default": "sidebar",
+          "description": "Settings page navigation"
+        },
+        "settingsForm": {"type": "string", "enum": ["columns", "grouped"], "default": "grouped", "description": "Settings form layout"},
+        "onboarding": {"type": "string", "enum": ["compact", "detailed"], "default": "compact", "description": "Setup layout"}
+      }
+    },
+    "symbols": {
+      "type": "object",
+      "maxProperties": 256,
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {"$ref": "#/$defs/identifier"},
+      "description": "Porpoise icon roles mapped to SF Symbol names."
+    },
+    "lightSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "x": {"type": "number", "minimum": 0, "maximum": 1},
+        "y": {"type": "number", "minimum": 0, "maximum": 1},
+        "radius": {"type": "number", "minimum": 0.01, "maximum": 2},
+        "alpha": {"type": "number", "minimum": 0, "maximum": 1},
+        "color": {"$ref": "#/$defs/color"}
+      },
+      "required": ["x", "y", "radius", "alpha", "color"]
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accent": {"$ref": "#/$defs/color"},
+        "alternateRow": {"$ref": "#/$defs/color"},
+        "border": {"$ref": "#/$defs/color"},
+        "folderTint": {"$ref": "#/$defs/color"},
+        "frost": {"$ref": "#/$defs/color"},
+        "hover": {"$ref": "#/$defs/color"},
+        "panel": {"$ref": "#/$defs/color"},
+        "panelScrim": {"$ref": "#/$defs/color"},
+        "previewScrim": {"$ref": "#/$defs/color"},
+        "scrim": {"$ref": "#/$defs/color"},
+        "secondaryText": {"$ref": "#/$defs/color"},
+        "selection": {"$ref": "#/$defs/color"},
+        "selectionText": {"$ref": "#/$defs/color"},
+        "shadow": {"$ref": "#/$defs/color"},
+        "sidebar": {"$ref": "#/$defs/color"},
+        "text": {"$ref": "#/$defs/color"},
+        "viewBackground": {"$ref": "#/$defs/color"},
+        "windowBackground": {"$ref": "#/$defs/color"}
+      }
+    },
+    "opacity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "border": {"type": "number", "minimum": 0, "maximum": 1},
+        "bottom": {"type": "number", "minimum": 0, "maximum": 1},
+        "panelScrim": {"type": "number", "minimum": 0, "maximum": 1},
+        "previewScrim": {"type": "number", "minimum": 0, "maximum": 1},
+        "scrim": {"type": "number", "minimum": 0, "maximum": 1},
+        "shadow": {"type": "number", "minimum": 0, "maximum": 1},
+        "top": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "gradients": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selection": {"type": "array", "items": {"$ref": "#/$defs/color"}, "minItems": 2, "maxItems": 8},
+        "window": {"type": "array", "items": {"$ref": "#/$defs/color"}, "minItems": 2, "maxItems": 8}
+      }
+    },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "colors": {"$ref": "#/$defs/colors"},
+        "gradients": {"$ref": "#/$defs/gradients"},
+        "opacity": {"$ref": "#/$defs/opacity"},
+        "lights": {"type": "array", "items": {"$ref": "#/$defs/lightSource"}, "minItems": 0, "maxItems": 8}
+      }
+    },
+    "variantRequired": {
+      "type": "object",
+      "required": ["colors", "gradients", "opacity", "lights"],
+      "properties": {
+        "colors": {
+          "type": "object",
+          "required": [
+            "accent",
+            "alternateRow",
+            "border",
+            "folderTint",
+            "frost",
+            "hover",
+            "panel",
+            "secondaryText",
+            "selection",
+            "selectionText",
+            "shadow",
+            "sidebar",
+            "text",
+            "viewBackground",
+            "windowBackground"
+          ]
+        },
+        "gradients": {"type": "object", "required": ["selection", "window"]},
+        "opacity": {"type": "object", "required": ["border", "bottom", "shadow", "top"]}
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"const": 2},
+        "name": {"$ref": "#/$defs/name"},
+        "extends": {"$ref": "#/$defs/name", "description": "Glass or an already imported version 2 theme, matched by exact name."},
+        "options": {"$ref": "#/$defs/options"},
+        "metrics": {"$ref": "#/$defs/metrics"},
+        "symbols": {"$ref": "#/$defs/symbols"},
+        "light": {"$ref": "#/$defs/variant"},
+        "dark": {"$ref": "#/$defs/variant"}
+      },
+      "required": ["version", "name"],
+      "title": "Porpoise design, version 2",
+      "if": {"required": ["extends"]},
+      "else": {
+        "required": ["metrics", "options", "symbols", "light", "dark"],
+        "properties": {
+          "metrics": {
+            "type": "object",
+            "required": [
+              "windowInset",
+              "gutter",
+              "paneRadius",
+              "sidebarRadius",
+              "sidebarWidth",
+              "sidebarSelectionRadius",
+              "sidebarRowHeight",
+              "tabHeight",
+              "tabRadius",
+              "controlHeight",
+              "controlRadius",
+              "toolbarHeight",
+              "pathHeight",
+              "splitGap",
+              "density",
+              "rowHeight",
+              "splitRowHeight",
+              "rowRadius",
+              "rowInset",
+              "rowTop",
+              "rowIconSize",
+              "splitRowIconSize",
+              "nameGap",
+              "compactListWidth",
+              "dateWidth",
+              "kindWidth",
+              "sizeWidth",
+              "headerHeight",
+              "statusHeight",
+              "fontSize",
+              "rowTextSize",
+              "metadataSize",
+              "headerTextSize",
+              "settingsSidebarWidth",
+              "backdropAngle",
+              "selectionAngle",
+              "shadowBlur",
+              "shadowOffset",
+              "borderWidth",
+              "blur",
+              "radius.xsmall",
+              "radius.small",
+              "radius.row",
+              "radius.medium",
+              "radius.card",
+              "radius.sheet",
+              "spacing.xxs",
+              "spacing.xs",
+              "spacing.s",
+              "spacing.m",
+              "spacing.l",
+              "spacing.xl",
+              "spacing.xxl",
+              "spacing.xxxl",
+              "motion",
+              "duration.glide",
+              "duration.searchResults",
+              "duration.remote",
+              "duration.flight",
+              "duration.splitOpen",
+              "duration.splitClose",
+              "duration.splitReset",
+              "duration.panelOpen",
+              "duration.panelClose",
+              "duration.fold",
+              "duration.scroll",
+              "duration.zoomStep",
+              "duration.appsGlide",
+              "duration.fade",
+              "duration.previewZoom",
+              "duration.progress",
+              "duration.indeterminate",
+              "duration.hoverIn",
+              "duration.hoverOut"
+            ]
+          },
+          "options": {
+            "type": "object",
+            "required": [
+              "navigation",
+              "sidebarPicker",
+              "sidebarIcons",
+              "controls",
+              "tabs",
+              "selection",
+              "rows",
+              "detailColumns",
+              "status",
+              "font",
+              "material",
+              "backdrop",
+              "settingsNavigation"
+            ]
+          },
+          "light": {"$ref": "#/$defs/variantRequired"},
+          "dark": {"$ref": "#/$defs/variantRequired"}
+        }
+      }
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "\\S"},
+        "isDark": {"type": "boolean"},
+        "colors": {
+          "type": "object",
+          "required": [
+            "windowBackground",
+            "viewBackground",
+            "alternateRow",
+            "selection",
+            "selectionText",
+            "text",
+            "secondaryText",
+            "accent",
+            "panel",
+            "sidebar",
+            "hover",
+            "folderTint"
+          ],
+          "properties": {
+            "windowBackground": {"$ref": "#/$defs/color"},
+            "viewBackground": {"$ref": "#/$defs/color"},
+            "alternateRow": {"$ref": "#/$defs/color"},
+            "selection": {"$ref": "#/$defs/color"},
+            "selectionText": {"$ref": "#/$defs/color"},
+            "text": {"$ref": "#/$defs/color"},
+            "secondaryText": {"$ref": "#/$defs/color"},
+            "accent": {"$ref": "#/$defs/color"},
+            "panel": {"$ref": "#/$defs/color"},
+            "sidebar": {"$ref": "#/$defs/color"},
+            "hover": {"$ref": "#/$defs/color"},
+            "folderTint": {"$ref": "#/$defs/color"}
+          },
+          "additionalProperties": {"$ref": "#/$defs/color"}
+        },
+        "terminalPalette": {"type": "array", "items": {"$ref": "#/$defs/color"}, "minItems": 16, "maxItems": 16}
+      },
+      "required": ["name", "isDark", "colors", "terminalPalette"],
+      "title": "Classic color palette"
+    }
+  }
+}

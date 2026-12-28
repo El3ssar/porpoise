@@ -93,14 +93,14 @@ final class FileDiffTextView: NSView {
         guard let p = presentation else { copyLeft.isHidden = true; copyRight.isHidden = true; return }
         let c = hover ?? focused
         guard canCopyChanges, !inline, p.starts.indices.contains(c) else { copyLeft.isHidden = true; copyRight.isHidden = true; return }
-        let change = p.difference.changes[c], height = CGFloat(max(change.left.count, change.right.count)) * 18
-        let y = 10 + CGFloat(p.starts[c]) * 18 + height / 2 - 9
+        let change = p.difference.changes[c], height = CGFloat(max(change.left.count, change.right.count)) * lineHeight
+        let y = 10 + CGFloat(p.starts[c]) * lineHeight + height / 2 - 9
         buttonChange = c
         for (button, dx) in [(copyLeft, -10.0), (copyRight, 10.0)] {
             button.isHidden = false; button.frame = NSRect(x: (bounds.width - 8) / 2 + dx - 9, y: y, width: 18, height: 18)
         }
     }
-    let lineHeight: CGFloat = 18
+    var lineHeight: CGFloat { DesignStyle.current == nil ? 18 : 29 }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override init(frame: NSRect) {
@@ -158,12 +158,23 @@ final class FileDiffTextView: NSView {
             let row = p.rows[index], y = 10 + CGFloat(index) * lineHeight
             if row.change != nil {
                 color(row).withAlphaComponent((Theme.increasedContrast || forceContrast) ? 0.18 : 0.10).setFill()
-                if inline || row.left != nil { NSRect(x: 0, y: y, width: inline ? width : half - 20, height: 18).fill() }
-                if !inline && row.right != nil { NSRect(x: half + 20, y: y, width: half - 20, height: 18).fill() }
+                if DesignStyle.current != nil && !inline {
+                    for side in 0...1 where side == 0 ? row.left != nil : row.right != nil {
+                        let tint = side == 0 ? Theme.transferDanger : Theme.transferPositive
+                        let r = NSRect(x: side == 0 ? 6 : half + 26, y: y, width: half - 32, height: lineHeight - 1)
+                        let path = NSBezierPath(roundedRect: r, xRadius: Tokens.Radius.small, yRadius: Tokens.Radius.small)
+                        tint.withAlphaComponent(Theme.increasedContrast || forceContrast ? 0.18 : 0.10).setFill(); path.fill()
+                        if row.change == focused { Theme.accent.setStroke(); path.stroke() }
+                    }
+                } else {
+                    if inline || row.left != nil { NSRect(x: 0, y: y, width: inline ? width : half - 20, height: lineHeight).fill() }
+                    if !inline && row.right != nil { NSRect(x: half + 20, y: y, width: half - 20, height: lineHeight).fill() }
+                }
                 if Theme.increasedContrast || forceContrast {
-                    color(row).setFill(); NSRect(x: inline ? 0 : half - 22, y: y, width: 2, height: 18).fill()
+                    color(row).setFill(); NSRect(x: inline ? 0 : half - 22, y: y, width: 2, height: lineHeight).fill()
                 }
             }
+            let textY = y + floor((lineHeight - 18) / 2)
             if inline {
                 let text = row.left.map { p.difference.left[$0] } ?? row.right.map { p.difference.right[$0] } ?? ""
                 let attrs: [NSAttributedString.Key: Any] = [
@@ -171,20 +182,24 @@ final class FileDiffTextView: NSView {
                     .foregroundColor: row.change == focused ? Theme.accent : Theme.viewTextInactive.withAlphaComponent(0.7),
                     .paragraphStyle: Self.rightAligned,
                 ]
-                if let l = row.left { ("\(l + 1)" as NSString).draw(in: NSRect(x: 2, y: y + 1, width: 30, height: 17), withAttributes: attrs) }
-                if let r = row.right { ("\(r + 1)" as NSString).draw(in: NSRect(x: 34, y: y + 1, width: 30, height: 17), withAttributes: attrs) }
+                if let l = row.left { ("\(l + 1)" as NSString).draw(in: NSRect(x: 2, y: textY + 1, width: 30, height: 17), withAttributes: attrs) }
+                if let r = row.right { ("\(r + 1)" as NSString).draw(in: NSRect(x: 34, y: textY + 1, width: 30, height: 17), withAttributes: attrs) }
                 drawLine(
-                    text, number: nil, x: 30, y: y, width: width - 30, ranges: row.left == nil ? row.rightWords : row.leftWords, tint: color(row),
+                    text, number: nil, x: 30, y: textY, width: width - 30, ranges: row.left == nil ? row.rightWords : row.leftWords, tint: color(row),
                     mark: row.change == nil ? "" : (row.left == nil ? "+" : "−"), focused: row.change == focused)
             } else {
                 if let i = row.left {
                     drawLine(
-                        p.difference.left[i], number: i + 1, x: 0, y: y, width: half - seam / 2, ranges: row.leftWords, tint: color(row),
+                        p.difference.left[i], number: i + 1, x: 0, y: textY, width: half - seam / 2, ranges: row.leftWords,
+                        tint: DesignStyle.current == nil ? color(row) : Theme.transferDanger,
+                        mark: DesignStyle.current != nil && row.change != nil ? "−" : "",
                         focused: row.change == focused)
                 }
                 if let i = row.right {
                     drawLine(
-                        p.difference.right[i], number: i + 1, x: half + 20, y: y, width: half - 20, ranges: row.rightWords, tint: color(row),
+                        p.difference.right[i], number: i + 1, x: half + 20, y: textY, width: half - 20, ranges: row.rightWords,
+                        tint: DesignStyle.current == nil ? color(row) : Theme.transferPositive,
+                        mark: DesignStyle.current != nil && row.change != nil ? "+" : "",
                         focused: row.change == focused)
                 }
             }
@@ -196,7 +211,7 @@ final class FileDiffTextView: NSView {
                 let first = p.starts[c]
                 if first > end { break }
                 let block = p.difference.changes[c], count = max(block.left.count, block.right.count)
-                let y = 10 + CGFloat(first) * 18, h = CGFloat(max(1, count)) * 18
+                let y = 10 + CGFloat(first) * lineHeight, h = CGFloat(max(1, count)) * lineHeight
                 guard NSRect(x: half - 20, y: y, width: 40, height: h).intersects(dirtyRect) else { continue }
                 let tint = color(p.rows[first]), path = NSBezierPath()
                 let leftH: CGFloat = block.left.isEmpty ? 1 : h, rightH: CGFloat = block.right.isEmpty ? 1 : h
@@ -224,7 +239,12 @@ final class FileDiffTextView: NSView {
         focused: Bool = false
     ) {
         NSGraphicsContext.saveGraphicsState(); NSRect(x: x, y: y, width: max(0, width - 12), height: 18).clip()
+        let expanded = DesignStyle.current != nil && number != nil
         if let number {
+            if expanded {
+                Theme.hairline.setFill()
+                NSRect(x: x + 48, y: y - 5, width: 1, height: lineHeight).fill()
+            }
             let num = "\(number)" as NSString
             num.draw(
                 in: NSRect(x: x + 3, y: y + 1, width: 34, height: 17),
@@ -235,12 +255,13 @@ final class FileDiffTextView: NSView {
         }
         if !mark.isEmpty {
             (mark as NSString).draw(
-                at: NSPoint(x: x + 39, y: y),
+                at: NSPoint(x: x + (expanded ? 60 : 39), y: y),
                 withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: FontSize.callout, weight: .bold), .foregroundColor: tint])
         }
         // Never shape an unbounded single line on the UI thread. The full bytes remain in the model for copying/saving.
         let text = String(line.prefix(2048)).trimmingCharacters(in: .newlines) as NSString
-        let font = NSFont.monospacedSystemFont(ofSize: FontSize.callout, weight: .regular), origin = NSPoint(x: x + 48 - horizontalOffset, y: y + 1)
+        let font = NSFont.monospacedSystemFont(ofSize: expanded ? FontSize.body : FontSize.callout, weight: .regular),
+            origin = NSPoint(x: x + (expanded ? 76 : 48) - horizontalOffset, y: y + 1)
         for range in ranges where range.location < text.length {
             let end = min(text.length, NSMaxRange(range)), before = text.substring(to: range.location) as NSString,
                 word = text.substring(with: NSRange(location: range.location, length: end - range.location)) as NSString
@@ -252,7 +273,7 @@ final class FileDiffTextView: NSView {
             ).fill()
         }
         (text.replacingOccurrences(of: "\t", with: "    ") as NSString).draw(
-            at: origin, withAttributes: [.font: font, .foregroundColor: Theme.viewText])
+            at: origin, withAttributes: [.font: font, .foregroundColor: expanded && text.hasPrefix("#") ? Theme.accent : Theme.viewText])
         NSGraphicsContext.restoreGraphicsState()
     }
     /// The changed words' tint over their line's 10 % tint: 0.26 measured 1.31:1 against the line in light (too faint

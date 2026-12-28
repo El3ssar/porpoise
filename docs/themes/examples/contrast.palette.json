@@ -1,0 +1,24 @@
+{
+  "name": "Palette study",
+  "isDark": false,
+  "colors": {
+    "windowBackground": "#f0f3f5",
+    "viewBackground": "#ffffff",
+    "alternateRow": "#edf4f2",
+    "selection": "#146151",
+    "selectionText": "#ffffff",
+    "text": "#17272a",
+    "secondaryText": "#485a5f",
+    "accent": "#146151",
+    "panel": "#f0f3f5",
+    "sidebar": "#e6efee",
+    "hover": "#d3e6e2",
+    "folderTint": "#267a6b"
+  },
+  "terminalPalette": [
+    "#17272a", "#af2525", "#146151", "#845406",
+    "#17579a", "#74488a", "#12616d", "#526568",
+    "#58686a", "#b43238", "#206648", "#7c6208",
+    "#205ba0", "#874394", "#005960", "#3f5659"
+  ]
+}

@@ -61,7 +61,7 @@ final class Icons {
     /// drawn in one family of its own (the Places sidebar, accent-tinted).
     func image(_ name: String, size: CGFloat, selected: Bool = false, folder: Bool = false, symbols: Bool = true) -> NSImage? {
         let px = Int(size)
-        let preferences = Settings.shared.appearancePreferences
+        let preferences = Settings.shared.presentationPreferences
         let tintKey = Theme.paletteColor(.folderTint, dark: true).hex + Theme.paletteColor(.folderTint, dark: false).hex
         let key = "\(preferences.iconTheme)|\(preferences.folderVariant)|\(tintKey)|\(name)|\(px)|\(selected)|\(folder)|\(symbols)" as NSString
         if let img = cache.object(forKey: key) { return img }
@@ -184,7 +184,7 @@ final class Icons {
     static let darkDocumentDim: CGFloat = 0.16
 
     private func folderImage(_ source: NSImage, size: CGFloat, dark: Bool) -> NSImage {
-        let preferences = Settings.shared.appearancePreferences
+        let preferences = Settings.shared.presentationPreferences
         let tint = FolderColor.tint(Theme.paletteColor(.folderTint, dark: dark), variant: preferences.folderVariant)
         let pixels = max(1, Int(ceil(size * 2)))
         guard
@@ -329,7 +329,7 @@ final class Icons {
 
     /// Image for a file item: real app icons for .app bundles (Mac), otherwise the Tela icon.
     func image(for item: FileItem, size: CGFloat, selected: Bool = false) -> NSImage {
-        let theme = Settings.shared.appearancePreferences.iconTheme
+        let theme = Settings.shared.presentationPreferences.iconTheme
         if theme == "Native macOS" || theme == Self.nativeColourTheme {
             let native = nativeImage(for: item, size: size)
             return theme == Self.nativeColourTheme ? nativeColourImage(native, for: item, size: size) : native
@@ -369,7 +369,7 @@ final class Icons {
     /// Cached like app icons: asked for on every draw (hover fades redraw at 90 Hz), and a new image each time also
     /// defeated CloudBadge's per-image cache.
     private func nativeImage(for item: FileItem, size: CGFloat) -> NSImage {
-        let p = Settings.shared.appearancePreferences
+        let p = Settings.shared.presentationPreferences
         let local = item.url.isFileURL
         // Most items on this Mac show their type's icon: one icon (and one folder recolouring) per type and size,
         // not one per file, asked of macOS once.
@@ -380,7 +380,10 @@ final class Icons {
         var image = type.map { NSWorkspace.shared.icon(for: $0) } ?? NSWorkspace.shared.icon(forFile: item.url.path)
         // A copy: macOS may hand out one shared image per type, and the size set below would change it everywhere.
         image = image.copy() as? NSImage ?? image
-        if item.isBrowsableFolder { image = folderImage(image, size: size, dark: Theme.isDark) }
+        // Keep custom artwork and mounted disk icons in their original colours.
+        if item.isBrowsableFolder, !item.hasCustomIcon, item.url.path != "/", item.url.deletingLastPathComponent().path != "/Volumes" {
+            image = folderImage(image, size: size, dark: Theme.isDark)
+        }
         image.size = NSSize(width: size, height: size)
         store(image, key, size: size)
         return image
@@ -617,7 +620,8 @@ final class Icons {
     /// menu and list glyphs look like the rest of macOS there. File and folder icons are the system's own already;
     /// names not listed keep the bundled artwork.
     static func nativeSymbol(for name: String) -> String? {
-        guard Settings.shared.appearancePreferences.iconTheme == "Native macOS" else { return nil }
+        guard Settings.shared.presentationPreferences.iconTheme == "Native macOS" else { return nil }
+        if let symbol = DesignStyle.current?.symbols[name], NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil { return symbol }
         return nativeSymbols[name]
     }
 

@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "name": "Layout study",
+  "extends": "Glass",
+  "options": {
+    "tabs": "underline",
+    "controls": "flat",
+    "material": "opaque",
+    "rows": "striped"
+  },
+  "metrics": {
+    "paneRadius": 8,
+    "gutter": 4,
+    "rowHeight": 38,
+    "motion": 0.8,
+    "spacing.m": 10
+  },
+  "symbols": { "go-previous": "arrow.left", "go-next": "arrow.right" },
+  "light": {
+    "gradients": { "window": ["#ecf6fb", "#e7f2eb"] },
+    "lights": [
+      { "x": 0.25, "y": 0.1, "radius": 0.65, "alpha": 0.35, "color": "#ffffff" }
+    ]
+  },
+  "dark": {
+    "gradients": { "window": ["#212f3d", "#193331"] },
+    "lights": []
+  }
+}

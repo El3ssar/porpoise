@@ -169,7 +169,12 @@ extension MainWindowController {
     }
 
     func containerQuickLook(_ c: ViewContainer) { quickLook(nil) }
-    func containerSearchVisibilityChanged(_ c: ViewContainer) { if c === view { toolbar.search.isToggled = !c.searchBar.isHidden } }
+    func containerSearchVisibilityChanged(_ c: ViewContainer) {
+        guard c === view else { return }
+        toolbar.search.isToggled = !c.searchBar.isHidden
+        toolbar.needsLayout = true
+        toolbar.layoutSubtreeIfNeeded()
+    }
 
     func rename(_ item: FileItem, to name: String, in c: ViewContainer) {
         if PlacesModel.isCloud(item.url) { renameCloud(item, to: name, in: c); return }

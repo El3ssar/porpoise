@@ -8,7 +8,8 @@ final class AppsGridView: NSView, NSDraggingSource {
     let model: DirectoryModel
 
     static let defaultIconSize: CGFloat = 80
-    private static let sideMargin: CGFloat = 36
+    private var compactSpacing = false
+    private var sideMargin: CGFloat { compactSpacing ? 12 : 36 }
     /// Icon size; `liveIconSize` overrides it during pinch / slider / animated zoom (saved when done), as in Icons.
     var iconSize: CGFloat { liveIconSize ?? savedIconSize }
     private(set) var liveIconSize: CGFloat?
@@ -88,6 +89,12 @@ final class AppsGridView: NSView, NSDraggingSource {
         self.model = model
         super.init(frame: .zero)
         registerForDraggedTypes([.fileURL])
+        Theme.whenChanged(self) { [weak self] in
+            guard let self else { return }
+            self.compactSpacing = DesignStyle.option("controls", "native") == "frost"
+            self.owner?.needsLayout = true
+            self.needsDisplay = true
+        }
         hoverFade.target = { [weak self] in
             guard let self, let i = self.hover, i < self.model.rows.count else { return nil }
             return self.model.rows[i].item.url
@@ -153,6 +160,7 @@ final class AppsGridView: NSView, NSDraggingSource {
     }
 
     private func refreshRunning() {
+        guard !Settings.isTesting else { return }
         running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
         needsDisplay = true
     }
@@ -165,7 +173,7 @@ final class AppsGridView: NSView, NSDraggingSource {
         updateLayout(width: width, animated: columns(for: width) != columns && !targets.isEmpty)
     }
 
-    private func columns(for width: CGFloat) -> Int { max(1, Int((width - 2 * Self.sideMargin) / cell.width)) }
+    private func columns(for width: CGFloat) -> Int { max(1, Int((width - 2 * sideMargin) / cell.width)) }
 
     func updateLayout(width: CGFloat, animated: Bool = false) {
         // Where things are drawn now, before the layout changes: the start of a new animation.
@@ -174,7 +182,7 @@ final class AppsGridView: NSView, NSDraggingSource {
         let cell = cell
         columns = columns(for: width)
         let used = CGFloat(min(columns, max(model.rows.count, 1))) * cell.width
-        originX = max(Self.sideMargin, (width - CGFloat(columns) * cell.width) / 2)
+        originX = max(sideMargin, (width - CGFloat(columns) * cell.width) / 2)
         if model.rows.count < columns { originX = (width - used) / 2 }
         let rowCount = (model.rows.count + columns - 1) / columns
         let h = CGFloat(rowCount) * cell.height + 16
@@ -388,13 +396,13 @@ final class AppsGridView: NSView, NSDraggingSource {
     /// Above the icon.
     private var iconTop: CGFloat { min(14, max(6, iconSize * 0.125)) }
     /// Between the icon and its name.
-    private var nameGap: CGFloat { min(14, max(6, iconSize * 0.15)) }
+    private var nameGap: CGFloat { compactSpacing ? min(8, max(3, iconSize * 0.04)) : min(14, max(6, iconSize * 0.15)) }
     /// The names grow a little with the icons, from 11 pt to 15 pt (12.5 pt at 80), in half points.
-    private var nameFontSize: CGFloat { (min(15, max(11, 10.5 + iconSize * 0.025)) * 2).rounded() / 2 }
+    private var nameFontSize: CGFloat { (min(15, max(11, (compactSpacing ? 11 : 10.5) + iconSize * 0.025)) * 2).rounded() / 2 }
     private var nameHeight: CGFloat { ceil(nameFontSize * 1.36) }
 
     private var cell: CGSize {
-        CGSize(width: max(96, iconSize + 56), height: iconTop + iconSize + nameGap + nameHeight + 17)
+        CGSize(width: max(96, iconSize + (compactSpacing ? 55 : 56)), height: iconTop + iconSize + nameGap + nameHeight + (compactSpacing ? 11 : 17))
     }
 
     private func cellRect(_ i: Int) -> CGRect {
@@ -426,6 +434,14 @@ final class AppsGridView: NSView, NSDraggingSource {
     }
 
     // MARK: Drawing
+
+    #if PORPOISE_TEST_HOOKS
+    func installFixtureIcons(_ artwork: [URL: NSImage]) {
+        icons = artwork
+        tiles = [:]
+        needsDisplay = true
+    }
+    #endif
 
     private func icon(for item: FileItem) -> NSImage {
         if let i = icons[item.url] { return i }

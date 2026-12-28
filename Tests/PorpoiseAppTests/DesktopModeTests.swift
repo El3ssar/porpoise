@@ -1245,7 +1245,18 @@ import Testing
         for lines in [1, 2, 3, 0] {
             Settings.shared.iconsMaxLines = lines
             grid.relayout(); browser.computeLayout(); browser.frames = grid.frames
-            #expect(grid.maxLabelLines == browser.maxLabelLines && grid.nameTextRect(0) == browser.nameTextRect(0))
+            #expect(grid.maxLabelLines == browser.maxLabelLines)
+            let desktopLabel = grid.nameTextRect(0)
+            let browserLabel = browser.nameTextRect(0)
+            if browser.gallery && grid.onStyledDesktop {
+                // A gallery reserves a wider photo slot with a larger gap. Label width and wrapping still match.
+                #expect(desktopLabel.minX == browserLabel.minX && desktopLabel.width == browserLabel.width)
+                #expect(desktopLabel.maxY == browserLabel.maxY)
+                #expect(desktopLabel.minY == grid.iconRect(0).maxY + ItemListView.pad)
+                #expect(browserLabel.minY == browser.iconRect(0).maxY + ItemListView.pad + 10)
+            } else {
+                #expect(desktopLabel == browserLabel)
+            }
             #expect(
                 grid.iconsLabel(name, width: 120, maxLines: grid.maxLabelLines).label
                     == browser.iconsLabel(name, width: 120, maxLines: browser.maxLabelLines).label)
@@ -1381,7 +1392,23 @@ import Testing
         desktop.model?.selection = [file]; browser.view.model.selection = [file]
         let native = browser.contextMenu(for: browser.view.model.rows[0].item, in: browser.view)
         let surface = desktop.desktopMenu(for: 0)
-        for title in ["Cut", "Copy", "Copy Location", "Duplicate Here", "Rename…", "Quick Look", "Get Info", "Move to Trash", "Delete"] {
+        for menu in [native, surface] {
+            #expect(menu.minimumWidth == 270)
+            if #available(macOS 27, *) {
+                let open = try #require(menu.item(withTitle: "Open"))
+                #expect((open.value(forKey: "preferredImageVisibility") as? NSNumber)?.intValue == 1)
+            }
+            let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+            #expect(Array(titles.prefix(5)) == ["Open", "Open With", "Quick Look", "Get Info", "Rename…"])
+            let apps = try #require(menu.item(withTitle: "Open With")?.submenu)
+            #expect(apps.items.last?.action == #selector(MainWindowController.ctxOpenWithOther(_:)))
+            if let app = NSWorkspace.shared.urlForApplication(toOpen: file) {
+                let first = try #require(apps.items.first)
+                #expect(first.representedObject as? URL == app)
+                #expect(first.action == #selector(MainWindowController.ctxOpenWith(_:)))
+            }
+        }
+        for title in ["Open", "Cut", "Copy", "Copy Location", "Duplicate Here", "Rename…", "Quick Look", "Get Info", "Move to Trash", "Delete"] {
             let expected = try #require(native.items.first { $0.title == title })
             let actual = try #require(surface.items.first { $0.title == title })
             #expect(actual.action == expected.action && actual.keyEquivalent == expected.keyEquivalent, "\(title)")
@@ -1389,7 +1416,12 @@ import Testing
             #expect(actual.image?.tiffRepresentation == expected.image?.tiffRepresentation)
             #expect(actual.target === desktop)
         }
+        #expect(surface.item(withTitle: "Open With")?.submenu?.items.last?.target === desktop)
         let background = desktop.desktopMenu(for: nil)
+        #expect(background.minimumWidth == native.minimumWidth)
+        #expect(background.item(withTitle: "Snap to Grid")?.state == .on)
+        #expect(background.item(withTitle: "Snap to Grid")?.image == nil)
+        #expect(background.item(withTitle: "Start Corner")?.submenu?.item(withTitle: "Top Right")?.state == .on)
         #expect(background.items.contains { $0.action == #selector(MainWindowController.createFolder(_:)) && $0.target === desktop })
         #expect(background.items.contains { $0.action == #selector(MainWindowController.paste(_:)) && $0.target === desktop })
     }

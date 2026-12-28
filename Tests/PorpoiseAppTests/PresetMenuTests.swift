@@ -102,7 +102,8 @@ import Testing
             guard let view = cell(table, pathColumn, row) else { continue }
             let labels = descendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
             if labels.contains(where: { $0 == path || $0 == "Unavailable · " + path }) {
-                return (cell(table, keyColumn, row) as? NSTextField)?.stringValue
+                let column = cell(table, keyColumn, row)
+                return ((column as? NSTableCellView)?.textField ?? column as? NSTextField)?.stringValue
             }
         }
         return nil
@@ -139,6 +140,9 @@ import Testing
         #expect(binding(rename).display == "F2")
         let trash = try #require(items(context).first { $0.action == #selector(W.moveToTrash(_:)) })
         #expect(binding(trash).display == "⌦")
+        let dolphinDelete = try #require(context.item(withTitle: "Delete"))
+        #expect(dolphinDelete.isAlternate && dolphinDelete.keyEquivalent == trash.keyEquivalent)
+        #expect(dolphinDelete.keyEquivalentModifierMask == .shift)
         var preferences = ShortcutPreferences()
         let custom = KeyboardShortcut(key: "8", modifiers: [.command, .control, .option])
         let up = KeyboardShortcut(key: "9", modifiers: [.command, .control, .option])
@@ -158,6 +162,9 @@ import Testing
         try #require(await eventually { owner.toolbar.up.toolTip == "Up (\(up.display))" })
         context = owner.contextMenu(for: item, in: owner.view)
         #expect(items(context).first { $0.action == #selector(W.moveToTrash(_:)) }.map(binding)?.display == "⌘⌫")
+        let macDelete = try #require(context.item(withTitle: "Delete"))
+        #expect(macDelete.isAlternate && macDelete.keyEquivalent == KeyEquivalent.backspace)
+        #expect(macDelete.keyEquivalentModifierMask == [.command, .option])
         #expect(displayed(editorTable, path: "File › Open", pathColumn: "action", keyColumn: "current") == custom.display)
     }
 

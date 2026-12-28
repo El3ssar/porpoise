@@ -6,10 +6,20 @@ Porpoise is a dense native file workspace: location, filenames and selection com
 
 - `Sources/Porpoise/Theme/Tokens.swift` owns the native system-color, spacing, type and radius scales.
 - `Theme.swift` maps semantic roles through the user's native/custom appearance preferences. Never replace existing theme choices with a hard-coded palette.
-- Native macOS colors and the user's accent are the default. Optional themes retain their established roles and settings keys.
+- Glass is the default for new settings. An explicit macOS choice keeps system colors and the user's accent. Stored palettes keep their original names and roles.
 - Text uses semantic primary/secondary roles. Selection, focus, errors and status always have a shape, label or action as well as color.
 - Materials belong to chrome, navigation and inspector surfaces; file content remains a readable working surface.
 - Active and inactive windows are distinct states. Never “repair” inactive-window dimming from a background screenshot.
+
+## Writing a theme
+
+See [Create a Porpoise theme](../docs/themes/README.md) for the full file format, schema,
+examples and compatibility rules. [Glass](../Sources/PorpoiseCore/GlassDesign.swift) uses the same
+[decoder](../Sources/PorpoiseCore/DesignTheme.swift) as imported designs.
+
+Views consume semantic values through `DesignStyle`, `Theme`, `Tokens` and `Motion`. A component can change presentation
+while retaining the same controllers, actions, selection and keyboard focus order for its layout. Respect explicit user
+preferences and system accessibility overrides. Keep theme names out of layout and event handling.
 
 ## Type and layout
 

@@ -35,3 +35,18 @@ Additional icon themes are trimmed, symlink-resolved subsets. Each theme directo
 upstream revision and source URL in `SOURCE.txt`, and upstream author notices where supplied. Original artwork
 is retained; folder palettes are mapped at runtime. `scripts/import-icons.sh SOURCE DESTINATION LICENCE`
 reproduces subsets from installed themes or upstream icon trees. Missing names fall back to Tela-circle.
+
+## Drive support
+
+The installer includes two independently signed filesystem providers in `/Applications/Porpoise Drivers/`.
+Porpoise redistributes their original application bundles unchanged.
+
+| Component | Purpose | Licence and source included with the installer |
+|---|---|---|
+| [Volisle 0.9.28](https://github.com/qsw745/volisle/releases/tag/v0.9.28) | NTFS provider | GPL-2.0. See `Volisle-LICENSE`, `Volisle-LICENSE_SCOPE.md`, `Volisle-UPSTREAM.md`, `Sparkle-LICENSE` and `Volisle-0.9.28-source.tar.gz`. |
+| [ExtBridge 0.9.3](https://github.com/schnierk/ExtBridge/releases/tag/v0.9.3) | ext4 provider | MIT. See `ExtBridge-LICENSE` and `ExtBridge-0.9.3-source.tar.gz`. |
+| [NTFS-3G 2022.10.3](https://github.com/tuxera/ntfs-3g/releases/tag/2022.10.3) | The read-only drive screening helper links libntfs-3g | GPL-2.0-or-later with individual file notices. See `COPYING`, `COPYING.LIB`, `ntfs.tgz`, `native/screen.c`, `ext4-policy.h` and `native/build-screen.sh`. |
+
+Find these files in `/Library/Application Support/Porpoise/Driver Sources/` after installation.
+`Origins.json` records provider downloads and checksums. Each upstream component retains its own
+copyright and licence notices. The package build scripts are in `scripts/filesystems/native/`.

@@ -257,14 +257,21 @@ Matching app crash symbols are retained separately as an Actions artifact; see
 [`docs/CRASH-SYMBOLS.md`](docs/CRASH-SYMBOLS.md) for retention, verification, the current
 legacy-helper symbol gap and a non-publishing release workflow rehearsal.
 
-There are three ways to cut a release. Use whichever fits:
+Use **one** release method per version. Every method requires successful full CI evidence for the source being published.
 
-- **Label a pull request.** Before merging, add `release:patch`, `release:minor` or `release:major`. On merge, the
-  workflow waits for successful full main CI if no trusted full proof exists, then bumps the latest tag
-  (v0.1.0 + `release:minor` → v0.2.0) and publishes. A failed full run prevents publication. Unlabelled pull requests
-  don't release anything, so several changes can pile up before you ship one.
-- **Push a tag.** `git tag v0.2.0 && git push origin v0.2.0`.
-- **By hand.** Actions › Release › *Run workflow*, then enter the version. It tags the chosen branch.
+- **Run the workflow.** After the merge passes CI, open Actions › Release › Run workflow. Select `main`,
+  enter the version (for example, `0.21.0`) and leave the dry run option off. The workflow creates the tag
+  for a new version. Use this method for merged contributions from forks and Dependabot.
+- **Label a pull request from this repository.** Before merging into `main`, add exactly one of
+  `release:patch`, `release:minor` or `release:major`. Release on merge checks the merge commit, waits for
+  full main CI when needed and increments the latest stable tag. For example, `release:minor` takes
+  `v0.20.1` to `v0.21.0`. Unlabelled merges, closed unmerged requests, forks and Dependabot skip publishing.
+- **Push a tag.** At the verified main commit, run `git tag v0.21.0 && git push origin v0.21.0`, substituting
+  the intended version. If a tag already exists, the release workflow builds that tag’s commit.
+
+After publication, run Actions › Published release compatibility with the new tag (including the `v`).
+Check both Sparkle feeds against the released downloads. Package installations use `packages.xml` and
+standalone installations use `appcast.xml`.
 
 Versions follow [semantic versioning](https://semver.org): patch for fixes, minor for new features, major for
 big or breaking changes. Write the changes in `CHANGELOG.md` under a heading that is exactly the version

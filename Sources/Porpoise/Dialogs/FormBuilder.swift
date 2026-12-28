@@ -159,16 +159,18 @@ final class FormBuilder: NSObject {
     }
 
     func check(_ title: String, _ value: @autoclosure @escaping () -> Bool, enabled: (() -> Bool)? = nil, _ set: @escaping (Bool) -> Void) {
-        let b = ClosureButton(checkboxWithTitle: title) { set($0.state == .on) }
+        let b = SettingsCheckButton(title, change: set)
         let row = inControlColumn(b)
         stack.addArrangedSubview(row)
         track(row, enabled: enabled) { [weak b] in b?.state = value() ? .on : .off }
     }
 
-    func radio(_ titles: [String], _ selected: @autoclosure @escaping () -> Int, _ set: @escaping (Int) -> Void) {
+    func radio(_ titles: [String], _ selected: @autoclosure @escaping () -> Int, inlineLabels: [String] = [], _ set: @escaping (Int) -> Void) {
         // Radio buttons in different rows don't group automatically; keep exactly one selected.
         final class Group { var buttons: [WeakRef<NSButton>] = [] }
         let group = Group()
+        let inline = inlineLabels.count == titles.count ? NSStackView() : nil
+        inline?.spacing = Tokens.Space.xxl
         for (i, t) in titles.enumerated() {
             let b = ClosureButton(radioButtonWithTitle: t) { [group] sender in
                 for case let other? in group.buttons.map(\.value) where other !== sender { other.state = .off }
@@ -176,8 +178,16 @@ final class FormBuilder: NSObject {
                 set(i)
             }
             group.buttons.append(WeakRef(b))
-            stack.addArrangedSubview(inControlColumn(b))
+            if let inline {
+                b.toolTip = t
+                b.setAccessibilityHelp(t)
+                b.title = inlineLabels[i]
+                inline.addArrangedSubview(b)
+            } else {
+                stack.addArrangedSubview(inControlColumn(b))
+            }
         }
+        if let inline { stack.addArrangedSubview(inControlColumn(inline)) }
         track(stack, enabled: nil) { [group] in
             let sel = selected()
             for (i, b) in group.buttons.enumerated() { b.value?.state = i == sel ? .on : .off }
@@ -197,6 +207,7 @@ final class FormBuilder: NSObject {
         _ set: @escaping (Int) -> Void
     ) {
         let p = ClosurePopup { set($0.indexOfSelectedItem) }
+        p.setAccessibilityLabel(label.hasSuffix(":") ? String(label.dropLast()) : label)
         let row = labeled(label, p)
         stack.addArrangedSubview(row)
         track(row, enabled: enabled) { [weak p] in
@@ -259,6 +270,17 @@ final class FormBuilder: NSObject {
         let separators = CharacterSet(charactersIn: ",.' \u{00A0}\u{202F}").union(.whitespaces)
         let digits = text.trimmingCharacters(in: .whitespaces).unicodeScalars.filter { !separators.contains($0) }
         return Int(String(String.UnicodeScalarView(digits)))
+    }
+
+    /// Optional context stays inline in columns and follows the control as help in compact groups.
+    static let helpID = NSUserInterfaceItemIdentifier("form-help")
+    func help(_ text: String) {
+        if let control = (stack.arrangedSubviews.last as? NSStackView)?.arrangedSubviews.last {
+            control.toolTip = text
+            control.setAccessibilityHelp(text)
+        }
+        note(text)
+        stack.arrangedSubviews.last?.identifier = Self.helpID
     }
 
     /// Help text: footnote, secondary. Under a control, it explains that control: 4 pt below it, in the control column.
@@ -361,7 +383,7 @@ final class FormBuilder: NSObject {
     }
 
     /// Progressive disclosure keeps advanced controls reachable without giving them equal weight on first visit.
-    func disclosure(_ title: String, build: () -> Void) {
+    func disclosure(_ title: String, visibleWhen available: (() -> Bool)? = nil, build: () -> Void) {
         let button = ClosureButton(title: "Show " + title) { _ in }
         let row = NSStackView(views: [labelColumnSpacer(), button])
         row.spacing = Tokens.Space.s
@@ -369,12 +391,19 @@ final class FormBuilder: NSObject {
         let start = stack.arrangedSubviews.count
         build()
         let children = Array(stack.arrangedSubviews.dropFirst(start))
-        children.forEach { $0.isHidden = true }
-        button.handler = { [weak button] _ in
-            let expanded = children.first?.isHidden == true
-            children.forEach { $0.isHidden = !expanded }
+        var expanded = false
+        let update = { [weak button, weak row] in
+            let visible = available?() ?? true
+            row?.isHidden = !visible
+            children.forEach { $0.isHidden = !visible || !expanded }
             button?.title = (expanded ? "Hide " : "Show ") + title
             button?.setAccessibilityValue(expanded ? 1 : 0)
+        }
+        update()
+        if available != nil { refreshers.append(update) }
+        button.handler = { _ in
+            expanded.toggle()
+            update()
         }
     }
 

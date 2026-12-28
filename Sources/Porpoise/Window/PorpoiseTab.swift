@@ -28,6 +28,8 @@ final class PorpoiseTab: NSView {
 
     /// Handle position as a fraction of the width, so it stays proportional when the window resizes.
     private var splitFraction: CGFloat = 0.5
+    private var splitGap: CGFloat = 1
+    private var splitLayout: SplitLayout { SplitLayout(width: bounds.width, gap: splitGap) }
     /// Pane being closed: still visible while it shrinks away (Dolphin keeps such "zombie" views).
     private(set) var closing: ViewContainer?
     private var closingOnLeft = false
@@ -93,6 +95,10 @@ final class PorpoiseTab: NSView {
         handle.onDoubleClick = { [weak self] in self?.resetSplitterSizes() }
         handle.onStep = { [weak self] right in self?.stepHandle(right: right) }
         handle.share = { [weak self] in self?.splitFraction ?? 0.5 }
+        Theme.whenChanged(self) { [weak self] in
+            self?.splitGap = DesignStyle.metric("splitGap", 1)
+            self?.needsLayout = true
+        }
         updateActive()
     }
 
@@ -122,15 +128,15 @@ final class PorpoiseTab: NSView {
             handle.isHidden = true
             return
         }
-        let line = SplitDividerView.lineWidth
+        let geometry = splitLayout
         // At rest (and while dragging or resizing the window) both panes keep their minimum width; the fraction stays
         // as chosen, so the line comes back where it was when the window grows again.
-        let x = slidesToEdge ? (b.width * splitFraction).rounded() : SplitLayout.lineX(fraction: splitFraction, in: b.width)
+        let (x, line) = geometry.placement(fraction: splitFraction, sliding: slidesToEdge)
         placePane(left, in: CGRect(x: 0, y: 0, width: x, height: b.height))
         placePane(right, in: CGRect(x: x + line, y: 0, width: max(0, b.width - x - line), height: b.height))
         handle.isHidden = false
-        handle.frame = CGRect(x: x - SplitDividerView.grabMargin, y: 0, width: SplitDividerView.width, height: b.height)
-        handle.directions = slidesToEdge ? .both : SplitLayout.directions(atX: x, in: b.width)
+        handle.place(at: x, gap: line, height: b.height)
+        handle.directions = slidesToEdge ? .both : geometry.directions(atX: x)
     }
 
     private func setFraction(_ f: CGFloat) {
@@ -156,7 +162,7 @@ final class PorpoiseTab: NSView {
         // end (the panes' lists laid out at their own widths again).
         animator.interrupt()
         let x = convert(CGPoint(x: windowX, y: 0), from: nil).x
-        setFraction(SplitLayout.clamped(x, in: bounds.width) / bounds.width)
+        setFraction(splitLayout.share(atX: x))
         Self.lastFraction = splitFraction
     }
 
@@ -164,8 +170,8 @@ final class PorpoiseTab: NSView {
     private func stepHandle(right: Bool) {
         guard secondary != nil, bounds.width > 0 else { return }
         animator.interrupt()
-        let x = SplitLayout.lineX(fraction: splitFraction, in: bounds.width) + (right ? 1 : -1) * bounds.width / 20
-        setFraction(SplitLayout.clamped(x, in: bounds.width) / bounds.width)
+        let x = splitLayout.lineX(fraction: splitFraction) + (right ? 1 : -1) * (bounds.width / 20).rounded()
+        setFraction(splitLayout.share(atX: x))
         Self.lastFraction = splitFraction
     }
 
@@ -210,8 +216,8 @@ final class PorpoiseTab: NSView {
         // Both panes are laid out at their final widths from the start: the left one's items glide straight to
         // their places while the handle moves (instead of jumping a column at a time), and the right one, empty,
         // receives copies of them that fly over once it has listed its folder (its own style and order apply).
-        let leftWidth = SplitLayout.lineX(fraction: Self.lastFraction, in: bounds.width)
-        let rightWidth = bounds.width - leftWidth - SplitDividerView.lineWidth
+        let leftWidth = splitLayout.lineX(fraction: Self.lastFraction)
+        let rightWidth = bounds.width - leftWidth - splitLayout.gap
         let flies = primary.list.transitions.animates
         if flies {
             // Only Icons rearranges with the width; Details and Compact just follow it smoothly.
@@ -230,7 +236,7 @@ final class PorpoiseTab: NSView {
         // pane will show.
         s.layoutSubtreeIfNeeded()
         // The slide ends where the line rests (a window too narrow for the last position puts it within the minimums).
-        animateFraction(to: leftWidth / bounds.width, duration: Motion.splitOpen, curve: Animator.easeOutCubic) { [weak self] in
+        animateFraction(to: splitLayout.share(atX: leftWidth), duration: Motion.splitOpen, curve: Animator.easeOutCubic) { [weak self] in
             guard let self else { return }
             self.slidesToEdge = false
             self.primary.list.transitions.releaseWidth()
@@ -311,7 +317,20 @@ final class PorpoiseTab: NSView {
                 return list.convert(list.flightRect(i), to: overlay)
             }
         }
-        overlay.source = place(source)
+        if source.mode == .details && source.presentation.styled {
+            // The moving divider can switch Details to compact rows mid-flight. Keep each
+            // departure picture's original geometry while following the pane as it slides.
+            var departures: [String: CGRect] = [:]
+            for key in keys {
+                if let row = source.row(forKey: key) { departures[key] = source.flightRect(row) }
+            }
+            overlay.source = { [weak source, weak overlay] key in
+                guard let source, let overlay, let rect = departures[key] else { return nil }
+                return source.convert(rect, to: overlay)
+            }
+        } else {
+            overlay.source = place(source)
+        }
         overlay.target = place(target)
         addSubview(overlay, positioned: .above, relativeTo: nil)
         flightOverlay = overlay
@@ -367,9 +386,10 @@ final class PorpoiseTab: NSView {
         // their places as it grows; the closing one keeps its layout while it shrinks away, and its items fly back
         // onto the same ones in the pane that stays.
         if primary.list.transitions.animates, !primary.showsColumns, !zombie.showsColumns {
-            // Only Icons rearranges with the width; Details and Compact just follow it smoothly.
+            // Capture the landing pictures at their final width. Styled Details can change
+            // columns, icon sizes and row heights as the divider crosses the compact width.
             if zombie.list.mode == .icons { zombie.list.layoutWidthOverride = zombie.list.visibleWidth }
-            if primary.list.mode == .icons {
+            if primary.list.mode == .icons || (primary.list.mode == .details && primary.list.presentation.styled) {
                 let width = primary.listWidth(forPaneWidth: bounds.width)
                 primary.list.transitions.change(.splitClose, duration: Motion.splitClose) { primary.list.layoutWidthOverride = width }
             }

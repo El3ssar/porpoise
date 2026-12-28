@@ -132,7 +132,7 @@ extension MainWindowController {
         guard !items.isEmpty else { enterSelectionMode(prompt: "Select the file or folder that should be renamed."); return }
         if items.count > 1 {
             let container = view
-            BatchRenameDialog.run(items.map(\.url), window: window) { [weak container] urls in
+            BatchRenameDialog.run(items.map(\.url), window: window, items: items) { [weak container] urls in
                 container?.pendingSelect = urls.first; container?.reload()
             }
         } else if Settings.shared.renameInline {
@@ -187,7 +187,7 @@ extension MainWindowController {
     }
 
     @objc func properties(_ sender: Any?) {
-        PropertiesWindow.show(urls: actionTargets, items: view.model.selectedItems, showingHidden: view.model.props.showHidden)
+        PropertiesWindow.show(urls: actionTargets, items: view.model.selectedItems, showingHidden: view.model.props.showHidden, owner: window)
     }
 
     @objc func restoreFromTrash(_ sender: Any?) {

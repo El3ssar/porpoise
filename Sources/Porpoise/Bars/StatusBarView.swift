@@ -44,7 +44,14 @@ final class StatusBarView: NSView {
     /// Free-space text plus bar (clickable); `.zero` when hidden.
     private var diskRect: CGRect = .zero
 
-    static let height: CGFloat = 28
+    static var height: CGFloat { DesignStyle.metric("statusHeight", 28) }
+    /// The theme supplies the initial value. An explicit user choice always wins.
+    static var zoomPreference: Bool {
+        if Settings.store.object(forKey: "zoomSlider2") != nil { return Settings.shared.showZoomSlider }
+        return DesignStyle.option("status", "standard") != "minimal"
+    }
+    private var minimal: Bool { mode == .fullWidth && DesignStyle.option("status", "standard") == "minimal" }
+    private var contentInset: CGFloat { minimal ? 19 : 12 }
     private static let diskBarWidth: CGFloat = 72
     private static let sliderWidth: CGFloat = 96
     private static let messageDuration: TimeInterval = 2.5
@@ -79,16 +86,16 @@ final class StatusBarView: NSView {
         material.movesWindow = false
         for v in [material, canvas, hairline, spinner, small, slider, large, storage] as [NSView] { addSubview(v) }
         setAccessibilityRole(.staticText)
-        updateChrome()
+        Theme.whenChanged(self) { [weak self] in self?.updateChrome() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     private func updateChrome() {
         let full = mode == .fullWidth
-        material.isHidden = !full
+        material.isHidden = !full || minimal
         hairline.isHidden = !full
-        wantsSlider = full && Settings.shared.showZoomSlider && showsControls && allowsZoom
+        wantsSlider = full && Self.zoomPreference && showsControls && allowsZoom
         needsLayout = true
     }
 
@@ -143,7 +150,9 @@ final class StatusBarView: NSView {
     private var textAttrs: [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byClipping
         return [
-            .font: Self.messageFont, .foregroundColor: Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.88), .paragraphStyle: p,
+            .font: Self.messageFont,
+            .foregroundColor: minimal && !Theme.increasedContrast
+                ? Theme.viewTextInactive : Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.88), .paragraphStyle: p,
         ]
     }
 
@@ -174,20 +183,21 @@ final class StatusBarView: NSView {
         material.frame = bounds
         canvas.frame = bounds
         canvas.needsDisplay = true
-        hairline.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
+        let inset: CGFloat = minimal ? 10 : 0
+        hairline.frame = CGRect(x: inset, y: 0, width: max(0, bounds.width - 2 * inset), height: minimal && !Theme.increasedContrast ? 0.7 : 1)
         let cy = bounds.height / 2
         spinner.frame = CGRect(x: 10, y: cy - 8, width: 16, height: 16)
         // Right side: [disk text + bar] [gap] [small glyph · slider · large glyph]. In a narrow view the disk bar,
         // then the slider, give way so the text stays readable and nothing is pushed out of the bar.
-        var right = bounds.width - 12
+        var right = bounds.width - contentInset
         let oldDiskRect = diskRect
         defer { if diskRect != oldDiskRect { window?.invalidateCursorRects(for: self) } }
-        let textMin = 12 + Self.minTextWidth + 16
+        let textMin = contentInset + Self.minTextWidth + 16
         let sliderW = wantsSlider ? Self.sliderGroupWidth : 0
         let diskW =
             mode != .fullWidth || freeSpaceText.isEmpty || !showsControls
             ? 0
-            : (freeSpaceText as NSString).size(withAttributes: [.font: Self.diskFont]).width + 8 + Self.diskBarWidth + 18
+            : (freeSpaceText as NSString).size(withAttributes: [.font: Self.diskFont]).width + (minimal ? 0 : 8 + Self.diskBarWidth) + 18
         let showsDisk = diskW > 0 && textMin + sliderW + diskW <= right
         let showsSlider = wantsSlider && textMin + sliderW <= right
         slider.isHidden = !showsSlider
@@ -215,10 +225,12 @@ final class StatusBarView: NSView {
     private var leftContentEnd: CGFloat {
         if !slider.isHidden { return small.frame.minX - 16 }
         if diskRect != .zero { return diskRect.minX - 16 }
-        return bounds.width - 12
+        return bounds.width - contentInset
     }
 
-    override func draw(_ dirty: NSRect) {}
+    override func draw(_ dirty: NSRect) {
+        if minimal { Theme.viewBackground.setFill(); bounds.intersection(dirty).fill() }
+    }
 
     fileprivate func drawContent() {
         let r = bounds
@@ -239,7 +251,7 @@ final class StatusBarView: NSView {
             return
         }
         let attrs = textAttrs
-        let tx: CGFloat = progress != nil ? Self.spinnerInset : 12
+        let tx: CGFloat = progress != nil ? Self.spinnerInset : contentInset
         let message = fittedMessage(width: max(0, leftContentEnd - tx), font: Self.messageFont)
         let s = (message as NSString).size(withAttributes: attrs)
         (message as NSString).draw(
@@ -257,11 +269,14 @@ final class StatusBarView: NSView {
     /// "786 GiB free" + a capacity bar showing used space.
     private func drawDisk() {
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: Self.diskFont, .foregroundColor: Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.72),
+            .font: Self.diskFont,
+            .foregroundColor: minimal && !Theme.increasedContrast
+                ? Theme.viewTextInactive : Theme.windowText.withAlphaComponent(Theme.increasedContrast ? 1 : 0.72),
         ]
         let ts = (freeSpaceText as NSString).size(withAttributes: attrs)
         let cy = bounds.height / 2
         (freeSpaceText as NSString).draw(at: CGPoint(x: diskRect.minX, y: cy - ts.height / 2), withAttributes: attrs)
+        guard !minimal else { return }
         let bar = CGRect(x: diskRect.maxX - Self.diskBarWidth, y: cy - 3, width: Self.diskBarWidth, height: 6)
         CapacityBar.draw(fraction: usedFraction, in: bar, look: .raised)
     }

@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "name": "Selection study",
+  "extends": "Glass",
+  "options": { "selection": "solid" },
+  "light": {
+    "colors": { "selection": "#146151", "selectionText": "#ffffff", "accent": "#146151" }
+  },
+  "dark": {
+    "colors": { "selection": "#226d61", "selectionText": "#ffffff", "accent": "#81e2c3" }
+  }
+}

@@ -37,8 +37,9 @@ import Testing
         let nav = wc.navigator
         #expect(nav.content === content && content.superview === nav, comment)
         #expect(nav.frame.height == wc.leftStack.bounds.height, comment)
-        // All of the navigator below its switch: 8 pt above and below the switch, nothing else.
-        #expect(abs(content.frame.height - (nav.bounds.height - nav.picker.frame.height - Tokens.Space.s * 2)) < 0.5, comment)
+        // A compact switch sits in the title area. The segmented control takes 8 pt above and below.
+        let reserved = nav.picker.isHidden ? 0 : nav.picker.frame.height + Tokens.Space.s * 2
+        #expect(abs(content.frame.height - (nav.bounds.height - reserved)) < 0.5, comment)
         #expect(content.frame.minY == 0 && content.frame.width == nav.bounds.width, comment)
     }
 
@@ -62,7 +63,37 @@ import Testing
         #expect(wc.navigator.content === wc.folders && wc.placesScroll.window == nil)
     }
 
+    @Test func compactPickerSharesSelectionWithTheSegmentedNavigator() throws {
+        let scratch = try Scratch()
+        let (wc, window) = try browser(scratch)
+        defer { window.close() }
+        let nav = wc.navigator
+        let control = nav.compactPicker
+        #expect(nav.picker.isHidden && !control.isHiddenOrHasHiddenAncestor && control.window === window)
+        #expect(control.frame.width > 0 && control.frame.height > 0)
+        #expect(control.accessibilityLabel() == "Show Folders")
+        #expect(nav.bounds.height == wc.placesScroll.frame.height)
+        #expect(control.sendAction(control.action, to: control.target))
+        window.layoutIfNeeded()
+        #expect(wc.showFolders && nav.picker.selectedSegment == 1)
+        #expect(control.accessibilityLabel() == "Show Places")
+        expectFullHeight(wc, wc.folders)
+        var alternate = DesignTheme.glass
+        alternate.name = "Alternate navigation"
+        alternate.options["sidebarPicker"] = "segmented"
+        Settings.shared.updateAppearance {
+            $0.designThemes = [alternate]
+            $0.themeName = alternate.name
+        }
+        Theme.lookChanged()
+        window.layoutIfNeeded()
+        #expect(control.isHidden && !nav.picker.isHidden)
+        #expect(nav.picker.selectedSegment == 1 && wc.showFolders)
+        expectFullHeight(wc, wc.folders)
+    }
+
     @Test func theWholeTallerSwitchAcceptsMouseClicks() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let s = try Scratch()
         let (wc, window) = try browser(s)
         defer { window.close() }
@@ -129,6 +160,7 @@ import Testing
     /// follow. The control ignores made-up mouse and key events in an app that isn't active (the test runner), so F9
     /// and F7 above are the real-event path into the same code.
     @Test func theSwitchShowsTheTab() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let s = try Scratch()
         let (wc, window) = try browser(s)
         defer { window.close() }
@@ -324,6 +356,7 @@ import Testing
 
     /// A hairline under the switch while the tab's list is scrolled away from its top, none at the top.
     @Test func anEdgeShowsUnderTheSwitchWhenTheListIsScrolled() throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let s = try Scratch()
         let (wc, window) = try browser(s)
         defer { window.close() }

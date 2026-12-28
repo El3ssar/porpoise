@@ -51,8 +51,13 @@ enum Theme {
     /// A theme colour: the system's in the native theme (`Tokens`), the palette's in the others.
     static func paletteColor(_ role: ThemeRole) -> NSColor {
         NSColor(name: nil) { appearance in
-            let preferences = Settings.shared.appearancePreferences
+            let preferences = Settings.shared.presentationPreferences
             if preferences.usesSystemColors { return Tokens.resolved(role, in: appearance) }
+            if let design = preferences.designTheme {
+                if systemIncreasesContrast() { return Tokens.resolved(role, in: appearance) }
+                let variant = appearance.isDark ? design.dark : design.light
+                if let c = variant.colors[role.rawValue] { return DesignStyle.color(c) }
+            }
             let c = preferences.theme(dark: appearance.isDark)[role]
             return NSColor(rgb: c.red, c.green, c.blue)
         }
@@ -60,14 +65,17 @@ enum Theme {
 
     /// The theme's palette in light or dark, the native theme's resolved from macOS (the accent colour included).
     static func palette(dark: Bool) -> AppearanceTheme {
-        let preferences = Settings.shared.appearancePreferences
+        let preferences = Settings.shared.presentationPreferences
         return preferences.usesSystemColors ? Tokens.palette(dark: dark) : preferences.theme(dark: dark)
     }
 
     /// One colour of `palette(dark:)`, without resolving the others (icon cache keys ask for it on every draw).
     static func paletteColor(_ role: ThemeRole, dark: Bool) -> ThemeColor {
-        let preferences = Settings.shared.appearancePreferences
-        guard preferences.usesSystemColors, let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) else {
+        let preferences = Settings.shared.presentationPreferences
+        if let design = preferences.designTheme, !systemIncreasesContrast(), let c = (dark ? design.dark : design.light).colors[role.rawValue] {
+            return c
+        }
+        guard preferences.usesSystemColors || preferences.designTheme != nil, let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) else {
             return preferences.theme(dark: dark)[role]
         }
         return Tokens.themeColor(Tokens.resolved(role, in: appearance))
@@ -78,7 +86,7 @@ enum Theme {
         NSColor(name: nil) { appearance in
             var c = other
             appearance.performAsCurrentDrawingAppearance {
-                c = (Settings.shared.appearancePreferences.usesSystemColors ? system : other).usingColorSpace(.sRGB) ?? other
+                c = (Settings.shared.presentationPreferences.usesSystemColors ? system : other).usingColorSpace(.sRGB) ?? other
             }
             return c
         }
@@ -111,8 +119,18 @@ enum Theme {
 
     /// Breeze frame/separator color: text blended into the background at 20% (Breeze's "frameOutlineColor"); macOS's
     /// separator in the native theme. Increase Contrast doubles the text's share (the system colour does so itself).
-    static let frame = native(.separatorColor, else: derived { windowText.mixed(with: windowBackground, increasedContrast ? 0.55 : 0.80) })
-    static let separator = native(.separatorColor, else: derived { windowText.mixed(with: windowBackground, increasedContrast ? 0.6 : 0.85) })
+    private static func designBorder(legacy: NSColor) -> NSColor {
+        derived {
+            if let value = DesignStyle.variant?.colors["border"] {
+                return increasedContrast ? NSColor.separatorColor : DesignStyle.color(value)
+            }
+            return legacy
+        }
+    }
+    static let frame = designBorder(
+        legacy: native(.separatorColor, else: derived { windowText.mixed(with: windowBackground, increasedContrast ? 0.55 : 0.80) }))
+    static let separator = designBorder(
+        legacy: native(.separatorColor, else: derived { windowText.mixed(with: windowBackground, increasedContrast ? 0.6 : 0.85) }))
     /// The thin line under the toolbar and above the status bar, and the split view's divider.
     static let hairline = native(
         .separatorColor,
@@ -137,7 +155,7 @@ enum Theme {
     nonisolated(unsafe) static var systemIncreasesContrast: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
     static var increasedContrast: Bool {
         systemIncreasesContrast()
-            || Settings.shared.appearancePreferences.theme(dark: isDark).name == "High Contrast"
+            || (DesignStyle.current == nil && Settings.shared.presentationPreferences.theme(dark: isDark).name == "High Contrast")
     }
     static let itemHoverFill = derived { paletteColor(.hover).withAlphaComponent(increasedContrast ? 0.14 : 0.06) }
     static let itemHoverOutline = NSColor.clear
@@ -152,8 +170,8 @@ enum Theme {
     /// The look chosen in Settings: macOS's (nil), or always light or dark. A fixed palette has its own; the native
     /// theme and "Follow system" follow the Appearance setting.
     static var appearance: NSAppearance? {
-        let preferences = Settings.shared.appearancePreferences
-        if preferences.themeName != "Follow system", !preferences.usesSystemColors {
+        let preferences = Settings.shared.presentationPreferences
+        if preferences.themeName != "Follow system", !preferences.usesSystemColors, preferences.designTheme == nil {
             return NSAppearance(named: preferences.theme(dark: isDark).isDark ? .darkAqua : .aqua)
         }
         switch Settings.shared.appearance {
@@ -190,6 +208,7 @@ enum Theme {
                         window is MaterialBackedWindow ? .clear : Theme.windowBackground.usingColorSpace(.sRGB) ?? Theme.windowBackground
                 }
                 window.contentView?.redrawAll()
+                window.contentView?.needsLayout = true
             }
             redressWindows()
         }
@@ -198,17 +217,20 @@ enum Theme {
     // Breeze metrics
     static let frameRadius: CGFloat = 5
     static let itemRadius: CGFloat = 4.5
-    static let toolbarHeight: CGFloat = 52
+    static var toolbarHeight: CGFloat { DesignStyle.metric("toolbarHeight", 52) }
 
     // Fonts: the Mac system font (agreed), sized like KDE's 10pt Noto Sans at 96 dpi (≈13 px).
-    static var fontSize: CGFloat { CGFloat(Settings.shared.appearancePreferences.uiFontSize) }
-    static var font: NSFont { NSFont(name: Settings.shared.appearancePreferences.uiFontName, size: fontSize) ?? .systemFont(ofSize: fontSize) }
+    static var fontSize: CGFloat {
+        let size = Settings.shared.presentationPreferences.uiFontSize
+        return size == 13 ? DesignStyle.metric("fontSize", size) : size
+    }
+    static var font: NSFont { NSFont(name: Settings.shared.presentationPreferences.uiFontName, size: fontSize) ?? DesignStyle.font(size: fontSize) }
     static var boldFont: NSFont { NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
     static var smallFont: NSFont { NSFontManager.shared.convert(font, toSize: max(8, fontSize - 2)) }
 
     /// Terminal panel font: Hack (KDE's default monospace font), preferring its Nerd Font build for prompt symbols.
     static func terminalFont() -> NSFont {
-        let preferences = Settings.shared.appearancePreferences
+        let preferences = Settings.shared.presentationPreferences
         let size = CGFloat(preferences.terminalFontSize)
         if let custom = NSFont(name: preferences.terminalFontName, size: size) { return custom }
         let families = ["Hack Nerd Font Mono", "Hack Nerd Font", "Hack", "JetBrainsMono Nerd Font Mono", "MesloLGS NF", "Menlo"]

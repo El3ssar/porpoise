@@ -29,7 +29,8 @@ import Testing
 
     private func close(_ a: [Int], _ b: [Int], within tolerance: Int = 3) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= tolerance } }
 
-    @Test(.isolatedSettings) func defaultThemeResolvesToSystemColours() {
+    @Test(.isolatedSettings) func nativeThemeResolvesToSystemColours() {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         #expect(Tokens.isNative && Settings.shared.appearancePreferences.iconTheme == "Native macOS")
         for dark in [false, true] {
             #expect(rgb(Theme.viewBackground, dark: dark) == rgb(.controlBackgroundColor, dark: dark))
@@ -52,6 +53,7 @@ import Testing
     }
 
     @Test(.isolatedSettings) func selectionFocusAndFoldersFollowTheAccentColour() {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let pink = NSColor(srgbRed: 1, green: 0.2, blue: 0.6, alpha: 1)
         Tokens.accentOverride = pink
         defer { Tokens.accentOverride = nil }
@@ -86,6 +88,7 @@ import Testing
     }
 
     @Test(.isolatedSettings) func materialsAreUntintedOnlyInTheNativeTheme() {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let saved = TintedMaterialView.reducesTransparency
         defer { TintedMaterialView.reducesTransparency = saved }
         let material = TintedMaterialView(material: .sidebar, tint: Theme.sidebarBackground, alpha: 0.70)
@@ -123,6 +126,7 @@ import Testing
     }
 
     @Test(.isolatedSettings) func selectionStandsOutFromTheRowsAtThreeToOne() {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         for dark in [false, true] {
             let selection = rgb(Theme.selection, dark: dark)
             for row in [Theme.viewBackground, Theme.viewAlternate] {

@@ -153,14 +153,14 @@ import Testing
         #expect(dolphin?.rows.contains(ShortcutSheet.Row(title: "Open", keys: "↩")) == true)
     }
 
-    /// The README's shortcut table is the Mac key set's menu bar. On a mismatch, the expected table is written next to
+    /// The user guide's shortcut table is the Mac key set's menu bar. On a mismatch, the expected table is written next to
     /// the build products so it can be pasted in.
-    @Test(.isolatedSettings) func readmeTableMatchesTheMenuBar() throws {
+    @Test(.isolatedSettings) func userGuideTableMatchesTheMenuBar() throws {
         let table = Self.markdownTable(ShortcutSheet.menuSections(menu(.mac)))
-        let readme = try String(contentsOf: Self.repositoryRoot.appendingPathComponent("README.md"), encoding: .utf8)
+        let guide = try String(contentsOf: Self.repositoryRoot.appendingPathComponent("docs/USER-GUIDE.md"), encoding: .utf8)
         let begin = "<!-- shortcuts:begin -->\n", end = "<!-- shortcuts:end -->"
-        let start = try #require(readme.range(of: begin)), stop = try #require(readme.range(of: end))
-        let current = String(readme[start.upperBound..<stop.lowerBound])
+        let start = try #require(guide.range(of: begin)), stop = try #require(guide.range(of: end))
+        let current = String(guide[start.upperBound..<stop.lowerBound])
         if current != table {
             try? table.write(
                 to: FileManager.default.temporaryDirectory.appendingPathComponent("porpoise-shortcuts.md"), atomically: true, encoding: .utf8)

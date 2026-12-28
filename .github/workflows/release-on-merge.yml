@@ -1,21 +1,24 @@
-# Merging a pull request labelled release:patch, release:minor or release:major publishes the next version:
-# the latest vX.Y.Z tag bumped accordingly (v0.1.0 + release:minor → v0.2.0).
-# pull_request_target, so pull requests from forks get the signing secrets too. That's safe here: it only runs
-# once a maintainer has merged, and it builds the merged commit on main, never the fork's own branch.
+# Only a labelled, same-repository merge can call the publisher. For contributions
+# from forks, maintainers can run Release on main after the merge passes CI.
 name: Release on merge
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
   actions: read   # release.yml checks the commit's CI run
 
 jobs:
   next-version:
     if: >-
-      github.event.pull_request.merged &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.ref == 'refs/heads/main' &&
+      github.sha == github.event.pull_request.merge_commit_sha &&
       (contains(github.event.pull_request.labels.*.name, 'release:patch') ||
        contains(github.event.pull_request.labels.*.name, 'release:minor') ||
        contains(github.event.pull_request.labels.*.name, 'release:major'))
@@ -28,6 +31,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Check existing full validation
         id: proof
         env:
@@ -53,22 +57,38 @@ jobs:
           gh run watch "$RUN" --interval 30 --exit-status
       - id: bump
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          PATCH: ${{ contains(github.event.pull_request.labels.*.name, 'release:patch') }}
+          MINOR: ${{ contains(github.event.pull_request.labels.*.name, 'release:minor') }}
+          MAJOR: ${{ contains(github.event.pull_request.labels.*.name, 'release:major') }}
         run: |
-          LAST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          LAST=$(git tag -l --sort=-v:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found {print; found=1}')
           IFS=. read -r MAJ MIN PAT <<< "${LAST:-v0.0.0}"; MAJ=${MAJ#v}
-          case " $LABELS " in
-            *" release:major "*) V="$((MAJ + 1)).0.0" ;;
-            *" release:minor "*) V="$MAJ.$((MIN + 1)).0" ;;
-            *)                   V="$MAJ.$MIN.$((PAT + 1))" ;;
+          case "$PATCH/$MINOR/$MAJOR" in
+            true/false/false) V="$MAJ.$MIN.$((PAT + 1))" ;;
+            false/true/false) V="$MAJ.$((MIN + 1)).0" ;;
+            false/false/true) V="$((MAJ + 1)).0.0" ;;
+            *) echo '::error::Choose exactly one release label.'; exit 1 ;;
           esac
           echo "${LAST:-none} → v$V"
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
   release:
     needs: next-version
+    if: needs.next-version.result == 'success' && needs.next-version.outputs.version != ''
+    permissions:
+      contents: write
+      actions: read
     uses: ./.github/workflows/release.yml
     with:
       version: ${{ needs.next-version.outputs.version }}
       commit: ${{ github.event.pull_request.merge_commit_sha }}
-    secrets: inherit
+    secrets:
+      SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+      SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+      GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+      GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+      DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+      ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
+      BOX_CLIENT_ID: ${{ secrets.BOX_CLIENT_ID }}
+      BOX_CLIENT_SECRET: ${{ secrets.BOX_CLIENT_SECRET }}

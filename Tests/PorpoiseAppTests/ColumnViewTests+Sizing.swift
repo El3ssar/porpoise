@@ -25,6 +25,8 @@ extension ColumnViewTests {
     }
 
     @Test func everyColumnKeepsTheWidthAndIconSizeItWasGiven() async throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
         let s = try deepTree()
         let (pane, window, _) = try await pane(s.url, width: 1600)
         defer { window.close() }
@@ -131,6 +133,8 @@ extension ColumnViewTests {
     }
 
     @Test func aDoubleClickedFolderStartsTheColumnsAndBackPutsThemBack() async throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
         let s = try deepTree()
         let (pane, window, recorder) = try await pane(s.url, width: 1400)
         defer { window.close() }

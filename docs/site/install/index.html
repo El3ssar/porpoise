@@ -1,129 +1,120 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Install Porpoise — Porpoise</title>
-<meta name="description" content="How to install Porpoise and open it the first time: run the package, then allow it once in System Settings › Privacy & Security.">
-<meta property="og:title" content="Install Porpoise">
-<meta property="og:description" content="Install Porpoise.pkg, then allow it once in System Settings › Privacy & Security.">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Porpoise">
-<meta property="og:url" content="https://porpoise.dev/install/">
-<meta property="og:image" content="https://porpoise.dev/assets/og.jpg">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Porpoise on macOS: split view with the terminal and Information panel, and the Applications library">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://porpoise.dev/assets/og.jpg">
-<link rel="canonical" href="https://porpoise.dev/install/">
-<meta name="theme-color" content="#161925">
-<link rel="icon" href="/favicon.ico" sizes="48x48">
-<link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
-<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Unbounded:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="../assets/site.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Install or update Porpoise for Mac</title>
+  <meta name="description" content="Download the Mac installer, check its SHA-256 checksum, review permissions, set up USB drives or update an existing copy.">
+  <link rel="canonical" href="https://porpoise.dev/install/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7faff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101723" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Porpoise">
+  <meta property="og:url" content="https://porpoise.dev/install/">
+  <meta property="og:title" content="Install or update Porpoise for Mac">
+  <meta property="og:description" content="Download the Mac installer, check its SHA-256 checksum, review permissions, set up USB drives or update an existing copy.">
+  <meta property="og:image" content="https://porpoise.dev/assets/social-021.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Porpoise for macOS with two folders shown side by side and the built-in terminal.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Install or update Porpoise for Mac">
+  <meta name="twitter:description" content="Download the Mac installer, check its SHA-256 checksum, review permissions, set up USB drives or update an existing copy.">
+  <meta name="twitter:image" content="https://porpoise.dev/assets/social-021.png">
+  <meta name="twitter:image:alt" content="Porpoise for macOS with two folders shown side by side and the built-in terminal.">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
-<header class="wrap"><nav aria-label="Main"><a class="brand" href="/"><img src="../assets/icon.png" alt="">Porpoise</a><ul><li><a href="/">Back to home</a></li></ul></nav></header>
-
-<main class="wrap guide">
-  <p class="eyebrow">Install</p>
-  <h1>Open Porpoise the first time.</h1>
-  <p class="lede">Porpoise is free, so it isn't signed through Apple's paid developer program. The first time you open it, macOS stops it and asks you to allow it in System Settings. You only do this once, and it takes about a minute. The steps are the same on macOS 15 Sequoia and macOS 26 Tahoe.</p>
-
-  <ol class="guide-steps">
-    <li>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="frame">
+    <nav aria-label="Main">
+      <a class="brand" href="/"><img src="/assets/favicon.png" width="36" height="36" alt="">Porpoise</a>
       <div>
-        <h2>Install Porpoise.pkg</h2>
-        <p>Eject and disconnect external drives. Download <a href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg">Porpoise.pkg</a> and open it. Approve the installer with an administrator account. If macOS blocks it, follow the steps below for the package.</p>
-        <p>Already installed? Use Porpoise › Check for Updates to get the same package.</p>
+        <a href="/#features">Features</a>
+        <a href="/#themes">Themes</a>
+        <a href="/install/" aria-current="page">Install</a>
+        <a href="https://github.com/El3ssar/porpoise">GitHub</a>
       </div>
-    </li>
+    </nav>
+  </header>
+  <main class="document" id="main">
+    <p class="label">Getting started</p>
+    <h1>Install Porpoise</h1>
+    <p class="lead">You’ll need a Mac with Apple silicon, macOS 15.4 or later and administrator approval.</p>
+    <nav class="jump" aria-label="Installation topics">
+      <a href="#update">Update</a><a href="#permissions">Permissions</a><a href="#drives">USB drives</a><a href="#uninstall">Uninstall</a>
+    </nav>
+    <h2>Before you install</h2>
+    <p>The package installs Porpoise, Drive Setup, two background services and the Volisle and ExtBridge file system extensions. <strong>Eject and disconnect external drives first.</strong> Read the <a href="#drives">drive safety notes</a> before reconnecting them.</p>
+    <div class="actions">
+      <a class="button" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Download for Mac</a>
+      <a href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg.sha256">SHA-256 checksum</a>
+    </div>
+    <details>
+      <summary>Check the download in Terminal</summary>
+      <p>Download both files from the same <a href="https://github.com/El3ssar/porpoise/releases/latest">release</a>. If they’re in Downloads with their original names, run this command.</p>
+      <pre><code>cd ~/Downloads &amp;&amp; shasum -a 256 -c Porpoise.pkg.sha256</code></pre>
+      <p>Look for <code>Porpoise.pkg: OK</code>. If it fails, stop and check the download. This checks that the package matches the published file. It doesn’t establish the publisher’s identity.</p>
+    </details>
+    <h2>Run the installer</h2>
+    <ol>
+      <li>Open <strong>Porpoise.pkg</strong>. Porpoise is distributed outside the Mac App Store without Apple Developer ID signing or notarization. macOS may block the package or app.</li>
+      <li>If the warning says Apple cannot verify the developer, close the alert. Only proceed if you trust the source. In <strong>System Settings › Privacy &amp; Security</strong>, find Porpoise under Security and choose <strong>Open Anyway</strong>. Confirm with Touch ID or your password. <a href="https://support.apple.com/en-us/102445">Read Apple’s guidance</a>.</li>
+      <li>Follow the installer and approve the administrator prompt. Review Drive Setup before using external disks. Open Porpoise from Applications.</li>
+    </ol>
+    <p>If macOS reports damage or malware, stop. Do not disable system security features.</p>
 
-    <li>
-      <div>
-        <h2>Open it once, then click Done</h2>
-        <p>Open Porpoise.pkg, or Porpoise from Applications if you already ran the installer. macOS says it can't verify the app. Click <b>Done</b>, not Move to Trash. This step makes the Open Anyway button appear in System Settings.</p>
-      </div>
-      <figure role="img" aria-label="A macOS alert: “Porpoise” Not Opened. Apple could not verify “Porpoise” is free of malware. Buttons: Done, highlighted, and Move to Trash.">
-        <div class="mac-alert" aria-hidden="true">
-          <img src="../assets/icon.png" alt="">
-          <b>“Porpoise” Not Opened</b>
-          <p>Apple could not verify “Porpoise” is free of malware that may harm your Mac or compromise your privacy.</p>
-          <span class="mac-btn primary ring">Done</span>
-          <span class="mac-btn">Move to Trash</span>
-        </div>
-      </figure>
-    </li>
+    <h2 id="update">Update an existing copy</h2>
+    <p>Finish transfers, then eject and disconnect external drives. Choose <strong>Porpoise › Check for Updates…</strong>. If an older standalone copy offers <strong>Open Installer</strong>, choose it. Approve the installation and review Drive Setup again. You can manage automatic checks in Settings › General.</p>
+    <p>Upgrading from 0.20.1 keeps your existing appearance. To try Glass, choose Settings › Appearance › Design.</p>
 
-    <li>
-      <div>
-        <h2>Click Open Anyway in Privacy &amp; Security</h2>
-        <p>Choose <b>Apple menu › System Settings</b>, then <b>Privacy &amp; Security</b> in the sidebar. Scroll down to <b>Security</b>. Next to <i>“Porpoise” was blocked to protect your Mac</i>, click <b>Open Anyway</b>.</p>
-        <p class="hint">The button appears for about an hour after step 2. If it isn't there, open Porpoise again and come back.</p>
-      </div>
-      <figure role="img" aria-label="System Settings, Privacy and Security selected in the sidebar. Under Security: “Porpoise” was blocked to protect your Mac, with an Open Anyway button.">
-        <div class="mac-window settings" aria-hidden="true">
-          <div class="mac-titlebar"><i></i><i></i><i></i><span>Privacy &amp; Security</span></div>
-          <div class="settings-body">
-            <ul class="settings-side">
-              <li>General</li><li>Appearance</li><li>Accessibility</li><li>Desktop &amp; Dock</li><li>Displays</li>
-              <li class="sel">Privacy &amp; Security</li><li>Notifications</li><li>Battery</li>
-            </ul>
-            <div class="settings-main">
-              <b class="settings-head">Security</b>
-              <div class="settings-group">
-                <div class="settings-row"><span>Allow applications from</span><span class="mac-popup">App Store &amp; Known Developers</span></div>
-                <div class="settings-row target"><span>“Porpoise” was blocked to protect your Mac.</span><span class="mac-btn ring">Open Anyway</span></div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </figure>
-    </li>
+    <h2 id="permissions">Choose what to allow</h2>
+    <p>Porpoise works without Full Disk Access. Grant folder access when needed. Full Disk Access lets the app read other protected files, including other apps’ data. The optional administrator helper is separate and handles approved operations requiring elevated privileges.</p>
+    <p>Review filename and content indexing in <strong>Settings › Advanced › Instant search</strong>. Cloud connections are optional. See the <a href="/privacy/">privacy policy</a> for details.</p>
 
-    <li>
-      <div>
-        <h2>Confirm with your password</h2>
-        <p>macOS asks once more. Click <b>Open Anyway</b>, then enter your Mac login password or use Touch ID. Continue with installation or launch.</p>
-      </div>
-      <figure role="img" aria-label="A macOS alert: Open “Porpoise”? Buttons: Open Anyway, highlighted, and Done.">
-        <div class="mac-alert" aria-hidden="true">
-          <img src="../assets/icon.png" alt="">
-          <b>Open “Porpoise”?</b>
-          <p>Apple is not able to verify that it is free from malware. Open it only if you trust its source.</p>
-          <span class="mac-btn ring">Open Anyway</span>
-          <span class="mac-btn">Done</span>
-        </div>
-      </figure>
-    </li>
+    <h2 id="drives">Set up NTFS and ext4 drives</h2>
+    <aside class="notice" aria-label="Drive safety">
+      <strong>Back up your files first.</strong> Supported drives can mount automatically for reading and writing even when Porpoise is closed. Both drivers can lose recent saves after a sync error. Use a spare drive for testing and always eject in Finder before disconnecting.
+    </aside>
+    <ol>
+      <li>Open <strong>Porpoise Drive Setup</strong> in Applications or choose <strong>Tools › Automatic Drive Mounting…</strong> in Porpoise.</li>
+      <li>Choose <strong>Open File System Extensions</strong> and enable Volisle for NTFS and ExtBridge for ext4. On some versions of macOS, look under General › Login Items &amp; Extensions.</li>
+      <li>Choose <strong>Drive Access… › Open Files &amp; Folders</strong>. Expand <strong>drive-service</strong> and enable <strong>Removable Volumes</strong>. Permission for Porpoise alone doesn’t cover the service.</li>
+      <li>Connect a spare, supported USB drive with no important data. Choose <strong>Check Again</strong> even if Finder shows nothing. A successful mount verifies access for that format only. Check both formats separately.</li>
+    </ol>
+    <details>
+      <summary>What if drive-service is missing?</summary>
+      <p>Drive Setup offers <strong>Copy Path &amp; Open Full Disk Access</strong>. This broader permission lets the service access other protected files. If you accept that scope, click +, press Shift–Command–G, paste the path, then add and enable the service. After an update you may need to remove and re-add a stale entry.</p>
+      <p>If access is still denied, eject and disconnect drives before restarting. Don’t erase a drive to fix a permission problem.</p>
+    </details>
 
-    <li>
-      <div>
-        <h2>Set up drive support</h2>
-        <p>Enable Volisle and ExtBridge in File System Extensions. In Porpoise Drive Setup, choose <b>Drive Access</b> and allow <b>Removable Volumes</b> for <b>drive-service</b> under Files &amp; Folders. Permission for Porpoise alone is insufficient.</p>
-        <p>If the service is missing, choose <b>Copy Path &amp; Open Full Disk Access</b>. This gives the service broader access to protected files. If you agree, click +, press ⇧⌘G, paste the path, and enable the service. Remove and re-add an outdated entry if needed.</p>
-        <p>Connect a spare supported USB drive with no important data, then choose <b>Check Again</b>. Only a successful mount confirms access for that format. Reopen setup from Tools › Automatic Drive Mounting. Both drivers can lose recent saves after a sync error. Keep backups and eject drives in Finder.</p>
-      </div>
-    </li>
-  </ol>
-
-  <section class="guide-more" aria-labelledby="why">
-    <h2 id="why">Why does macOS ask?</h2>
-    <p>macOS opens downloaded apps without asking only if they are signed with a paid Apple Developer ID and checked by Apple. Porpoise is free and has no income, so it isn't. Porpoise is open source: you can read the code and <a href="https://github.com/El3ssar/porpoise#build-from-source">build it yourself</a>, and every release is built by GitHub Actions from the public repository.</p>
-  </section>
-
-  <p class="req">Requires macOS 15.4 or later on a Mac with Apple silicon. Questions? <a href="https://github.com/El3ssar/porpoise/issues/new/choose">Open an issue</a>.</p>
-</main>
-
-<footer>
-  <div class="wrap">
-    <span>Porpoise · GPL-3.0-or-later</span>
-    <div class="footer-links"><a href="/">Home</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="https://github.com/El3ssar/porpoise">Source on GitHub</a></div>
-  </div>
-</footer>
+    <h2 id="uninstall">Uninstall</h2>
+    <ol>
+      <li>Finish transfers and save any pending edits. To clear account data, <a href="/privacy/#remove">remove connected accounts</a> first. If you installed the optional administrator helper, use Settings › Advanced › Administrator helper › Uninstall Helper…</li>
+      <li>Eject and disconnect external drives. Quit Porpoise. Open <strong>Porpoise Drive Setup</strong> from Applications, choose <strong>Uninstall Porpoise…</strong> and follow the prompts.</li>
+      <li>Remove any remaining Porpoise or drive-service entries from Full Disk Access. Independently installed drivers, preferences and local support files may remain.</li>
+    </ol>
+    <p>Need help? <a href="https://github.com/El3ssar/porpoise/issues">Check known issues</a>. Keep private data out of public reports.</p>
+  </main>
+  <footer class="frame">
+    <div>
+      <a class="brand" href="/"><img src="/assets/favicon.png" width="32" height="32" alt="">Porpoise</a>
+      <nav aria-label="Project">
+        <a href="/install/">Installation</a>
+        <a href="https://github.com/El3ssar/porpoise/releases/latest">Release notes</a>
+        <a href="https://github.com/El3ssar/porpoise/issues">Issues</a>
+        <a href="https://github.com/El3ssar/porpoise">Source code</a>
+        <a href="/privacy/">Privacy policy</a>
+        <a href="/terms/">Terms of use</a>
+      </nav>
+    </div>
+    <p>Free and open source under <a href="https://github.com/El3ssar/porpoise/blob/main/LICENSE">GPL-3.0-or-later</a>. Inspired by <a href="https://apps.kde.org/dolphin/">KDE Dolphin</a>. Independent of KDE and Google.</p>
+  </footer>
 </body>
 </html>

@@ -7,7 +7,17 @@ final class TransferProgressView: NSView {
     private let title = NSTextField(labelWithString: "")
     private let counts = NSTextField(labelWithString: "")
     private let current = NSTextField(labelWithString: "")
-    private let progress = ThinProgressView(thickness: 6, label: "Transfer progress")
+    private let progress = ThinProgressView(thickness: 7, label: "Transfer progress", track: { Theme.frame }, fill: { Theme.selection })
+    private let thumbnail = TransferThumbnail(frame: .zero)
+    private let route = NSTextField(labelWithString: "")
+    private let speed = NSTextField(labelWithString: "")
+    private let trend = SpeedHistoryView(frame: .zero)
+    private let destination = NSButton(title: "Open Destination", target: nil, action: nil)
+    var showsTrend = false
+    private var hasTrend = false
+    private var overviewID: UUID?
+    private var showsOverview: Bool { hasTrend && !isExpanded }
+    private var bodyHeight: CGFloat { isExpanded ? 268 : showsOverview ? 238 : 164 }
     private let amount = NSTextField(labelWithString: "")
     private let percentage = NSTextField(labelWithString: "")
     private let remaining = NSTextField(labelWithString: "")
@@ -22,14 +32,26 @@ final class TransferProgressView: NSView {
     private(set) var isExpanded = false
     var onHeightChanged: (() -> Void)?
     var onDismiss: (() -> Void)?
-    var preferredHeight: CGFloat { (isExpanded ? 268 : 164) + (safety.isHidden ? 0 : 80) }
+    var preferredHeight: CGFloat { bodyHeight + (safety.isHidden ? 0 : 80) }
     override var isFlipped: Bool { true }
 
     init(window: NSWindow?) {
         parentWindow = window
         super.init(frame: .zero)
         wantsLayer = true
-        title.font = Tokens.font(.headline)
+        title.font = DesignStyle.font(size: 14.5, weight: .semibold)
+        route.font = DesignStyle.font(size: 12.5)
+        route.lineBreakMode = .byTruncatingMiddle
+        speed.font = .monospacedSystemFont(ofSize: Tokens.FontSize.callout, weight: .medium)
+        trend.compact = true
+        destination.target = self
+        destination.action = #selector(openDestination)
+        destination.isBordered = false
+        destination.font = DesignStyle.font(size: 12.5, weight: .medium)
+        for v in [thumbnail, route, speed, trend, destination] as [NSView] {
+            v.isHidden = true
+            addSubview(v)
+        }
         counts.font = Tokens.font(.body, digits: true)
         current.font = Tokens.font(.callout)
         amount.font = Tokens.font(.footnote, digits: true)
@@ -66,19 +88,47 @@ final class TransferProgressView: NSView {
 
     private func applyTheme() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Theme.windowBackground.cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
             title.textColor = Theme.viewText
             counts.textColor = Theme.viewTextInactive
             current.textColor = hasFailures ? Theme.transferDanger : Theme.viewText
-            for label in [amount, percentage, remaining] { label.textColor = Theme.viewTextInactive }
+            for label in [amount, remaining, route] { label.textColor = Theme.viewTextInactive }
+            percentage.textColor = Theme.activeText
+            speed.textColor = Theme.windowText
+            destination.contentTintColor = Theme.activeText
         }
         speedHistory.needsDisplay = true
+        trend.needsDisplay = true
     }
 
     override func layout() {
         super.layout()
         let width = max(0, bounds.width)
-        title.frame = CGRect(x: 0, y: 0, width: width, height: 18)
+        let controlsSize = controls.fittingSize
+        disclosure.sizeToFit()
+        for v in [thumbnail, route, speed, trend] as [NSView] { v.isHidden = !showsOverview }
+        destination.isHidden = !showsOverview || activity?.destination?.isFileURL != true
+        counts.isHidden = showsOverview
+        safety.frame = CGRect(x: 0, y: bodyHeight + 2, width: width, height: safety.isHidden ? 0 : 76)
+        safety.documentView?.frame.size.width = safety.contentSize.width
+        if showsOverview {
+            let textWidth = max(0, width - controlsSize.width - 92)
+            thumbnail.frame = CGRect(x: 3, y: 0, width: 66, height: 44)
+            title.frame = CGRect(x: 82, y: 0, width: textWidth, height: 20)
+            route.frame = CGRect(x: 82, y: 23, width: textWidth, height: 20)
+            controls.frame = CGRect(x: max(0, width - controlsSize.width), y: 6, width: controlsSize.width, height: 30)
+            current.frame = CGRect(x: 1, y: 65, width: max(0, width - 58), height: 20)
+            percentage.frame = CGRect(x: max(0, width - 54), y: 65, width: 53, height: 20)
+            progress.frame = CGRect(x: 3, y: 94, width: max(0, width - 6), height: 7)
+            amount.frame = CGRect(x: 1, y: 112, width: width * 0.48, height: 18)
+            remaining.frame = CGRect(x: width * 0.48, y: 112, width: width * 0.52, height: 18)
+            trend.frame = CGRect(x: 3, y: 140, width: max(0, width - 6), height: 62)
+            speed.frame = CGRect(x: 1, y: 218, width: width * 0.32, height: 18)
+            destination.frame = CGRect(x: max(0, width - 128), y: 215, width: 128, height: 22)
+            disclosure.frame = CGRect(x: (width - disclosure.frame.width) / 2, y: 216, width: disclosure.frame.width, height: 22)
+            return
+        }
+        title.frame = CGRect(x: 0, y: 0, width: width, height: 20)
         current.frame = CGRect(x: 0, y: 26, width: width, height: 18)
         counts.frame = CGRect(x: 0, y: 52, width: width, height: 18)
         progress.frame = CGRect(x: 0, y: 82, width: max(0, width - 48), height: 8)
@@ -87,13 +137,11 @@ final class TransferProgressView: NSView {
         let metricsY: CGFloat = isExpanded ? 208 : 104
         amount.frame = CGRect(x: 0, y: metricsY, width: width * 0.42, height: 18)
         remaining.frame = CGRect(x: width * 0.42, y: metricsY, width: width * 0.58, height: 18)
-        safety.frame = CGRect(x: 0, y: metricsY + 62, width: width, height: safety.isHidden ? 0 : 76)
-        safety.documentView?.frame.size.width = safety.contentSize.width
-        let controlsSize = controls.fittingSize
         controls.frame = CGRect(x: max(0, width - controlsSize.width), y: metricsY + 32, width: controlsSize.width, height: 24)
-        disclosure.sizeToFit()
         disclosure.frame = CGRect(x: 0, y: metricsY + 34, width: disclosure.frame.width, height: 20)
     }
+
+    @objc private func openDestination() { run(.reveal) }
 
     @objc private func toggleSpeed() {
         isExpanded.toggle()
@@ -104,6 +152,7 @@ final class TransferProgressView: NSView {
         disclosure.setAccessibilityLabel(isExpanded ? "Hide transfer details" : "Show transfer details")
         disclosure.toolTip = isExpanded ? "Hide transfer speed and timing" : "Show transfer speed and timing"
         disclosure.setAccessibilityValue(isExpanded ? 1 : 0)
+        if let activity { update(activity) }
         needsLayout = true
         onHeightChanged?()
     }
@@ -112,7 +161,30 @@ final class TransferProgressView: NSView {
         self.activity = activity
         let presentation = ActivityPresentation(activity)
         let summary = presentation.transfer
+        hasTrend =
+            showsTrend && activity.state.isActive && activity.isQueued && summary.speedSamples.count >= 2 && !presentation.hasFailures
+            && activity.destination != nil && !activity.sources.isEmpty
         title.stringValue = presentation.title
+        if showsOverview, let first = activity.sources.first, let folder = activity.destination {
+            if overviewID != activity.id {
+                overviewID = activity.id
+                // Bound the cost of describing a large mixed selection on the main thread.
+                let source = first.deletingLastPathComponent()
+                let origin =
+                    activity.sources.count > 128
+                    ? "Selected items"
+                    : activity.sources.allSatisfy { $0.deletingLastPathComponent() == source } ? Activity.name(source) : "Multiple locations"
+                route.stringValue = origin + "   →   " + Activity.name(folder)
+                route.toolTip = route.stringValue
+                let model = ((activity.originWindow as? NSWindow)?.windowController as? MainWindowController)?.view.model
+                let item = model?.rows.prefix(256).first { $0.item.url == first }?.item
+                thumbnail.show(item, fallback: NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil), size: 66, cachedOnly: true)
+            }
+            title.stringValue =
+                activity.sources.count == 1 ? presentation.title : "\(activity.kind.verb) \(FileFormat.itemCount(activity.sources.count))"
+            trend.samples = summary.speedSamples
+            speed.stringValue = summary.speedText ?? ""
+        }
         title.toolTip = presentation.title
         func count(_ done: Int?, _ total: Int?, _ name: String) -> String {
             guard let done, let total else {
@@ -179,7 +251,7 @@ final class TransferProgressView: NSView {
             ? "\(FileFormat.size(summary.doneBytes)) of \(FileFormat.size(summary.totalBytes))" : FileFormat.size(summary.doneBytes)
         percentage.stringValue = "\(Int((summary.fraction * 100).rounded()))%"
         amount.toolTip = amount.stringValue
-        remaining.stringValue = presentation.compactStatus
+        remaining.stringValue = showsOverview ? summary.timeLeftText ?? presentation.compactStatus : presentation.compactStatus
         remaining.toolTip = remaining.stringValue
         speedHistory.currentSpeed = summary.bytesPerSecond
         speedHistory.averageSpeed = summary.averageBytesPerSecond
@@ -198,13 +270,15 @@ final class TransferProgressView: NSView {
         setActions(presentation.progressActions, allowsDismissal: activity.state.isEnded)
         setAccessibilityLabel(presentation.title + ". " + counts.stringValue + ". " + current.stringValue + (details.map { ". " + $0 } ?? ""))
         setAccessibilityValueDescription(
-            (presentation.isIndeterminate ? "" : percentage.stringValue + ". ") + remaining.stringValue)
+            (presentation.isIndeterminate ? "" : percentage.stringValue + ". ") + presentation.compactStatus)
         needsLayout = true
     }
 
     private var offeredDismissal = false
+    private var usedIcons = false
     private func setActions(_ desired: [ActivityAction], allowsDismissal: Bool) {
-        guard desired != actions || offeredDismissal != allowsDismissal else { return }
+        guard desired != actions || offeredDismissal != allowsDismissal || usedIcons != showsOverview else { return }
+        usedIcons = showsOverview
         offeredDismissal = allowsDismissal
         actions = desired
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -221,6 +295,15 @@ final class TransferProgressView: NSView {
             }
             let button = ClosureButton(title: label) { [weak self] _ in self?.run(action) }
             button.controlSize = .small; button.bezelStyle = .rounded
+            if showsOverview {
+                let symbol = action == .cancel ? "xmark.circle" : action == .pause ? "pause.circle" : "play.circle"
+                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(
+                    .init(pointSize: 20, weight: .regular))
+                button.isBordered = false
+                button.contentTintColor = action == .cancel ? Theme.windowTextInactive : Theme.activeText
+                button.imagePosition = .imageOnly
+                button.controlSize = .regular
+            }
             button.toolTip = action == .cancel ? "Cancel this transfer" : action.help
             button.setAccessibilityLabel(label); controls.addArrangedSubview(button)
         }

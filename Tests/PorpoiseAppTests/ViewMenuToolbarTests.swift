@@ -194,6 +194,7 @@ import Testing
     /// The Mac key set's toolbar ends with Share and Action ⋯; Dolphin's with its menu. Action opens the selection's
     /// context menu (the folder's without one).
     @Test func macToolbarHasShareAndActionDolphinsHasItsMenu() async throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
         let previous = NSApp.mainMenu, popUp = W.popUpActionMenu
         defer {
             NSApp.mainMenu = previous

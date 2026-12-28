@@ -8,7 +8,32 @@ import Testing
 @testable import PorpoiseServices
 
 extension ColumnViewTests {
+    @Test func glassDefaultsFollowTheThemeUntilUserResizes() async throws {
+        let s = try tree()
+        let (pane, window, _) = try await pane(s.url)
+        defer { window.close() }
+        let b = try browser(pane)
+        pane.list.select(s.path("A"))
+        #expect(pane.scroll.frame.width == 217)
+        #expect(b.after?.scroll.frame.minX == 218)
+        #expect(pane.list.iconSize == 22 && b.after?.list.iconSize == 22)
+        b.resize(column: 0, to: 283, all: false)
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
+        b.layoutSubtreeIfNeeded()
+        #expect(b.width(of: s.url) == 283)
+        #expect(pane.list.iconSize == 16 && b.after?.list.iconSize == 16)
+        #expect(b.width(of: s.path("A")) == ViewStyleStore.defaultBrowserColumnWidth)
+        b.resize(column: 1, to: 246, all: true)
+        Settings.shared.updateAppearance { $0.themeName = DesignTheme.glass.name }
+        Theme.lookChanged()
+        b.layoutSubtreeIfNeeded()
+        #expect(b.width(of: s.url) == 246 && b.width(of: s.path("A")) == 246)
+    }
+
     @Test func columnsResizeLikeFinders() async throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
         let s = try tree()
         let (pane, window, _) = try await pane(s.url)
         defer { window.close() }
@@ -296,6 +321,8 @@ extension ColumnViewTests {
     }
 
     @Test func theHandleMenuRightSizesColumns() async throws {
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        Theme.lookChanged()
         let s = try tree()
         try s.file("A long name that needs a wider column than the others.txt")
         let (pane, window, _) = try await pane(s.url, width: 1400)

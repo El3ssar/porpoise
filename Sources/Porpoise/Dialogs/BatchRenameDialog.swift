@@ -9,6 +9,9 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
     private var plan: BatchRenamePlan?
     private var rows: [BatchRenameRuleRow] = []
     private let rules = NSStackView()
+    private var ruleHeight: NSLayoutConstraint!
+    private let previewItems: [FileItem]
+    private var thumbnailObserver: NSObjectProtocol?
     private let presetMenu = NSPopUpButton()
     private let presetName = NSTextField(string: "")
     private let extensionMenu = NSPopUpButton()
@@ -25,8 +28,8 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
     private var snapshotGeneration = 0
     private var finished = false
 
-    static func run(_ sources: [URL], window: NSWindow?, done: @escaping ([URL]) -> Void) {
-        let controller = BatchRenameDialog(sources, done: done)
+    static func run(_ sources: [URL], window: NSWindow?, items: [FileItem] = [], done: @escaping ([URL]) -> Void) {
+        let controller = BatchRenameDialog(sources, items: items, done: done)
         guard let sheet = controller.window else { return }
         if let window {
             window.beginSheet(sheet) { _ in controller.window?.orderOut(nil) }
@@ -35,19 +38,34 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
         }
     }
 
-    init(_ sources: [URL], snapshot: BatchRenameSnapshot? = nil, done: @escaping ([URL]) -> Void) {
+    init(_ sources: [URL], snapshot: BatchRenameSnapshot? = nil, items: [FileItem] = [], done: @escaping ([URL]) -> Void) {
         self.sources = sources; self.done = done
+        previewItems = items
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 960, height: 680), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: 914, height: 650), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: false)
         window.title = "Batch Rename"; window.minSize = NSSize(width: 900, height: 640)
+        window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
+        window.contentView = CommandDialogSurface(frame: NSRect(x: 0, y: 0, width: 914, height: 650))
         super.init(window: window)
         build()
         // Its rows' text colors are the palette's at the time they are made.
         Theme.whenChanged(self) { [weak self] in self?.table.reloadData() }
+        if !items.isEmpty {
+            thumbnailObserver = NotificationCenter.default.addObserver(forName: Thumbnails.ready, object: nil, queue: .main) { [weak self] note in
+                guard let self, let url = note.object as? URL else { return }
+                let visible = self.table.rows(in: self.table.visibleRect)
+                guard visible.location != NSNotFound else { return }
+                for row in visible.location..<NSMaxRange(visible) where self.sources[safe: row] == url {
+                    self.table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
+                }
+            }
+        }
         addRule(.replace(find: "", with: "", regex: false, caseSensitive: true))
         if let snapshot { self.snapshot = snapshot; updatePreview() } else { refreshSnapshot() }
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { if let thumbnailObserver { NotificationCenter.default.removeObserver(thumbnailObserver) } }
 
     private func build() {
         guard window?.contentView != nil else { return }
@@ -56,54 +74,108 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
             stack.addArrangedSubview(view)
             if stretch { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         }
-        let title = NSTextField(labelWithString: "Rename \(sources.count) items"); title.font = Theme.boldFont; add(title)
+        let title = NSTextField(labelWithString: "Rename \(sources.count) items")
+        title.font = DesignStyle.font(size: 20, weight: .semibold)
+        let refresh = ClosureButton(title: "Refresh Files") { [weak self] _ in self?.refreshSnapshot() }
+        refresh.controlSize = .large
+        add(NSStackView(views: [title, NSView(), refresh]))
         presetMenu.target = self; presetMenu.action = #selector(loadPreset); reloadPresets()
         presetMenu.setAccessibilityLabel("Saved rename presets"); presetMenu.widthAnchor.constraint(equalToConstant: 210).isActive = true
         presetName.placeholderString = "Preset name"; presetName.setAccessibilityLabel("Preset name")
         let save = ClosureButton(title: "Save Preset") { [weak self] _ in self?.savePreset() }
         let delete = ClosureButton(title: "Delete Preset") { [weak self] _ in self?.deletePreset() }
-        let presets = NSStackView(views: [presetMenu, presetName, save, delete]); presets.spacing = Tokens.Space.s; add(presets)
+        presetName.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        for button in [presetMenu, save, delete] { button.controlSize = .large }
+        presetName.controlSize = .large; presetName.bezelStyle = .roundedBezel
+        let presets = NSStackView(views: [presetMenu, presetName, save, delete, NSView()]); presets.spacing = Tokens.Space.s; add(presets)
+        let card = CommandDialogCard()
+        let editor = NSStackView()
+        editor.orientation = .vertical; editor.alignment = .leading; editor.spacing = Tokens.Space.m
+        card.addSubview(editor); editor.translatesAutoresizingMaskIntoConstraints = false
+        let pad = Tokens.Space.l
+        NSLayoutConstraint.activate([
+            editor.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: pad),
+            editor.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -pad),
+            editor.topAnchor.constraint(equalTo: card.topAnchor, constant: pad),
+            editor.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -pad),
+        ])
+        add(card)
+
         rules.orientation = .vertical; rules.alignment = .leading; rules.spacing = Tokens.Space.s
         let document = FlippedView(); document.addSubview(rules); rules.translatesAutoresizingMaskIntoConstraints = false
         let ruleScroll = NSScrollView(); ruleScroll.hasVerticalScroller = true; ruleScroll.autohidesScrollers = true
+        ruleScroll.drawsBackground = false; ruleScroll.contentView.drawsBackground = false
         ruleScroll.documentView = document; document.translatesAutoresizingMaskIntoConstraints = false
+        editor.addArrangedSubview(ruleScroll)
+        ruleHeight = ruleScroll.heightAnchor.constraint(equalToConstant: 40)
         NSLayoutConstraint.activate([
             document.widthAnchor.constraint(equalTo: ruleScroll.contentView.widthAnchor),
             rules.leadingAnchor.constraint(equalTo: document.leadingAnchor), rules.trailingAnchor.constraint(equalTo: document.trailingAnchor),
             rules.topAnchor.constraint(equalTo: document.topAnchor, constant: Tokens.Space.xs),
             rules.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -Tokens.Space.xs),
-            ruleScroll.heightAnchor.constraint(equalToConstant: 150),
+            ruleHeight, ruleScroll.widthAnchor.constraint(equalTo: editor.widthAnchor),
         ])
-        add(ruleScroll)
         let addButton = ClosureButton(title: "Add Rule") { [weak self] _ in
             self?.addRule(.replace(find: "", with: "", regex: false, caseSensitive: true)); self?.updatePreview()
         }
-        let refresh = ClosureButton(title: "Refresh Files") { [weak self] _ in self?.refreshSnapshot() }
         extensionMenu.addItems(withTitles: ["Keep extension", "Lowercase extension", "Change extension", "Include extension in rules"])
         extensionMenu.target = self; extensionMenu.action = #selector(extensionChanged); extensionMenu.setAccessibilityLabel("Extension handling")
         extensionText.placeholderString = "New extension"; extensionText.delegate = self; extensionText.isEnabled = false
         extensionText.setAccessibilityLabel("New extension"); extensionText.widthAnchor.constraint(equalToConstant: 110).isActive = true
-        let controls = NSStackView(views: [addButton, refresh, extensionMenu, extensionText]); controls.spacing = Tokens.Space.s; add(controls)
+        addButton.controlSize = .large; extensionMenu.controlSize = .large
+        extensionText.isHidden = true
+        let controls = NSStackView(views: [addButton, extensionMenu, extensionText]); controls.spacing = Tokens.Space.s
+        editor.addArrangedSubview(controls)
         let hint = NSTextField(
-            wrappingLabelWithString:
-                "Rules run from top to bottom. Positions start at 0; −1 inserts at the end. Regex replacement uses $1, $2…\nTokens: {name}, {ext}, {created:yyyy-MM-dd}, {modified:yyyy-MM-dd}, {exif:yyyy-MM-dd}, {width}, {height}, {artist}, {album}, {title}. Missing metadata blocks that row."
-        )
-        hint.font = .systemFont(ofSize: Tokens.FontSize.small); hint.textColor = Theme.viewTextInactive; add(hint)
-        for (id, title, width) in [("old", "Current name", 280.0), ("new", "New name", 280.0), ("status", "Status", 320.0)] {
+            labelWithString:
+                "Rules run from top to bottom. Positions start at 0. Use −1 to insert at the end.")
+        hint.font = Tokens.font(.callout); hint.textColor = Theme.viewTextInactive
+        let help = ClosureButton(title: "Rule Help") { [weak self] _ in
+            guard let window = self?.window else { return }
+            let alert = NSAlert()
+            alert.messageText = "Rename rules"
+            alert.informativeText = """
+                Regex replacement uses $1, $2… for capture groups.
+
+                Template tokens include {name}, {ext}, {created:yyyy-MM-dd}, {modified:yyyy-MM-dd}, {exif:yyyy-MM-dd}, {width}, {height}, {artist}, {album}, {title}.
+
+                Missing metadata blocks that row.
+                """
+            alert.beginSheetModal(for: window)
+        }
+        help.bezelStyle = .helpButton; help.setAccessibilityLabel("Rename rules and template tokens")
+        editor.addArrangedSubview(NSStackView(views: [hint, help]))
+        for (id, title, width) in [("old", "Current name", 294.0), ("new", "New name", 378.0), ("status", "Status", 145.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = title; column.width = width
+            column.minWidth = 100
+            column.resizingMask = id == "new" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
             table.addTableColumn(column)
         }
-        table.dataSource = self; table.delegate = self; table.usesAlternatingRowBackgroundColors = true
-        table.rowHeight = 24; table.setAccessibilityLabel("Batch rename preview")
+        table.style = .plain; table.columnAutoresizingStyle = .sequentialColumnAutoresizingStyle
+        table.dataSource = self; table.delegate = self; table.backgroundColor = .clear
+        table.intercellSpacing = .zero; table.rowHeight = 40; table.setAccessibilityLabel("Batch rename preview")
         let preview = NSScrollView(); preview.documentView = table; preview.hasVerticalScroller = true; preview.hasHorizontalScroller = true
-        preview.borderType = .bezelBorder; preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-        add(preview)
-        status.font = .systemFont(ofSize: Tokens.FontSize.callout); add(status)
+        preview.autohidesScrollers = true; preview.drawsBackground = false; preview.contentView.drawsBackground = false
+        let previewCard = CommandDialogCard()
+        previewCard.addSubview(preview); preview.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            preview.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: pad),
+            preview.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -pad),
+            preview.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: Tokens.Space.s),
+            preview.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -Tokens.Space.s),
+            preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 135),
+        ])
+        add(previewCard)
+        status.font = Tokens.font(.body)
         apply.target = self; apply.action = #selector(applyRename); apply.keyEquivalent = "\r"; apply.isEnabled = false
         cancel.target = self; cancel.action = #selector(cancelRename); cancel.keyEquivalent = "\u{1b}"
+        for button in [cancel, apply] {
+            button.controlSize = .large
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 92).isActive = true
+        }
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, cancel, apply]); buttons.spacing = Tokens.Space.s
-        stack.setCustomSpacing(Tokens.Space.xxl, after: status); add(buttons)
+        let buttons = NSStackView(views: [status, spacer, cancel, apply]); buttons.spacing = Tokens.Space.s
+        stack.setCustomSpacing(Tokens.Space.xxl, after: previewCard); add(buttons)
     }
 
     private func reloadPresets() {
@@ -144,7 +216,12 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
         rules.arrangedSubviews.forEach {
             rules.removeArrangedSubview($0); $0.removeFromSuperview()
         }
-        for row in rows { rules.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: rules.widthAnchor).isActive = true }
+        ruleHeight.constant = CGFloat(min(3, max(1, rows.count))) * 40
+        for (index, row) in rows.enumerated() {
+            rules.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rules.widthAnchor).isActive = true
+            row.updateMoveActions(canMoveUp: index > 0, canMoveDown: index + 1 < rows.count)
+        }
         updatePreview()
     }
     private func refreshSnapshot() {
@@ -208,7 +285,9 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
             status.stringValue = error.localizedDescription; status.textColor = Theme.negativeText; table.reloadData()
         }
     }
-    @objc private func extensionChanged() { extensionText.isEnabled = extensionMenu.indexOfSelectedItem == 2; updatePreview() }
+    @objc private func extensionChanged() {
+        extensionText.isEnabled = extensionMenu.indexOfSelectedItem == 2; extensionText.isHidden = !extensionText.isEnabled; updatePreview()
+    }
     func controlTextDidChange(_ obj: Notification) { updatePreview() }
     @objc private func loadPreset() {
         guard let name = presetMenu.selectedItem?.representedObject as? String,
@@ -288,7 +367,37 @@ final class BatchRenameDialog: SecondaryWindowController, NSTableViewDataSource,
         default: value = row?.problem ?? (row?.changes == true ? "Ready" : "Unchanged")
         }
         let text = NSTextField(labelWithString: value); text.lineBreakMode = .byTruncatingMiddle; text.toolTip = value
-        text.textColor = row?.problem == nil ? Theme.viewText : Theme.negativeText
-        return text
+        let id = tableColumn?.identifier.rawValue
+        text.font = Tokens.font(.body, weight: id == "new" ? .medium : .regular)
+        text.textColor = row?.problem != nil ? Theme.negativeText : (id == "status" ? Theme.viewTextInactive : Theme.viewText)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if id == "new" { return CommandTextCell(text) }
+        let icon = NSImageView()
+        icon.setAccessibilityElement(false)
+        icon.widthAnchor.constraint(equalToConstant: id == "old" ? 30 : 18).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let cell = NSStackView(views: [icon, text]); cell.spacing = Tokens.Space.s
+        if id == "old" {
+            let url = sources[index]
+            let item = previewItems[safe: index].flatMap { $0.url == url ? $0 : nil }
+            if let item, url.isFileURL, Thumbnails.wantsPreview(item), let image = Thumbnails.shared.thumbnail(for: item, size: 30) {
+                icon.image = image
+            } else {
+                icon.image = NSImage(systemSymbolName: item?.isDirectory == true ? "folder.fill" : "doc", accessibilityDescription: nil)
+                icon.contentTintColor = Theme.accent
+            }
+            let arrow = NSImageView()
+            arrow.image = NSImage(systemSymbolName: "arrow.right", accessibilityDescription: nil)
+            arrow.contentTintColor = Theme.windowTextInactive
+            arrow.setAccessibilityElement(false)
+            cell.addArrangedSubview(NSView()); cell.addArrangedSubview(arrow)
+            cell.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: Tokens.Space.xl)
+        } else {
+            let ready = row?.changes == true && row?.problem == nil
+            let symbol = row?.problem != nil ? "exclamationmark.triangle.fill" : (ready ? "checkmark.circle.fill" : "minus.circle")
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            icon.contentTintColor = ready ? Theme.positiveText : text.textColor
+        }
+        return cell
     }
 }

@@ -4,36 +4,36 @@ import AppKit
 /// animation shares. The clock is `FrameClock` (and `Animator` on it); Reduce Motion is `Animator.reducesMotion`.
 enum Motion {
     /// Items gliding to their new places: a filter, a search, a remote change, a reflow.
-    static let glide: TimeInterval = 0.3
+    static var glide: TimeInterval { DesignStyle.metric("duration.glide", 0.3) * DesignStyle.metric("motion", 1) }
     /// Search results coming in one after another; a listing changed elsewhere settling in.
-    static let searchResults: TimeInterval = 0.45
-    static let remote: TimeInterval = 0.35
+    static var searchResults: TimeInterval { DesignStyle.metric("duration.searchResults", 0.45) * DesignStyle.metric("motion", 1) }
+    static var remote: TimeInterval { DesignStyle.metric("duration.remote", 0.35) * DesignStyle.metric("motion", 1) }
     /// The split view: copies flying between the panes as it opens, the pane sliding open and closed (its flights back
     /// take as long), the handle going back to the middle.
-    static let flight: TimeInterval = 0.42
-    static let splitOpen: TimeInterval = 0.28
-    static let splitClose: TimeInterval = 0.24
-    static let splitReset: TimeInterval = 0.2
+    static var flight: TimeInterval { DesignStyle.metric("duration.flight", 0.42) * DesignStyle.metric("motion", 1) }
+    static var splitOpen: TimeInterval { DesignStyle.metric("duration.splitOpen", 0.28) * DesignStyle.metric("motion", 1) }
+    static var splitClose: TimeInterval { DesignStyle.metric("duration.splitClose", 0.24) * DesignStyle.metric("motion", 1) }
+    static var splitReset: TimeInterval { DesignStyle.metric("duration.splitReset", 0.2) * DesignStyle.metric("motion", 1) }
     /// A panel (Places, Information) sliding in and out; Places sections folding.
-    static let panelOpen: TimeInterval = 0.22
-    static let panelClose: TimeInterval = 0.18
-    static let fold: TimeInterval = 0.24
+    static var panelOpen: TimeInterval { DesignStyle.metric("duration.panelOpen", 0.22) * DesignStyle.metric("motion", 1) }
+    static var panelClose: TimeInterval { DesignStyle.metric("duration.panelClose", 0.18) * DesignStyle.metric("motion", 1) }
+    static var fold: TimeInterval { DesignStyle.metric("duration.fold", 0.24) * DesignStyle.metric("motion", 1) }
     /// The Column view scrolling to a new column; the zoom steps (Cmd+= and Cmd+-).
-    static let scroll: TimeInterval = 0.22
-    static let zoomStep: TimeInterval = 0.16
+    static var scroll: TimeInterval { DesignStyle.metric("duration.scroll", 0.22) * DesignStyle.metric("motion", 1) }
+    static var zoomStep: TimeInterval { DesignStyle.metric("duration.zoomStep", 0.16) * DesignStyle.metric("motion", 1) }
     /// The Applications grid's items gliding to new places.
-    static let appsGlide: TimeInterval = 0.34
+    static var appsGlide: TimeInterval { DesignStyle.metric("duration.appsGlide", 0.34) * DesignStyle.metric("motion", 1) }
     /// A control fading in or out.
-    static let fade: TimeInterval = 0.18
+    static var fade: TimeInterval { DesignStyle.metric("duration.fade", 0.18) * DesignStyle.metric("motion", 1) }
     /// The Space preview window zooming out of its item and back.
-    static let previewZoom: TimeInterval = 0.16
+    static var previewZoom: TimeInterval { DesignStyle.metric("duration.previewZoom", 0.16) * DesignStyle.metric("motion", 1) }
     /// A progress bar's fill moving to its new fraction.
-    static let progress: TimeInterval = 0.16
+    static var progress: TimeInterval { DesignStyle.metric("duration.progress", 0.16) * DesignStyle.metric("motion", 1) }
     /// One sweep of an indeterminate progress bar's band (it repeats; Reduce Motion stops it).
-    static let indeterminate: TimeInterval = 1.2
+    static var indeterminate: TimeInterval { DesignStyle.metric("duration.indeterminate", 1.2) * DesignStyle.metric("motion", 1) }
     /// The hover highlight (Breeze animates hover): quick in, a little slower out.
-    static let hoverIn: TimeInterval = 0.085
-    static let hoverOut: TimeInterval = 0.14
+    static var hoverIn: TimeInterval { DesignStyle.metric("duration.hoverIn", 0.085) * DesignStyle.metric("motion", 1) }
+    static var hoverOut: TimeInterval { DesignStyle.metric("duration.hoverOut", 0.14) * DesignStyle.metric("motion", 1) }
 
     static func lerp(_ a: CGFloat, _ b: CGFloat, _ p: CGFloat) -> CGFloat { a + (b - a) * p }
     static func lerp(_ a: CGPoint, _ b: CGPoint, _ p: CGFloat) -> CGPoint { CGPoint(x: lerp(a.x, b.x, p), y: lerp(a.y, b.y, p)) }

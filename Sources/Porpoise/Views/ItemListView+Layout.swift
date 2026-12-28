@@ -70,6 +70,7 @@ extension ItemListView {
             compactPendingRename = nil
         }
         cloudRects = [:]
+        refreshFontAfterModeChange()
         cacheGeometryTopology()
         groupHeaderFrames = []
         let width = max(layoutWidthOverride ?? visibleWidth, 100)
@@ -106,27 +107,33 @@ extension ItemListView {
 
     private var groupHeaderHeight: CGFloat { model.groups.isEmpty ? 0 : lineHeight + 14 }
 
+    /// The desktop has a placed grid of its own. In a browsing pane a landscape preview
+    /// can use the space alongside its square glyph without stretching the glyph.
+    var gallery: Bool { mode == .icons && presentation.styled && !onStyledDesktop && model.props.previews }
+
     func iconsItemWidth() -> CGFloat {
         let level = CGFloat(ZoomLevels.continuousLevel(for: iconSize))
         let idx = CGFloat(Settings.shared.iconsLabelWidthIndex)
         let fontFactor = max(0.8, textWidth("x") / 7)
         let w = 48 + idx * 64 * fontFactor * exp(level / 13)
-        return max(iconSize + 4 * Self.pad + 12, w)
+        return max(iconSize + 4 * Self.pad + 12, w, gallery ? iconSize * 1.5 + 32 : 0)
     }
 
     var iconsCellSize: NSSize {
-        NSSize(
-            width: iconsItemWidth(), height: 3 * Self.pad + iconSize + CGFloat(maxLabelLines + model.props.roles(for: .icons).count) * lineHeight + 4)
+        let lines = maxLabelLines + model.props.roles(for: .icons).count
+        let spacing = gallery ? 30 + 2 * Self.pad : 3 * Self.pad + 4
+        return NSSize(width: iconsItemWidth(), height: iconSize + CGFloat(lines) * lineHeight + spacing)
     }
 
     /// Icons: rows of equal cells; each group starts a new row under its header.
     private func layoutIcons(width: CGFloat) -> NSSize {
-        let margin = Self.margin, groupH = groupHeaderHeight
+        let margin: CGFloat = gallery ? 12 : Self.margin
+        let groupH = groupHeaderHeight
         let avail = width - 2 * margin
         columns = max(1, Int(avail / iconsItemWidth()))
         let w = floor(avail / CGFloat(columns))
         let h = iconsCellSize.height
-        var y = margin
+        var y = gallery ? margin + 8 : margin
         var bands: [ItemCellFrames.Band] = []
         var start = 0
         for end in geometryHeaderStarts + [model.rows.count] {
@@ -348,13 +355,25 @@ extension ItemListView {
 
     /// Details: one row per item; Name takes the width the other columns leave, unless the user sized it.
     private func layoutDetails(width: CGFloat) -> NSSize {
-        detailsRoles = [.name] + model.props.roles(for: .details)
-        let h = 2 * Self.pad + max(iconSize, lineHeight) + 2
         let side = Self.sidePadding, groupH = groupHeaderHeight
         let saved = ViewStyleStore().columnWidths
+        let props = model.props
+        let compact = width <= presentation.compactWidth
+        adaptiveDetails = presentation.adaptive && props.extraRoles[ViewMode.details.rawValue] == nil
+        let roles: [ItemRole] =
+            adaptiveDetails ? (compact ? [.modificationTime, .size] : [.modificationTime, .type, .size]) : props.roles(for: .details)
+        detailsRoles = [.name] + roles
+        let widths = adaptiveDetails ? presentation.widths(compact: compact) : [:]
+        let sizeKey = ViewMode.details.rawValue + (props.previews ? ".preview" : "")
+        let defaultSize = compact ? presentation.compactIconWidth : presentation.iconWidth
+        defaultDetailsIcon = defaultSize > 0 && props.sizes[sizeKey] == nil && props.zoom[sizeKey] == nil ? defaultSize : nil
+        let h =
+            presentation.styled
+            ? presentation.height(compact: compact, icon: iconSize, line: lineHeight, padding: Self.pad)
+            : 2 * Self.pad + max(iconSize, lineHeight) + 2
         var fixed: CGFloat = 0
         for r in detailsRoles.dropFirst() {
-            let w = saved[r.rawValue] ?? r.defaultColumnWidth
+            let w = saved[r.rawValue] ?? widths[r] ?? r.defaultColumnWidth
             columnWidths[r] = w
             fixed += w
         }
@@ -382,10 +401,11 @@ extension ItemListView {
     /// Column view: one full-width row per item, inset from the column's edges, with room for the folder chevron. The
     /// column never scrolls sideways: a long name is elided instead.
     private func layoutColumns(width: CGFloat) -> NSSize {
-        let h = 2 * Self.pad + max(iconSize, lineHeight) + 2
-        let side = Self.columnsInset, groupH = groupHeaderHeight
+        let natural = 2 * Self.pad + max(iconSize, lineHeight) + 2
+        let h = max(natural, (presentation.columnHeight * presentation.density).rounded())
+        let side = presentation.styled ? max(2, presentation.inset / 2) : Self.columnsInset, groupH = groupHeaderHeight
         let w = max(40, width - 2 * side)
-        var y: CGFloat = Self.columnsTop
+        var y: CGFloat = presentation.styled ? max(0, presentation.inset - 2) : Self.columnsTop
         var start = 0
         var bands: [ItemCellFrames.Band] = []
         for end in geometryHeaderStarts + [model.rows.count] {
@@ -454,7 +474,9 @@ extension ItemListView {
 
     /// Width that fits the widest value of a column (header double-click).
     func fittingWidth(for role: ItemRole) -> CGFloat {
-        var w = textWidth(role.title) + 36
+        var w =
+            max(textWidth(columnTitle(for: role)), (columnTitle(for: role) as NSString).size(withAttributes: [.font: presentation.heading]).width)
+            + 36
         for r in model.rows.prefix(2000) {
             var tw = textWidth(role == .name ? model.displayName(for: r.item) : model.text(for: role, of: r.item)) + 18
             if role == .name { tw += iconSize + 20 + CGFloat(r.depth) * Self.indentPerLevel + expanderWidth }
@@ -525,27 +547,36 @@ extension ItemListView {
         let pad = Self.pad
         switch mode {
         case .icons:
+            if gallery {
+                let width = min(max(0, f.width - 16), model.rows[i].item.isBrowsableFolder ? s : s * 1.5)
+                return CGRect(x: f.midX - width / 2, y: f.minY + 8, width: width, height: s)
+            }
             return CGRect(x: f.midX - s / 2, y: f.minY + 2 * pad, width: s, height: s)
         case .compact:
             return CGRect(x: f.minX + 2 * pad, y: f.midY - s / 2, width: s, height: s)
         case .details:
             let indent = CGFloat(model.rows[i].depth) * Self.indentPerLevel + expanderWidth
-            return CGRect(x: f.minX + indent + pad, y: f.midY - s / 2, width: s, height: s)
+            return CGRect(
+                x: f.minX + indent + (presentation.styled ? max(0, presentation.inset - expanderWidth) : pad), y: f.midY - s / 2, width: s, height: s)
         case .columns:
-            return CGRect(x: f.minX + 6, y: f.midY - s / 2, width: s, height: s)
+            return CGRect(x: f.minX + (presentation.styled ? presentation.nameGap : 6), y: f.midY - s / 2, width: s, height: s)
         }
     }
 
     var expanderWidth: CGFloat {
-        (mode == .details && Settings.shared.detailsExpandableFolders && !model.isSearching) ? 18 : 0
+        (mode == .details && Settings.shared.detailsExpandableFolders && !model.isSearching)
+            ? (presentation.styled ? min(16, max(14, presentation.inset)) : 18) : 0
     }
+
+    var disclosureSize: CGFloat { min(16, expanderWidth - 2) }
 
     func expanderRect(_ i: Int) -> CGRect? {
         let item = model.rows[i].item
         guard expanderWidth > 0, item.isBrowsableFolder, !model.isKnownEmpty(item) else { return nil }
         let f = frames[i]
         let x = f.minX + CGFloat(model.rows[i].depth) * Self.indentPerLevel
-        return CGRect(x: x, y: f.midY - 8, width: 16, height: 16)
+        let size = disclosureSize
+        return CGRect(x: x, y: f.midY - size / 2, width: size, height: size)
     }
 
     func nameTextRect(_ i: Int) -> CGRect {
@@ -553,16 +584,19 @@ extension ItemListView {
         let ir = iconRect(i)
         switch mode {
         case .icons:
+            let gap = gallery ? Self.pad + 10 : Self.pad
             return CGRect(
-                x: f.minX + 2 * Self.pad, y: ir.maxY + Self.pad, width: f.width - 4 * Self.pad,
-                height: f.maxY - ir.maxY - Self.pad)
+                x: f.minX + 2 * Self.pad, y: ir.maxY + gap, width: f.width - 4 * Self.pad,
+                height: f.maxY - ir.maxY - gap)
         case .compact:
             return CGRect(x: ir.maxX + 6, y: f.minY, width: f.maxX - ir.maxX - 10, height: f.height)
         case .details:
             let nameW = columnWidths[.name] ?? 200
-            return CGRect(x: ir.maxX + 6, y: f.minY, width: f.minX + nameW - ir.maxX - 12, height: f.height)
+            let x = ir.maxX + presentation.nameGap
+            return CGRect(x: x, y: f.minY, width: max(0, f.minX + nameW - x - 6), height: f.height)
         case .columns:
-            return CGRect(x: ir.maxX + 6, y: f.minY, width: max(0, f.maxX - Self.chevronWidth - 4 - ir.maxX - 6), height: f.height)
+            let gap = presentation.styled ? presentation.nameGap : 6
+            return CGRect(x: ir.maxX + gap, y: f.minY, width: max(0, f.maxX - Self.chevronWidth - 4 - ir.maxX - gap), height: f.height)
         }
     }
 
@@ -574,7 +608,7 @@ extension ItemListView {
         case .icons:
             let tr = nameTextRect(i)
             let size = iconsLabel(name, width: tr.width, maxLines: maxLabelLines).size
-            let textW = max(size.width, iconSize) + 8
+            let textW = max(size.width, gallery ? iconRect(i).width + 8 : iconSize) + 8
             let rolesH = CGFloat(model.props.roles(for: .icons).count) * lineHeight
             let h = (tr.minY - f.minY) + size.height + rolesH + 4
             let w = min(f.width - 4, max(iconSize + 12, textW))
@@ -586,6 +620,11 @@ extension ItemListView {
         case .details:
             let ir = iconRect(i)
             if Settings.shared.detailsHighlightEntireRow {
+                if presentation.styled {
+                    // Tree controls stay outside the selection in both the expanded and collapsed states.
+                    let start = expanderRect(i)?.maxX ?? f.minX
+                    return CGRect(x: start, y: f.minY, width: max(0, f.maxX - start), height: f.height)
+                }
                 let x = ir.minX - 6
                 return CGRect(x: x, y: f.minY + 1, width: f.maxX - x, height: f.height - 2)
             }
@@ -593,7 +632,7 @@ extension ItemListView {
             return CGRect(x: ir.minX - 2, y: f.minY + 1, width: tr.minX - ir.minX + textWidth(name) + 8, height: f.height - 2)
         case .columns:
             // Finder highlights the whole row of a column.
-            return CGRect(x: f.minX, y: f.minY + 0.5, width: f.width, height: f.height - 1)
+            return f.insetBy(dx: 0, dy: presentation.styled ? 2 : 0.5)
         }
     }
 
@@ -614,6 +653,7 @@ extension ItemListView {
         case .details:
             // "Click on icon or name only": the rest of the row is background (rubber band starts there).
             return candidates.first { i in
+                if expanderRect(i)?.insetBy(dx: -2, dy: -2).contains(p) == true { return true }
                 let ir = iconRect(i), tr = nameTextRect(i)
                 let tw = textWidth(model.displayName(for: model.rows[i].item))
                 return CGRect(x: ir.minX - 2, y: frames[i].minY, width: tr.minX - ir.minX + tw + 6, height: frames[i].height).contains(p)

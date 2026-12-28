@@ -179,14 +179,16 @@ enum ShortcutSettingsPage {
             [
                 "Mac (Finder): ⌘H hides Porpoise, ⌘I Get Info, Return renames, ⌘⌫ moves to the Trash",
                 "Dolphin: ⌘H shows hidden files, ⌘I filters, F2 renames, Return opens, ⌦ moves to the Trash",
-            ], ShortcutKeySet.allCases.firstIndex(of: Settings.shared.shortcutKeySet) ?? 0
+            ], ShortcutKeySet.allCases.firstIndex(of: Settings.shared.shortcutKeySet) ?? 0, inlineLabels: ["Mac (Finder)", "Dolphin"]
         ) { Settings.shared.shortcutKeySet = ShortcutKeySet.allCases[$0] }
         form.note("Shortcuts you've changed below stay as you set them in either key set.")
         form.section("Keyboard shortcuts")
-        form.note(
-            "Rebind menu actions, including their hidden alternate shortcuts. Conflicting bindings are blocked. Text editing and view navigation keep their normal keys. Help › Keyboard Shortcuts (⌘?) lists them all."
-        )
         let editor = ShortcutEditorView()
+        let help =
+            "Rebind menu actions, including their hidden alternate shortcuts. Conflicting bindings are blocked. Text editing and view navigation keep their normal keys. Help › Keyboard Shortcuts (⌘?) lists them all."
+        editor.toolTip = help
+        editor.setAccessibilityHelp(help)
+        form.help(help)
         form.wide(editor)
         form.section("Toolbar")
         form.button("Customize Toolbar…") { ToolbarCustomizationWindow.show() }

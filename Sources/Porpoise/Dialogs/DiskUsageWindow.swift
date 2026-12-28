@@ -11,6 +11,15 @@ final class DiskUsageWindow: DiskUtilityWindow {
     private var children: [Int] = []
     private var allocated = false
     let map = DiskTreemapView()
+    private let location = NSTextField(labelWithString: "")
+    override func fileURLForRow(_ row: Int) -> URL? {
+        guard children.indices.contains(row), let tree else { return nil }
+        return tree.nodes[children[row]].url
+    }
+    override func isDirectoryRow(_ row: Int) -> Bool {
+        guard children.indices.contains(row), let tree else { return false }
+        return tree.nodes[children[row]].directory
+    }
     let metric = NSPopUpButton(frame: .zero, pullsDown: false)
     private(set) var bar: UtilityToolbar?
     /// Delivered after a successful scan has updated the tree and its presentation.
@@ -24,7 +33,7 @@ final class DiskUsageWindow: DiskUtilityWindow {
         super.init(
             title: "Disk Usage",
             columns: [("name", "Name", 360), ("logical", "Logical size", 150), ("allocated", "Allocated size", 150), ("files", "Unique files", 100)],
-            sortable: true)
+            sortable: true, scene: .usage)
         // A real toolbar (UI-10): Back as a chevron, the actions as symbols, the map's measure as a pop-up.
         metric.target = self; metric.action = #selector(metricChanged)
         metric.addItems(withTitles: ["Logical Size", "Allocated Size"])
@@ -48,9 +57,25 @@ final class DiskUsageWindow: DiskUtilityWindow {
         }
         toolbar.isHidden = true
         // Sized once the toolbar is on: adding one later grows the window by its height.
-        window?.setContentSize(NSSize(width: 1000, height: 740)); window?.minSize.height = 720; window?.center()
-        stack.insertArrangedSubview(map, at: 1)
-        map.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true; map.heightAnchor.constraint(equalToConstant: 200).isActive = true
+        window?.setContentSize(NSSize(width: drawsUtilityChrome ? 1200 : 1000, height: 740)); window?.minSize.height = 720; window?.center()
+        if drawsUtilityChrome {
+            let hint = NSTextField(labelWithString: Self.hint)
+            hint.font = Tokens.font(.callout)
+            hint.textColor = Theme.windowTextInactive
+            location.font = Tokens.font(.body, weight: .semibold)
+            location.lineBreakMode = .byTruncatingMiddle
+            location.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let badge = NSImageView()
+            badge.image = NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
+            badge.contentTintColor = Theme.accent
+            let row = NSStackView(views: [badge, location, hint])
+            row.spacing = Tokens.Space.s
+            stack.insertArrangedSubview(row, at: 1)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        stack.insertArrangedSubview(map, at: drawsUtilityChrome ? 2 : 1)
+        map.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        map.heightAnchor.constraint(equalToConstant: drawsUtilityChrome ? 285 : 200).isActive = true
         map.activate = { [weak self] id in self?.enter(id) }
         map.toolTip = Self.hint + "\n\n" + Self.finePrint
         table.target = self; table.doubleAction = #selector(openRow)
@@ -118,6 +143,8 @@ final class DiskUsageWindow: DiskUtilityWindow {
         map.folders = Set(children.filter { tree.nodes[$0].directory })
         map.items = children.map { id in (id, tree.nodes[id].name, allocated ? tree.nodes[id].allocated : tree.nodes[id].logical) }
         let node = tree.nodes[current]
+        location.stringValue = Self.place(of: node.url, in: roots)
+        location.toolTip = node.url?.path
         status.stringValue = Self.summary(
             place: Self.place(of: node.url, in: roots), logical: node.logical, allocated: node.allocated, files: node.files,
             hardLinkAliases: tree.hardLinkAliases, errors: errors.count)
@@ -172,6 +199,7 @@ final class DiskUsageWindow: DiskUtilityWindow {
 final class DiskTreemapView: NSView {
     var items: [(Int, String, Int64)] = [] {
         didSet {
+            totalWeight = items.reduce(0) { $0 + Double(max(0, $1.2)) }
             itemIndices = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.0, $0.offset) })
             kinds = [:]; layoutBounds = nil; needsDisplay = true
             updatePlaceholder()
@@ -186,6 +214,7 @@ final class DiskTreemapView: NSView {
         let k = Kind(name: name, folder: folders.contains(id)); kinds[id] = k; return k
     }
     private var itemIndices: [Int: Int] = [:]
+    private var totalWeight: Double = 0
     private var layoutBounds: CGRect?
     private(set) var layoutCount = 0
     var activate: ((Int) -> Void)?
@@ -238,7 +267,8 @@ final class DiskTreemapView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Theme.windowBackground.setFill(); bounds.fill()
+        let designed = DesignStyle.current != nil && !Theme.increasedContrast
+        (designed ? Theme.viewBackground : Theme.windowBackground).setFill(); bounds.fill()
         if layoutBounds != bounds {
             tiles = UsageTreemap.layout(items.map { ($0.0, $0.2) }, in: bounds.insetBy(dx: 2, dy: 2))
             layoutBounds = bounds; layoutCount += 1
@@ -258,6 +288,10 @@ final class DiskTreemapView: NSView {
             let rect = tile.rect.insetBy(dx: 1, dy: 1)
             guard rect.intersects(dirtyRect), let index = itemIndices[tile.id] else { continue }
             let item = items[index]
+            if designed {
+                drawTile(item, at: index, in: rect)
+                continue
+            }
             let path = NSBezierPath(roundedRect: rect, xRadius: Tokens.Radius.small, yRadius: Tokens.Radius.small)
             kind(of: tile.id, name: item.1).color.setFill()
             path.fill()
@@ -270,6 +304,37 @@ final class DiskTreemapView: NSView {
                 (FileFormat.size(item.2) as NSString).draw(
                     in: CGRect(x: inner.minX, y: inner.minY + 18, width: inner.width, height: 15), withAttributes: sizeAttrs)
             }
+        }
+    }
+    private func drawTile(_ item: (Int, String, Int64), at index: Int, in r: CGRect) {
+        let swatches: [NSColor] = [.systemBlue, .systemTeal, .systemPurple, .systemOrange, .systemGreen, .systemPink]
+        let tint = folders.contains(item.0) ? swatches[index % swatches.count] : kind(of: item.0, name: item.1).color
+        let dark = effectiveAppearance.isDark
+        let base = Theme.viewBackground.usingColorSpace(.sRGB) ?? Theme.viewBackground
+        let start = base.mixed(with: tint, dark ? 0.30 : 0.19), end = base.mixed(with: tint, dark ? 0.48 : 0.44)
+        let rect = r.width > 6 && r.height > 6 ? r.insetBy(dx: 2, dy: 2) : r
+        let path = NSBezierPath(roundedRect: rect, xRadius: Tokens.Radius.medium, yRadius: Tokens.Radius.medium)
+        NSGradient(starting: start, ending: end)?.draw(in: path, angle: 65)
+        guard rect.width > 64, rect.height > 24 else { return }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        let x = rect.minX + 14
+        let width = rect.width - 28
+        (item.1 as NSString).draw(
+            in: CGRect(x: x, y: rect.minY + min(10, (rect.height - 18) / 2), width: width, height: 18),
+            withAttributes: [.font: Tokens.font(.body, weight: .semibold), .foregroundColor: Theme.viewText, .paragraphStyle: style])
+        if rect.height > 49 {
+            (FileFormat.size(item.2) as NSString).draw(
+                in: CGRect(x: x, y: rect.minY + 30, width: width, height: 17),
+                withAttributes: [.font: Tokens.font(.body), .foregroundColor: Theme.viewText, .paragraphStyle: style])
+        }
+        if totalWeight > 0, rect.width > 110, rect.height > 100 {
+            let value = Int((Double(item.2) / totalWeight * 100).rounded())
+            let text = (value == 0 ? "<1%" : "\(value)%") as NSString
+            let font = DesignStyle.font(size: rect.height > 200 ? 33 : 22, weight: .medium)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.viewText]
+            let size = text.size(withAttributes: attrs)
+            text.draw(at: CGPoint(x: rect.maxX - size.width - 14, y: rect.maxY - size.height - 10), withAttributes: attrs)
         }
     }
     override func mouseDown(with event: NSEvent) {

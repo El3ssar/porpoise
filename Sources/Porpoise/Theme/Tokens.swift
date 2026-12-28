@@ -6,7 +6,7 @@ import PorpoiseServices
 /// Contrast and the user's accent colour, and the type, corner and spacing scales new UI is built from.
 enum Tokens {
     /// Whether the chosen theme is the native one: its colours come from macOS, not from a palette.
-    static var isNative: Bool { Settings.shared.appearancePreferences.usesSystemColors }
+    static var isNative: Bool { Settings.shared.presentationPreferences.usesSystemColors }
 
     /// An accent colour that replaces the user's (tests set it, so a machine's own setting can't change what they see).
     nonisolated(unsafe) static var accentOverride: NSColor?
@@ -141,7 +141,7 @@ enum Tokens {
         let size = scaled ? FontSize.scaled(style.size) : style.size
         let w = weight ?? style.weight
         if style == .mono { return .monospacedSystemFont(ofSize: size, weight: w) }
-        return digits ? .monospacedDigitSystemFont(ofSize: size, weight: w) : .systemFont(ofSize: size, weight: w)
+        return digits ? .monospacedDigitSystemFont(ofSize: size, weight: w) : DesignStyle.font(size: size, weight: w)
     }
 
     /// Type sizes for 13 pt body text (`TextStyle` is the API; these are its table), scaled with Settings › font size
@@ -164,34 +164,34 @@ enum Tokens {
     /// Corner radii: small controls, rows, cards, sheets.
     enum Radius {
         /// Progress and capacity bars (height 6 or less).
-        static let xsmall: CGFloat = 2
+        static var xsmall: CGFloat { DesignStyle.metric("radius.xsmall", 2) }
         /// Badges, tag chips, the rename field, focus masks of small controls.
-        static let small: CGFloat = 4
-        static let row: CGFloat = 6
+        static var small: CGFloat { DesignStyle.metric("radius.small", 4) }
+        static var row: CGFloat { DesignStyle.metric("radius.row", 6) }
         /// Preview surfaces, cards inside sheets, the icon backing of a selected item in Icons view.
-        static let medium: CGFloat = 8
-        static let card: CGFloat = 10
-        static let sheet: CGFloat = 14
+        static var medium: CGFloat { DesignStyle.metric("radius.medium", 8) }
+        static var card: CGFloat { DesignStyle.metric("radius.card", 10) }
+        static var sheet: CGFloat { DesignStyle.metric("radius.sheet", 14) }
     }
 
     /// The 4-pt spacing grid (DESIGN-CONTRACT §3).
     enum Space {
         /// Hairline gaps: a badge to its text, an icon to its overlay.
-        static let xxs: CGFloat = 2
+        static var xxs: CGFloat { DesignStyle.metric("spacing.xxs", 2) }
         /// Inside tight controls; a label to its inline badge.
-        static let xs: CGFloat = 4
+        static var xs: CGFloat { DesignStyle.metric("spacing.xs", 4) }
         /// Related controls in a row; a label to its control; a cell's inner padding.
-        static let s: CGFloat = 8
+        static var s: CGFloat { DesignStyle.metric("spacing.s", 8) }
         /// Rows of a form; a heading to its group.
-        static let m: CGFloat = 12
+        static var m: CGFloat { DesignStyle.metric("spacing.m", 12) }
         /// A group's inner padding; between cards.
-        static let l: CGFloat = 16
+        static var l: CGFloat { DesignStyle.metric("spacing.l", 16) }
         /// Window and sheet content margins (HIG); between form groups.
-        static let xl: CGFloat = 20
+        static var xl: CGFloat { DesignStyle.metric("spacing.xl", 20) }
         /// Above a sheet's button row; empty-state blocks.
-        static let xxl: CGFloat = 24
+        static var xxl: CGFloat { DesignStyle.metric("spacing.xxl", 24) }
         /// Around hero empty states and onboarding.
-        static let xxxl: CGFloat = 32
+        static var xxxl: CGFloat { DesignStyle.metric("spacing.xxxl", 32) }
     }
 
     /// Named chrome metrics (DESIGN-CONTRACT §3).
@@ -199,6 +199,6 @@ enum Tokens {
         /// A form's label column at its narrowest; a page's column is as wide as its longest label.
         static let formLabelColumn: CGFloat = 120
         /// A window's or a sheet's content margins: 20 pt on every side (S2).
-        static let windowInsets = NSEdgeInsets(top: Space.xl, left: Space.xl, bottom: Space.xl, right: Space.xl)
+        static var windowInsets: NSEdgeInsets { NSEdgeInsets(top: Space.xl, left: Space.xl, bottom: Space.xl, right: Space.xl) }
     }
 }

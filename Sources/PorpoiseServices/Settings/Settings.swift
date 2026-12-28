@@ -43,6 +43,7 @@ public final class Settings {
     // Retain the identity: an address alone can be reused after a replaced store is released.
     var customToolsCache: (store: UserDefaults, data: Data?, tools: [CustomTool])?
     let appearanceLock = NSLock()
+    var presentationCache: (store: UserDefaults, value: AppearancePreferences)?
     var appearanceCache: (data: Data, value: AppearancePreferences)?
 
     private func get<T>(_ key: String, _ def: T) -> T { (d.object(forKey: key) as? T) ?? def }
@@ -206,6 +207,10 @@ public final class Settings {
                 "fileDiff.lastApp",
             ]
         keys.forEach(d.removeObject(forKey:))
+        d.set(false, forKey: Migration.classicDefaultKey)
+        appearanceLock.lock()
+        presentationCache = nil
+        appearanceLock.unlock()
         SettingsChange.all.post()
     }
 }

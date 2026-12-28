@@ -11,7 +11,7 @@ enum TransferSettingsPage {
         f.stepper("Bandwidth per job:", s.transferMBPerSecond, 0...100_000, suffix: "MB/s (0 is unlimited)") { s.transferMBPerSecond = $0 }
         f.stepper("Connection retries:", s.transferRetries, 0...10, suffix: "retries") { s.transferRetries = $0 }
         f.stepper("Initial retry delay:", Int(s.transferBackoffSeconds), 1...30, suffix: "seconds") { s.transferBackoffSeconds = Double($0) }
-        f.note(
+        f.help(
             "Retry delays double up to 30 seconds. Only reads and transfers into temporary staging are retried automatically. History records retries and exclusions."
         )
         f.text("Excluded globs (one per ;):", s.transferExclusions) { s.transferExclusions = $0 }

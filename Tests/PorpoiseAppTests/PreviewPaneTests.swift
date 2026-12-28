@@ -69,7 +69,8 @@ import Testing
         func panelFrame() -> CGRect { wc.information.convert(wc.information.bounds, to: nil) }
         let atLeft = panelFrame()
         let content = try #require(wc.window?.contentView?.bounds)
-        #expect(atLeft.minX >= right.convert(right.bounds, to: nil).maxX && abs(atLeft.maxX - content.maxX) < 1)
+        #expect(
+            atLeft.minX >= right.convert(right.bounds, to: nil).maxX && abs(atLeft.maxX + DesignStyle.metric("windowInset", 0) - content.maxX) < 1)
         wc.toolbar.layoutSubtreeIfNeeded()
         let ranges = wc.tab.paneRanges
         #expect(ranges.allSatisfy { $0.upperBound <= atLeft.minX })
@@ -170,8 +171,7 @@ import Testing
         let left = wc.tab.primary, right = try #require(wc.tab.secondary)
         try #require(await poll { left.model.rows.count == 100 && right.model.rows.count == 100 })
         for pane in wc.tab.containers { pane.setMode(.details) }
-        left.list.columnWidths[.name] = 1200
-        left.list.relayout()
+        left.list.setColumnWidth(1200, for: .name)
         wc.window?.contentView?.layoutSubtreeIfNeeded()
         let probes = wc.tab.containers.map { pane in
             let probe = AttachmentProbe()
@@ -198,12 +198,16 @@ import Testing
             wc.focusRightPane(nil)
             wc.focusLeftPane(nil)
             wc.togglePanel(item)
+            // Glass adapts the details widths to the pane. Compare the restored layout after both transitions.
+            wc.window?.contentView?.layoutSubtreeIfNeeded()
         }
         #expect(probes.allSatisfy { $0.detachments == 0 })
         #expect(left.superview === wc.tab && right.superview === wc.tab)
         #expect(left.scrollOrigin == origins[0] && right.scrollOrigin == origins[1])
         #expect(left.list.typeAhead == "file0" && left.list.hoveredURL == hovered)
-        #expect(left.list.columnWidths == columns && left.header.list === left.list && !left.header.isHidden)
+        #expect(left.list.columnWidths == columns)
+        #expect(left.header.list === left.list)
+        #expect(!left.header.isHidden)
         #expect(left.header.scrollX == left.scroll.contentView.bounds.minX)
         left.list.updateTrackingAreas()
         let tracking = try #require(left.list.trackingArea)

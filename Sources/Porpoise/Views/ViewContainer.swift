@@ -250,6 +250,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         list = PaneList(model: model)
         history = NavigationHistory(start: url)
         super.init(frame: .zero)
+        DesignStyle.stylePane(self)
         clipsToBounds = true
         list.delegate = self
         let clip = PaneClip(frame: scroll.contentView.frame)
@@ -546,8 +547,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         var y: CGFloat = 0
         var bottom = bounds.height
         if !searchBar.isHidden {
-            searchBar.frame = CGRect(x: 0, y: y, width: bounds.width, height: 40)
-            y += 40
+            searchBar.frame = CGRect(x: 0, y: y, width: bounds.width, height: searchBar.preferredHeight)
+            y += searchBar.preferredHeight
         }
         if !messageBar.isHidden {
             let height = messageBar.preferredHeight(for: bounds.width)
@@ -558,7 +559,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
             selectionTop.frame = CGRect(x: 0, y: y, width: bounds.width, height: 38)
             y += 38
         }
-        let statusMode = Settings.shared.statusBarMode
+        let statusMode: StatusBarMode = showsAirDrop && DesignStyle.option("status", "full") == "minimal" ? .disabled : Settings.shared.statusBarMode
         if statusMode == .fullWidth {
             statusBar.isHidden = false
             statusBar.frame = CGRect(x: 0, y: bottom - StatusBarView.height, width: bounds.width, height: StatusBarView.height)
@@ -637,7 +638,7 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         scroll.isHidden = false
         list.focusRedirect = nil
         if appsHadFocus { window?.makeFirstResponder(list) }
-        let showHeader = model.props.mode == .details
+        let showHeader = model.props.mode == .details && !(searchBar.inToolbar && listState.showsEmptySearch)
         header.isHidden = !showHeader
         if showHeader {
             header.frame = CGRect(x: 0, y: y, width: bounds.width, height: ItemListView.headerHeight)
@@ -1026,8 +1027,15 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
 
     /// Shows, over the list, what an empty list means; nothing while it lists items or the app library shows.
     func refreshListState() {
+        searchBar.resultsHeader.updateCount(model.isSearching && searchError == nil ? model.searchResults?.count : nil)
+        let wasEmptySearch = listState.showsEmptySearch
+        defer { if listState.showsEmptySearch != wasEmptySearch { needsLayout = true } }
         guard !showsAirDrop, !showsApps, model.rows.isEmpty else { return listState.show(nil) }
         if model.isSearching && (statusBar.progress != nil || model.searchMatches == nil) { return listState.show(nil) }
+        if model.isSearching, searchError == nil, searchBar.inToolbar {
+            let hint = searchBar.kind.map { "Try a different name or remove the \($0.title) filter." } ?? "Try another search or change the scope."
+            return listState.show(ListState(title: "No items found.", message: hint, symbol: "magnifyingglass"))
+        }
         let location = model.location
         if let e = model.loadError, !model.isSearching, !(model.isLoading && model.items.isEmpty) {
             let missing =
@@ -1130,7 +1138,8 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
         } else if showsApps {
             // Apps, not files and bytes (bundle sizes would need a scan of every app).
             let n = model.rows.count, sel = model.selection.count
-            let apps = { (k: Int) in k == 1 ? "1 app" : "\(k) apps" }
+            let noun = DesignStyle.option("status", "full") == "minimal" ? "application" : "app"
+            let apps = { (k: Int) in k == 1 ? "1 \(noun)" : "\(k) \(noun)s" }
             statusBar.text =
                 hoverItem.map { AppLibrary.displayName($0.url) }
                 ?? (sel > 0 ? "\(apps(sel)) selected" : (model.isLoading && n == 0 ? "Loading apps…" : apps(n)))
@@ -1174,7 +1183,9 @@ final class ViewContainer: NSView, ItemListViewDelegate, FilterBarDelegate, Sear
                 statusBar.freeSpaceText = ""
             }
             statusBar.toolTip = readOnly
-        } else if Settings.shared.statusBarMode == .fullWidth, let (free, total) = freeSpace() {
+        } else if Settings.shared.statusBarMode == .fullWidth, !(showsApps && DesignStyle.option("status", "full") == "minimal"),
+            let (free, total) = freeSpace()
+        {
             statusBar.freeSpaceText = "\(FileFormat.size(free)) free"
             statusBar.usedFraction = 1 - Double(free) / Double(total)
             statusBar.toolTip = "\(FileFormat.size(free)) free out of \(FileFormat.size(Int64(total))) (\(Int(statusBar.usedFraction * 100))% used)"

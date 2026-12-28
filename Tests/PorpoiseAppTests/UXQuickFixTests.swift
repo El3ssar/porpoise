@@ -38,6 +38,38 @@ import Testing
         #expect(!trimmed.items.contains { $0.title == "Sort By" || $0.title == "Group By" })
     }
 
+    @Test func fileMenuKeepsAlternateDeletionAndHonorsHiddenTagsAndPreview() async throws {
+        let previous = NSApp.mainMenu
+        defer { NSApp.mainMenu = previous; MenuCommandRegistry.shared.refresh(fillDynamic: false) }
+        Settings.shared.shortcutKeySet = .mac
+        NSApp.mainMenu = AppDelegate.shared.buildMainMenu()
+        MenuCommandRegistry.shared.refresh(fillDynamic: false)
+        let scratch = try Scratch()
+        let url = try scratch.file("photo.png", "sample")
+        let owner = W(urls: [scratch.url])
+        defer { owner.close() }
+        try #require(await eventually { owner.view.model.rows.count == 1 })
+        owner.view.model.selection = [url]
+        let file = try #require(owner.view.model.rows.first?.item)
+        Settings.shared.setContextMenu(.quickLook, false)
+        Settings.shared.setContextMenu(.tags, false)
+        let menu = owner.contextMenu(for: file, in: owner.view)
+        #expect(!menu.items.contains { $0.view is TagDotsView || $0.title == "Tags" || $0.action == #selector(W.quickLook(_:)) })
+        let trash = try #require(menu.items.firstIndex { $0.action == #selector(W.moveToTrash(_:)) })
+        let deletion = try #require(menu.items.dropFirst(trash + 1).first)
+        #expect(deletion.isAlternate && deletion.action == #selector(W.deleteItem(_:)))
+        #expect(menu.items[trash].keyEquivalent == KeyEquivalent.backspace)
+        #expect(deletion.keyEquivalent == menu.items[trash].keyEquivalent)
+        #expect(deletion.keyEquivalentModifierMask == [.command, .option])
+        let shelf = try #require(menu.item(withTitle: "Add to Shelf")?.image)
+        let symbol = try #require(NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil))
+        #expect(shelf.tiffRepresentation == symbol.tiffRepresentation)
+        Settings.shared.updateAppearance { $0.themeName = AppearanceTheme.systemName }
+        let legacy = owner.contextMenu(for: file, in: owner.view)
+        #expect(legacy.minimumWidth == NSMenu().minimumWidth)
+        #expect(legacy.items.map(\.action) == menu.items.map(\.action))
+    }
+
     /// The list follows the menu bar's order, and the Default column speaks only where the shortcut differs.
     @Test func shortcutsListIsInMenuOrderAndShowsOnlyChangedDefaults() throws {
         let old = NSApp.mainMenu

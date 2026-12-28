@@ -9,6 +9,7 @@ final class BatchRenameRuleRow: NSStackView, NSTextFieldDelegate {
     }
     private let kind = NSPopUpButton()
     private let fields = NSStackView()
+    private var moves: [NSButton] = []
     private var inputs: [String: NSTextField] = [:]
     private var flags: [String: NSButton] = [:]
     private var casePopup: NSPopUpButton?
@@ -18,7 +19,8 @@ final class BatchRenameRuleRow: NSStackView, NSTextFieldDelegate {
         super.init(frame: .zero)
         orientation = .horizontal; spacing = Tokens.Space.s; alignment = .centerY
         kind.addItems(withTitles: Kind.allCases.map(\.rawValue)); kind.target = self; kind.action = #selector(kindChanged)
-        kind.widthAnchor.constraint(equalToConstant: 145).isActive = true
+        kind.controlSize = .large
+        kind.widthAnchor.constraint(equalToConstant: 158).isActive = true
         fields.orientation = .horizontal; fields.spacing = Tokens.Space.xs
         fields.setContentHuggingPriority(.defaultLow, for: .horizontal)
         addArrangedSubview(kind); addArrangedSubview(fields)
@@ -28,15 +30,28 @@ final class BatchRenameRuleRow: NSStackView, NSTextFieldDelegate {
                 if title == "−" { remove(self) } else { move(self, title == "↑" ? -1 : 1) }
             }
             button.setAccessibilityLabel(title == "↑" ? "Move rule earlier" : title == "↓" ? "Move rule later" : "Remove rule")
-            button.bezelStyle = .smallSquare; addArrangedSubview(button)
+            let symbol = title == "↑" ? "arrow.up" : title == "↓" ? "arrow.down" : "minus.circle"
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            button.imagePosition = .imageOnly; button.isBordered = false
+            button.contentTintColor = Theme.windowTextInactive
+            button.widthAnchor.constraint(equalToConstant: 32).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            if title != "−" { moves.append(button) }
+            addArrangedSubview(button)
         }
         configure(rule)
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    func updateMoveActions(canMoveUp: Bool, canMoveDown: Bool) {
+        moves[0].isEnabled = canMoveUp
+        moves[1].isEnabled = canMoveDown
+    }
     private func text(_ label: String, _ value: String, width: CGFloat) {
         let field = NSTextField(string: value); field.delegate = self; field.placeholderString = label
         field.setAccessibilityLabel(label); field.toolTip = label
+        field.bezelStyle = .roundedBezel
+        if width > 45 { field.controlSize = .large; field.setContentHuggingPriority(.defaultLow, for: .horizontal) }
         field.widthAnchor.constraint(greaterThanOrEqualToConstant: width).isActive = true
         inputs[label] = field
         fields.addArrangedSubview(field)

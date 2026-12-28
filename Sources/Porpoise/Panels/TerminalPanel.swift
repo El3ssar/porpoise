@@ -74,7 +74,9 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
     private var isShutDown = false
     private var pollTimer: Timer?
     /// Folder the view and terminal last agreed on.
-    private var lastSyncedDir: String?
+    private var lastSyncedDir: String? {
+        didSet { if let lastSyncedDir { header.directory = (lastSyncedDir as NSString).abbreviatingWithTildeInPath } }
+    }
     private var followState = TerminalFollowState()
     private var wanted: URL? { followState.target }
     /// `wanted` with symlinks resolved: the shell's folder is read from the process, which reports real paths
@@ -103,18 +105,30 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         static let killDelay: TimeInterval = 1
     }
 
-    /// Konsole leaves a small margin around the text.
-    private var terminalFrame: CGRect { CGRect(x: 4, y: 3, width: bounds.width - 6, height: bounds.height - 5) }
+    private let header = TerminalHeader()
+    private weak var attachedTerminal: FollowingTerminalView?
+    private var headerHeight: CGFloat {
+        let wanted = DesignStyle.metric("terminalHeaderHeight", 0)
+        return bounds.height >= wanted + 48 ? wanted : 0
+    }
+
+    private var terminalFrame: CGRect {
+        let inset = headerHeight > 0 ? DesignStyle.metric("gutter", 8) + 14 : 4
+        let top = headerHeight > 0 ? headerHeight + DesignStyle.metric("gutter", 8) + 4 : 3
+        return CGRect(x: inset, y: top, width: max(1, bounds.width - inset - 2), height: max(1, bounds.height - top - 2))
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
+        DesignStyle.stylePane(self)
         hairline.wantsLayer = true
         Theme.whenChanged(self) { [weak self] in
-            self?.layer?.backgroundColor = Theme.windowBackground.cgColor
+            self?.layer?.backgroundColor = (DesignStyle.current == nil ? Theme.windowBackground : Theme.panelBackground).cgColor
+            self?.needsLayout = true
             self?.hairline.layer?.backgroundColor = Theme.frame.cgColor
         }
         addSubview(hairline)
+        addSubview(header)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: Settings.changed, object: nil)
     }
 
@@ -124,8 +138,12 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
 
     override func layout() {
         super.layout()
-        hairline.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1)
-        if started { terminalView.frame = terminalFrame }
+        let h = headerHeight
+        header.isHidden = h <= 0
+        if !header.isHidden { header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: h) }
+        let inset = h > 0 ? DesignStyle.metric("rowInset", 14) : 0
+        hairline.frame = CGRect(x: inset, y: h, width: max(0, bounds.width - 2 * inset), height: h > 0 ? DesignStyle.metric("borderWidth", 1) : 1)
+        attachedTerminal?.frame = terminalFrame
     }
 
     override func viewDidMoveToWindow() {
@@ -161,7 +179,7 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         let scheme =
             preferences.terminalScheme == "Custom"
             ? preferences.customTerminalPalette : TerminalPalette.builtIns.first { $0.name == preferences.terminalScheme }
-        let background = scheme?.background ?? theme[.windowBackground]
+        let background = scheme?.background ?? theme[DesignStyle.current == nil ? .windowBackground : .panel]
         let foreground = scheme?.foreground ?? theme[.text]
         let colors = scheme?.colors ?? theme.terminalPalette
         let bg = NSColor(rgb: background.red, background.green, background.blue)
@@ -170,7 +188,10 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         layer?.backgroundColor = bg.cgColor
         t.caretColor = Theme.selectionAlternate
         t.selectedTextBackgroundColor = Theme.selection
-        t.font = Theme.terminalFont()
+        let font = Theme.terminalFont()
+        if t.font != font { t.font = font }
+        let spacing = DesignStyle.metric("terminalLineSpacing", 1)
+        if t.lineSpacing != spacing { t.lineSpacing = spacing }
         t.changeScrollback(preferences.scrollback)
         t.getTerminal().setCursorStyle(preferences.cursor == "bar" ? .steadyBar : preferences.cursor == "underline" ? .steadyUnderline : .steadyBlock)
         t.installColors(colors.map { SwiftTerm.Color(red: UInt16($0.red * 257), green: UInt16($0.green * 257), blue: UInt16($0.blue * 257)) })
@@ -217,20 +238,28 @@ final class TerminalPanel: NSView, LocalProcessTerminalViewDelegate {
         followState.resume()  // Only future navigation may send a command.
     }
 
+    /// Attach the terminal surface independently of starting its backing process.
+    func attachTerminal(shell: String, directory: String) {
+        attachedTerminal = terminalView
+        header.shell = shell
+        header.directory = directory
+        terminalView.frame = terminalFrame
+        terminalView.autoresizingMask = []
+        addSubview(terminalView, positioned: .below, relativeTo: hairline)
+    }
+
     /// Starts the user's login shell in `dir`. The terminal shows at once, without a startup clear.
     private func startIfNeeded(at dir: URL) {
         guard !started, !isShutDown else { return }
         started = true
         let t = terminalView
-        t.frame = terminalFrame
-        t.autoresizingMask = []
-        addSubview(t, positioned: .below, relativeTo: hairline)
         let preferences = Settings.shared.appearancePreferences
         var shellEnvironment = ProcessInfo.processInfo.environment
         if let account = getpwuid(getuid()), let loginShell = account.pointee.pw_shell {
             shellEnvironment["SHELL"] = String(cString: loginShell)
         }
         let shell = preferences.shell.executable(custom: preferences.customShell, environment: shellEnvironment)
+        attachTerminal(shell: (shell as NSString).lastPathComponent, directory: (dir.path as NSString).abbreviatingWithTildeInPath)
         let args = preferences.shell == .custom ? preferences.shellArguments : preferences.shell.arguments
         var env = ProcessInfo.processInfo.environment
         env["SHELL"] = shell

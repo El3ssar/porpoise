@@ -1,31 +1,49 @@
 import AppKit
 
-/// Where the line between the two panes of a split tab goes: a share of the width, kept clear of the narrowest a pane
-/// may be (QSplitter keeps views usable), whether the user drags it or the window gets narrower.
-enum SplitLayout {
-    /// Narrowest a pane can be.
+/// Geometry shared by layout, dragging, VoiceOver and the split flight's destination.
+/// A wider divider reserves its own space. The classic hairline keeps its historical
+/// whole-window proportions so saved workspaces reopen at exactly the same coordinate.
+struct SplitLayout {
     static let minPaneWidth: CGFloat = 160
-
-    /// Ways the line can still move.
     enum Directions { case both, left, right }
 
-    /// Lowest and highest x the line may have in `width`; nil when both minimums don't fit (the panes then share it).
-    static func range(in width: CGFloat) -> ClosedRange<CGFloat>? {
-        let lo = minPaneWidth, hi = width - minPaneWidth - SplitDividerView.lineWidth
+    let width: CGFloat
+    let gap: CGFloat
+    init(width: CGFloat, gap: CGFloat) {
+        self.width = max(0, width)
+        self.gap = min(self.width, max(1, gap.rounded()))
+    }
+
+    private var span: CGFloat { gap <= 1 ? width : width - gap }
+    var range: ClosedRange<CGFloat>? {
+        let lo = Self.minPaneWidth, hi = width - Self.minPaneWidth - gap
         return lo <= hi ? lo...hi : nil
     }
 
-    /// The line's x (the left pane's width) for `x` wanted in `width`: inside the range, else halves.
-    static func clamped(_ x: CGFloat, in width: CGFloat) -> CGFloat {
-        guard let r = range(in: width) else { return ((width - SplitDividerView.lineWidth) / 2).rounded() }
-        return min(max(x.rounded(), r.lowerBound), r.upperBound)
+    func clamped(_ x: CGFloat) -> CGFloat {
+        guard let range else { return min(width - gap, ((width - gap) / 2).rounded()) }
+        return min(max(x.rounded(), range.lowerBound), range.upperBound)
     }
 
-    /// The line's x for `fraction` of `width`.
-    static func lineX(fraction: CGFloat, in width: CGFloat) -> CGFloat { clamped(width * fraction, in: width) }
+    func lineX(fraction: CGFloat) -> CGFloat { clamped(span * fraction) }
+    func share(atX x: CGFloat) -> CGFloat {
+        guard span > 0, range != nil else { return 0.5 }
+        return clamped(x) / span
+    }
 
-    static func directions(atX x: CGFloat, in width: CGFloat) -> Directions {
-        guard let r = range(in: width), r.lowerBound < r.upperBound else { return .both }
+    /// Let the gap collapse at the edge as a pane disappears, without changing the
+    /// persisted fraction or leaving a sliver of empty space after the last frame.
+    func placement(fraction: CGFloat, sliding: Bool) -> (x: CGFloat, gap: CGFloat) {
+        guard sliding else { return (lineX(fraction: fraction), gap) }
+        let distance = min(fraction, 1 - fraction)
+        let threshold = min(0.5, Self.minPaneWidth / max(1, span))
+        let visibleGap = (gap * min(1, max(0, distance) / threshold)).rounded()
+        let x = min(width - visibleGap, max(0, ((gap <= 1 ? width : width - visibleGap) * fraction).rounded()))
+        return (x, visibleGap)
+    }
+
+    func directions(atX x: CGFloat) -> Directions {
+        guard let r = range, r.lowerBound < r.upperBound else { return .both }
         if x <= r.lowerBound { return .right }
         if x >= r.upperBound { return .left }
         return .both
@@ -40,6 +58,19 @@ final class SplitDividerView: NSView {
     /// Grab area on each side of the line (still clear of the overlay scroller's knob).
     static let grabMargin: CGFloat = 3
     static let width = lineWidth + 2 * grabMargin
+
+    private var inset = SplitDividerView.grabMargin
+    private var increasedContrast = false
+
+    /// A wide gap is itself the drag target. Narrow gaps keep at least seven points
+    /// of hit area without taking any more space from either pane's scroll bar.
+    func place(at x: CGFloat, gap: CGFloat, height: CGFloat) {
+        let hitWidth = max(Self.width, gap)
+        inset = (hitWidth - gap) / 2
+        frame = CGRect(x: x - inset, y: 0, width: hitWidth, height: height)
+        line.isHidden = gap != Self.lineWidth && !increasedContrast
+        updateLine()
+    }
 
     /// Drag: where the line should go, in window coordinates.
     var onDrag: ((CGFloat) -> Void)?
@@ -65,7 +96,10 @@ final class SplitDividerView: NSView {
         wantsLayer = true
         line.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull()]
         layer?.addSublayer(line)
-        Theme.whenChanged(self) { [weak self] in self?.line.backgroundColor = Theme.hairline.cgColor }
+        Theme.whenChanged(self) { [weak self] in
+            self?.line.backgroundColor = Theme.hairline.cgColor
+            self?.increasedContrast = Theme.increasedContrast
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.splitter)
         setAccessibilityLabel("Split view divider")
@@ -82,12 +116,16 @@ final class SplitDividerView: NSView {
 
     override func layout() {
         super.layout()
-        line.frame = CGRect(x: Self.grabMargin, y: 0, width: Self.lineWidth, height: bounds.height)
+        updateLine()
+    }
+
+    private func updateLine() {
+        line.frame = CGRect(x: floor((bounds.width - Self.lineWidth) / 2), y: 0, width: Self.lineWidth, height: bounds.height)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        line.frame = CGRect(x: Self.grabMargin, y: 0, width: Self.lineWidth, height: newSize.height)
+        updateLine()
     }
 
     // MARK: Cursor
@@ -117,7 +155,7 @@ final class SplitDividerView: NSView {
             onDoubleClick?()
             return
         }
-        grabOffset = convert(event.locationInWindow, from: nil).x - Self.grabMargin
+        grabOffset = convert(event.locationInWindow, from: nil).x - inset
     }
 
     override func mouseDragged(with event: NSEvent) {

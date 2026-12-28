@@ -9,6 +9,60 @@ import Testing
 /// How appearance preferences are stored: what a stored value written elsewhere reads as, what a broken one falls
 /// back to, which writes are refused, and how the icon sizes reach the view properties.
 @Suite(.isolatedSettings) struct AppearanceSettingsCoverageTests {
+    @Test func freshInstallKeepsGlassOnSubsequentLaunches() throws {
+        let scratch = try Scratch()
+        Migration.run()
+        #expect(Settings.shared.presentationPreferences.designTheme == .glass)
+        // The production startup runs the older Dolphin migration after choosing an initial design.
+        Migration.run(from: scratch.path("missing").path, into: Settings.store, oldPlaces: scratch.path("old"), newPlaces: scratch.path("new"))
+        #expect(Settings.store.bool(forKey: "importedDolphinPreferences"))
+        Migration.run()
+        #expect(Settings.shared.appearancePreferences.designTheme == .glass)
+        #expect(Settings.store.data(forKey: "appearancePreferences") == nil)
+    }
+
+    @Test(arguments: ["importedDolphinPreferences", "migratedFromDolphin", "onboardingDone2"])
+    func upgradeWithoutSavedAppearanceKeepsClassic(marker: String) {
+        Settings.store.set(true, forKey: marker)
+        Settings.store.set("com.googlecode.iterm2", forKey: "terminalApp")
+        Settings.shared.appearance = .dark
+        Migration.run()
+        #expect(Settings.shared.presentationPreferences.usesSystemColors)
+        #expect(Settings.shared.appearancePreferences.externalTerminal == .iTerm)
+        #expect(Settings.shared.appearance == .dark)
+        #expect(Settings.store.data(forKey: "appearancePreferences") == nil)
+        Settings.shared.updateAppearance { $0.selectDesign(.glass) }
+        Migration.run()
+        #expect(Settings.shared.presentationPreferences.designTheme == .glass)
+        #expect(Settings.shared.appearance == .dark)
+        Settings.shared.resetAll()
+        Migration.run()
+        #expect(Settings.shared.appearancePreferences.designTheme == .glass)
+    }
+
+    @Test func existingPaletteAndCustomizationsSurviveUpgradeAndRoundTrip() throws {
+        let palette = AppearanceTheme.builtIns[2]
+        let custom = try JSONSerialization.jsonObject(with: palette.encoded())
+        let prior = try JSONSerialization.data(
+            withJSONObject: [
+                "version": 1, "themeName": "Custom", "customTheme": custom, "uiFontName": "Menlo", "uiFontSize": 15,
+                "iconTheme": "Tela-circle", "scrollback": 3210, "shell": ShellChoice.fish.rawValue, "folderVariant": "green",
+            ] as [String: Any])
+        Settings.store.set(prior, forKey: "appearancePreferences")
+        Settings.store.set(true, forKey: "migratedFromDolphin")
+        Migration.run()
+        #expect(Settings.store.data(forKey: "appearancePreferences") == prior)
+        let existing = Settings.shared.presentationPreferences
+        #expect(existing.themeName == "Custom" && existing.customTheme == palette)
+        #expect(existing.uiFontName == "Menlo" && existing.uiFontSize == 15 && existing.iconTheme == "Tela-circle")
+        #expect(existing.scrollback == 3210 && existing.shell == .fish && existing.folderVariant == "green")
+        Settings.shared.updateAppearance { $0.selectDesign(.glass) }
+        var saved = try JSONDecoder().decode(AppearancePreferences.self, from: Settings.shared.exportAppearance())
+        saved.selectDesign(nil)
+        #expect(saved.themeName == "Custom" && saved.theme(dark: true) == palette)
+        #expect(saved.scrollback == 3210 && saved.shell == .fish && saved.folderVariant == "green")
+    }
+
     /// Collects the `Settings.changed` objects posted while `body` runs (posting is synchronous).
     private func changes(_ body: () throws -> Void) rethrows -> [String] {
         var seen: [String] = []

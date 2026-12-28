@@ -154,8 +154,11 @@ class ItemListView: NSView {
     // MARK: Metrics
 
     static var pad: CGFloat { CGFloat(Settings.shared.appearancePreferences.density.padding) }
-    static let sidePadding: CGFloat = 20
-    static let headerHeight: CGFloat = 26
+    static var sidePadding: CGFloat { DesignStyle.metric("gutter", 20) }
+    static var headerHeight: CGFloat { DesignStyle.metric("headerHeight", 26) + DesignStyle.metric("rowTop", 0) }
+    var presentation = ItemPresentation()
+    var defaultDetailsIcon: CGFloat?
+    var adaptiveDetails = false
     /// Margin around the items in Icons and Compact modes.
     static let margin: CGFloat = 8
     /// Details: indentation per tree level.
@@ -169,7 +172,20 @@ class ItemListView: NSView {
     private(set) var font: NSFont
     private(set) var lineHeight: CGFloat
     /// Icon size; `liveIconSize` overrides it during pinch / slider / animated zoom (committed when done).
-    var iconSize: CGFloat { liveIconSize ?? model.props.iconSize(for: mode) }
+    var iconSize: CGFloat {
+        if let liveIconSize { return liveIconSize }
+        if mode == .details, let defaultDetailsIcon { return defaultDetailsIcon }
+        if mode == .columns, presentation.styled { return columnIconOverride ?? presentation.columnIcon }
+        return model.props.iconSize(for: mode)
+    }
+
+    /// Keep a theme default distinct from an explicit zoom, even if they happen to have the same size.
+    var columnIconOverride: CGFloat? {
+        if let liveIconSize { return liveIconSize }
+        let key = ViewMode.columns.rawValue + (model.props.previews ? ".preview" : "")
+        guard model.props.sizes[key] != nil || model.props.zoom[key] != nil else { return nil }
+        return model.props.iconSize(for: .columns)
+    }
     private(set) var liveIconSize: CGFloat?
     /// True while a zoom is being saved (the container then keeps the scroll position).
     private(set) var committingZoom = false
@@ -331,17 +347,27 @@ class ItemListView: NSView {
         guard changesLayout || key.map(drawingKeys.contains) == true else { return }
         if key == nil || key == "dateStyle" { stopRelativeDateRefresh() }
         guard changesLayout else { needsDisplay = true; return }
-        let f = Settings.shared.labelFont
+        presentation = ItemPresentation()
+        refreshLabelFont()
+        if key.map({ ["allExtensions", "dateStyle", "permStyle", "binaryUnits"].contains($0) }) ?? true { compactTextMeasurement = nil }
+        iconsLabelCache = [:]
+        relayout()
+    }
+
+    private var usesRowFont = false
+    func refreshLabelFont() {
+        usesRowFont = isRowList
+        let f = usesRowFont ? presentation.label : Settings.shared.labelFont
         if f != font {
             font = f
             lineHeight = Self.lineHeight(of: f)
             textWidthCache = [:]
             compactTextMeasurement = nil
         }
-        if key.map({ ["allExtensions", "dateStyle", "permStyle", "binaryUnits"].contains($0) }) ?? true { compactTextMeasurement = nil }
-        // The number of label lines may have changed too; refilling this for the visible items is cheap.
-        iconsLabelCache = [:]
-        relayout()
+    }
+
+    func refreshFontAfterModeChange() {
+        if usesRowFont != isRowList { refreshLabelFont() }
     }
 
     private func thumbnailReady(_ n: Notification) {

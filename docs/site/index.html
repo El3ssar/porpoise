@@ -1,209 +1,186 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Porpoise — a file manager for macOS</title>
-<meta name="description" content="Porpoise is a free, open-source file manager for macOS: split view, a built-in terminal, tabs, panels, tags, remote folders and an app library.">
-<meta property="og:title" content="Porpoise — a file manager for macOS">
-<meta property="og:description" content="A native file manager for macOS with split view, an integrated terminal, tabs, panels and an app library. Free and open source.">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Porpoise">
-<meta property="og:url" content="https://porpoise.dev/">
-<meta property="og:image" content="https://porpoise.dev/assets/og.jpg">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Porpoise on macOS: split view with the terminal and Information panel, and the Applications library">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://porpoise.dev/assets/og.jpg">
-<link rel="canonical" href="https://porpoise.dev/">
-<meta name="theme-color" content="#161925">
-<link rel="icon" href="/favicon.ico" sizes="48x48">
-<link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
-<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Unbounded:wght@500;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/site.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Porpoise — Open-source file manager for macOS</title>
+  <meta name="description" content="A free, open-source file manager for macOS with split view, a built-in terminal, fast local search and customizable themes.">
+  <link rel="canonical" href="https://porpoise.dev/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f7faff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101723" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Porpoise">
+  <meta property="og:url" content="https://porpoise.dev/">
+  <meta property="og:title" content="Porpoise — Open-source file manager for macOS">
+  <meta property="og:description" content="A free, open-source file manager for macOS with split view, a built-in terminal, fast local search and customizable themes.">
+  <meta property="og:image" content="https://porpoise.dev/assets/social-021.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Porpoise for macOS with two folders shown side by side and the built-in terminal.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Porpoise — Open-source file manager for macOS">
+  <meta name="twitter:description" content="A free, open-source file manager for macOS with split view, a built-in terminal, fast local search and customizable themes.">
+  <meta name="twitter:image" content="https://porpoise.dev/assets/social-021.png">
+  <meta name="twitter:image:alt" content="Porpoise for macOS with two folders shown side by side and the built-in terminal.">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="/assets/site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Porpoise",
+  "url": "https://porpoise.dev/",
+  "description": "A free, open-source file manager for macOS with split view, a built-in terminal, fast local search and customizable themes.",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "macOS 15.4 or later",
+  "processorRequirements": "Apple silicon",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "downloadUrl": "https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg",
+  "license": "https://github.com/El3ssar/porpoise/blob/main/LICENSE",
+  "isAccessibleForFree": true,
+  "image": "https://porpoise.dev/assets/icon.png",
+  "screenshot": "https://porpoise.dev/assets/shot-panes.webp",
+  "releaseNotes": "https://github.com/El3ssar/porpoise/releases/latest",
+  "sameAs": "https://github.com/El3ssar/porpoise",
+  "featureList": [
+    "Split view",
+    "Integrated terminal",
+    "Search by filename and content",
+    "Quick Look",
+    "Local and remote folders",
+    "Classic and Glass designs"
+  ]
+}
+</script>
 </head>
 <body>
-<header class="wrap">
-  <nav>
-    <a class="brand" href="#"><img src="assets/icon.png" alt="">Porpoise</a>
-    <ul>
-      <li><a href="#features">Features</a></li>
-      <li><a href="#cloud">Google Drive</a></li>
-      <li><a href="#install">Install</a></li>
-      <li><a href="https://github.com/El3ssar/porpoise">GitHub</a></li>
-      <li><a href="#support">Support</a></li>
-    </ul>
-  </nav>
-</header>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="frame">
+    <nav aria-label="Main">
+      <a class="brand" href="/"><img src="/assets/favicon.png" width="36" height="36" alt="">Porpoise</a>
+      <div>
+        <a href="/#features">Features</a>
+        <a href="/#themes">Themes</a>
+        <a href="/install/">Install</a>
+        <a href="https://github.com/El3ssar/porpoise">GitHub</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="hero frame" aria-labelledby="headline">
+      <p class="label">Free, open-source file manager for macOS</p>
+      <h1 id="headline">Two folders, <span>one window.</span></h1>
+      <p class="lead">Browse folders side by side, move files between them and open a terminal right where you’re working.</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Download for Mac</a>
+        <a class="guide" href="/install/">Installation guide <span aria-hidden="true">→</span></a>
+      </div>
+      <p class="requirements">Apple silicon · macOS 15.4 or later · <a href="https://github.com/El3ssar/porpoise/releases/latest">Release notes</a></p>
+      <a class="shot" href="/assets/shot-panes.webp">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="/assets/shot-panes-dark.webp">
+          <img src="/assets/shot-panes.webp" width="1920" height="1200" fetchpriority="high" alt="Porpoise in split view with two folders and a terminal below the files.">
+        </picture>
+        <span class="sr">Open full screenshot in light mode</span>
+      </a>
+      <p class="caption"><kbd>F3</kbd> Split view <kbd>F4</kbd> Terminal <kbd>F8</kbd> Shelf</p>
+    </section>
 
-<main>
-  <div class="wrap hero">
+    <section id="features" class="frame stories" aria-label="Features">
+      <div class="story">
+        <div>
+          <p class="label">Search</p>
+          <h2>Find a file by what’s inside.</h2>
+          <p>Search filenames or text, then narrow the results by folder, date, size or file type. Read the matching line before you open a document.</p>
+          <p>Porpoise indexes filenames locally. Choose which folders to index for content in Settings › Advanced.</p>
+        </div>
+        <a class="shot" href="/assets/shot-search.webp"><img src="/assets/shot-search.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="A filtered search in Porpoise with matching files listed below the search field."><span class="sr">Open full screenshot</span></a>
+      </div>
+      <div class="story">
+        <div>
+          <p class="label">Previews and Shelf</p>
+          <h2>Make a shortlist.</h2>
+          <p>Look through photos in Icons view and check details in the Information panel. Press <kbd>Space</kbd> for Quick Look.</p>
+          <p>Add picks from different folders to the Shelf. Copy, move or share them together when you’re ready.</p>
+        </div>
+        <a class="shot" href="/assets/shot-gallery.webp"><img src="/assets/shot-gallery.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Thumbnails and the Information panel showing a selected image in dark mode."><span class="sr">Open full screenshot</span></a>
+      </div>
+    </section>
+
+    <section id="themes" class="band">
+      <div class="frame">
+        <p class="label">Appearance</p>
+        <h2>Glass or Classic?</h2>
+        <p class="lead">New installations start with Glass. Updating keeps your previous look. Switch any time in Settings › Appearance › Design.</p>
+        <fieldset>
+          <legend class="sr">Preview a design</legend>
+          <input class="sr" type="radio" name="design" id="glass" checked>
+          <label for="glass">Glass</label>
+          <input class="sr" type="radio" name="design" id="classic">
+          <label for="classic">Classic</label>
+          <div class="designs">
+            <a class="shot" href="/assets/shot-glass.webp"><img src="/assets/shot-glass.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Glass design with translucent controls and a soft gradient behind the file list."><span class="sr">Open full screenshot</span></a>
+            <a class="shot" href="/assets/shot-classic.webp"><img src="/assets/shot-classic.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Classic design with the original Porpoise toolbar and file list."><span class="sr">Open full screenshot</span></a>
+          </div>
+        </fieldset>
+        <p>Customize a copy or share a theme as a JSON file. <a href="https://github.com/El3ssar/porpoise/tree/main/docs/themes">Create a theme <span aria-hidden="true">→</span></a></p>
+      </div>
+    </section>
+
+    <section id="cloud" class="frame locations">
+      <p class="label">Connections</p>
+      <h2>Beyond your Mac.</h2>
+      <div class="columns">
+        <div>
+          <h3>Google Drive</h3>
+          <p>Connect an account to browse existing folders, transfer files, save edits and keep selected items offline. Porpoise uses your Google profile to identify the account and requests full Drive access to work with files created in other apps.</p>
+          <p>Drive is in preview. Google verification is pending, so sign-in may be limited. <a href="/privacy/">How Porpoise handles your data</a></p>
+        </div>
+        <div>
+          <h3>Servers and storage</h3>
+          <p>Open a remote folder next to a local one. Connect over SFTP, SMB or WebDAV, or browse an S3-compatible bucket.</p>
+          <h3>USB drives</h3>
+          <p>The installer includes background services for NTFS and ext4. Review <a href="/install/#drives">permissions and known risks</a> before connecting a drive.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="frame install">
+      <img src="/assets/icon-192.png" width="88" height="88" alt="" loading="lazy">
+      <h2>Get Porpoise for Mac</h2>
+      <p>Requires Apple silicon, macOS 15.4 or later and administrator approval. Eject and disconnect external drives before installing.</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Download for Mac</a>
+        <a class="guide" href="/install/">Install or update <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+    <div class="frame support" id="support">
+      <p>Help improve Porpoise. <a href="https://github.com/El3ssar/porpoise/issues">Report an issue</a> or <a href="https://github.com/sponsors/El3ssar">sponsor development</a>.</p>
+    </div>
+  </main>
+  <footer class="frame">
     <div>
-      <p class="eyebrow rise d1">File manager for macOS</p>
-      <h1 class="rise d2">Work with your files, <em>faster</em>.</h1>
-      <p class="lede rise d3">Porpoise is a native file manager for macOS with split view, an integrated terminal, tabs and panels. It works with the Finder features you rely on, from tags and Quick Look to iCloud Drive and familiar shortcuts. Inspired by KDE Dolphin.</p>
-      <div class="ctas rise d4">
-        <a class="btn btn-primary" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v12m0 0-5-5m5 5 5-5M5 20h14"/></svg>
-          Download for Mac
-        </a>
-        <a class="btn btn-ghost" href="https://github.com/El3ssar/porpoise">View source</a>
-      </div>
-      <p class="meta rise d5"><b>Free and open source</b><span id="version"></span> · macOS 15.4 or later · Apple silicon</p>
+      <a class="brand" href="/"><img src="/assets/favicon.png" width="32" height="32" alt="">Porpoise</a>
+      <nav aria-label="Project">
+        <a href="/install/">Installation</a>
+        <a href="https://github.com/El3ssar/porpoise/blob/main/docs/USER-GUIDE.md">User guide</a>
+        <a href="https://github.com/El3ssar/porpoise/releases/latest">Release notes</a>
+        <a href="https://github.com/El3ssar/porpoise/issues">Issues</a>
+        <a href="https://github.com/El3ssar/porpoise">Source code</a>
+        <a href="/privacy/">Privacy policy</a>
+        <a href="/terms/">Terms of use</a>
+      </nav>
     </div>
-    <div class="stage rise d4" aria-hidden="true">
-      <img class="back" src="assets/shot-apps.jpg" alt="">
-      <img class="front" src="assets/shot-panes.jpg" alt="Porpoise with Places, split view, the Information panel and the terminal">
-    </div>
-  </div>
-
-  <div class="keys" role="group" aria-label="Keyboard shortcuts">
-    <div class="wrap">
-      <div class="key"><kbd>F3</kbd> Split view</div>
-      <div class="key"><kbd>F4</kbd> Terminal</div>
-      <div class="key"><kbd>F9</kbd> Places</div>
-      <div class="key"><kbd>F10</kbd> Information</div>
-      <div class="key"><kbd>⌘P</kbd> Jump to sidebar</div>
-      <div class="key"><kbd>Space</kbd> Quick Look</div>
-      <div class="key"><kbd>⇧⌘G</kbd> Go to folder</div>
-    </div>
-  </div>
-
-  <section id="features">
-    <div class="wrap">
-      <div class="split-head reveal">
-        <h2>Built for the way you work.</h2>
-        <p class="sub">Thoughtful tools for everyday file work, in an app that feels at home on macOS.</p>
-      </div>
-      <div class="features">
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
-          <h3>Split view and tabs</h3>
-          <p>Work in two folders side by side and move files between them with a drag. Open as many tabs as you need; your windows are restored the next time you launch.</p>
-        </article>
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 15h5"/></svg>
-          <h3>Integrated terminal</h3>
-          <p>Press F4 to open a terminal beneath your files. It follows the folder you're viewing, and changing directory with <code>cd</code> updates the view.</p>
-        </article>
-        <article class="feature reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg>
-          <h3>Panels</h3>
-          <p>Places with collapsible sections, a folder tree, and an Information panel with large previews and inline playback.</p>
-        </article>
-        <article class="feature reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="12" r="3.5"/><circle cx="16" cy="12" r="3.5"/></svg>
-          <h3>At home on macOS</h3>
-          <p>Tags, aliases, Quick Look, Get Info, Services, AirDrop, iCloud status and the shortcuts you already know. Light and dark looks that switch with macOS, and fast search of names and contents.</p>
-        </article>
-        <article class="feature reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 15a4 4 0 0 1 4-4 6 6 0 0 1 11.5 1.5A3.5 3.5 0 0 1 18 19H7a3 3 0 0 1-3-4Z"/></svg>
-          <h3>Remote locations</h3>
-          <p>Browse SFTP, FTP, SMB and WebDAV servers, S3-compatible storage and Android devices just like local folders. Saved connections keep their passwords in your Keychain, and zip, 7z and tar archives open like folders without unpacking.</p>
-        </article>
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
-          <h3>App library</h3>
-          <p>Applications opens as a clean grid of apps with instant search. Remove an app with ⌘⌫ or by dragging it to the Trash, and install one by dropping it in.</p>
-        </article>
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>
-          <h3>Rich previews</h3>
-          <p>Thumbnails for images, documents and video in every common format, including MKV, WebM and AVI, with smooth zooming.</p>
-        </article>
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 4 7v5c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V7l-8-4Z"/></svg>
-          <h3>Careful with your data</h3>
-          <p>Undo for file operations, clear conflict handling that never overwrites silently, and Put Back from the Trash. Porpoise asks for each permission the first time it needs one, and says why.</p>
-        </article>
-        <article class="feature wide reveal">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
-          <h3>Automatic updates</h3>
-          <p>Porpoise can check for updates daily and update the app and its drive services together with administrator approval.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <section id="cloud" class="cloud">
-    <div class="wrap">
-      <div class="split-head reveal">
-        <div><p class="eyebrow">Google Drive</p><h2>Your cloud files.<br>Your familiar tools.</h2></div>
-        <p class="sub">Connect your Google account and browse My Drive, Shared with me and shared drives alongside the folders on your Mac.</p>
-      </div>
-      <div class="features">
-        <article class="feature reveal"><h3>Work across locations</h3><p>Upload, download, copy, move, rename and trash files, or create folders, with the same commands you use locally. Follow copies and moves in the compact Transfers window.</p></article>
-        <article class="feature reveal"><h3>Ready when you're offline</h3><p>Choose Download for files or whole folders. Porpoise keeps them on your Mac and checks for changes when connected. Remove Download frees the space.</p></article>
-        <article class="feature reveal"><h3>A direct connection</h3><p>Your Mac talks directly to Google. Porpoise has no server and no analytics. Account credentials stay in your macOS Keychain.</p></article>
-      </div>
-      <p class="cloud-note">Google Drive is currently a preview while Google's verification is pending; access may be limited. Google Docs, Sheets and Slides open in your browser. <a href="privacy/">Read how your data is handled.</a></p>
-    </div>
-  </section>
-
-  <div class="band">
-    <figure class="wrap reveal">
-      <img src="assets/shot-apps.jpg" alt="The Applications folder as an app library: big icons and a search field" loading="lazy">
-      <figcaption>The Applications folder, presented as an app library.</figcaption>
-    </figure>
-  </div>
-
-  <section id="install" class="install">
-    <div class="wrap">
-      <div class="split-head reveal">
-        <h2>Up and running in a minute.</h2>
-        <p class="sub">Everything Porpoise needs is included. There's nothing else to install.</p>
-      </div>
-      <div class="steps">
-        <div class="step reveal">
-          <h3>Install</h3>
-          <p>Download <a href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg">Porpoise.pkg</a>, eject and disconnect external drives, then run the installer.</p>
-        </div>
-        <div class="step reveal">
-          <h3>Confirm the first launch</h3>
-          <p>Porpoise is distributed outside the Mac App Store, so macOS asks you to confirm it once. Go to <b>System Settings › Privacy &amp; Security</b> and click <b>Open Anyway</b>. <a href="install/">See each step, with pictures.</a></p>
-          <div class="mock" aria-hidden="true"><span>"Porpoise" was blocked to protect your Mac.</span><span>Open Anyway</span></div>
-        </div>
-        <div class="step reveal">
-          <h3>Start browsing</h3>
-          <p>Follow Porpoise Drive Setup to enable NTFS and ext4 for Finder and other apps. Keep backups and eject drives before disconnecting.</p>
-        </div>
-      </div>
-      <p class="req reveal">Requires macOS 15.4 or later on a Mac with Apple silicon. Updates are delivered within the app.</p>
-    </div>
-  </section>
-
-  <section id="support">
-    <div class="wrap support">
-      <div class="reveal">
-        <h2>Free and open source.</h2>
-        <p class="sub">Porpoise is licensed under the GPL and developed in the open. Feedback, bug reports and contributions are always welcome.</p>
-        <div class="ctas" style="margin-top:28px">
-          <a class="btn btn-ghost" href="https://github.com/El3ssar/porpoise/issues/new/choose">Report an issue or suggest a feature</a>
-        </div>
-      </div>
-      <div class="card reveal">
-        <h3 style="font:700 22px 'Unbounded',sans-serif;margin:0 0 10px;letter-spacing:-.02em">Support development</h3>
-        <p>If Porpoise is useful to you, consider sponsoring its development on GitHub.</p>
-        <a class="btn btn-sand" href="https://github.com/sponsors/El3ssar">Sponsor on GitHub</a>
-      </div>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap">
-    <span>Porpoise · GPL-3.0-or-later</span>
-    <div class="footer-links"><a href="/">Home</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="https://github.com/El3ssar/porpoise">Source on GitHub</a></div>
-    <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-  </div>
-  <p class="wrap policy-note">Porpoise's use of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
-  <p class="wrap policy-note">Inspired by <a href="https://apps.kde.org/dolphin/">KDE Dolphin</a>; not affiliated with KDE or Google. Icons: Tela circle.</p>
-</footer>
-
-<script src="assets/site.js"></script>
+    <p>Free and open source under <a href="https://github.com/El3ssar/porpoise/blob/main/LICENSE">GPL-3.0-or-later</a>. Inspired by <a href="https://apps.kde.org/dolphin/">KDE Dolphin</a>. Independent of KDE and Google.</p>
+  </footer>
 </body>
 </html>

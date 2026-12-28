@@ -11,6 +11,20 @@ final class SidebarNavigator: NSView {
     }
 
     let picker = NSSegmentedControl()
+    /// Mounted in the sidebar's title area. Both presentations drive the same onChoose action.
+    let compactPicker = NSButton()
+    private var compact: Bool { DesignStyle.option("sidebarPicker", "segmented") == "compact" }
+    private func refreshPicker() {
+        let next: Tab = tab == .places ? .folders : .places
+        compactPicker.toolTip = "Show " + next.title
+        compactPicker.setAccessibilityLabel("Show " + next.title)
+        compactPicker.setAccessibilityValue(tab.title)
+        picker.isHidden = compact
+        compactPicker.isHidden = !compact || superview == nil
+        needsLayout = true
+    }
+    @objc private func toggleTab() { onChoose?(tab == .places ? .folders : .places) }
+
     /// A segment was clicked (or chosen with the keyboard); not called by `show`.
     var onChoose: ((Tab) -> Void)?
     private(set) var tab: Tab = .places
@@ -23,6 +37,11 @@ final class SidebarNavigator: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         // AppKit's own control in the native theme (DESIGN-CONTRACT N1); palette themes give it their accent below.
+        compactPicker.title = ""
+        compactPicker.isBordered = false
+        compactPicker.imagePosition = .imageOnly
+        compactPicker.target = self
+        compactPicker.action = #selector(toggleTab)
         picker.cell = SidebarPickerCell()
         picker.segmentCount = Tab.allCases.count
         picker.trackingMode = .selectOne
@@ -45,6 +64,10 @@ final class SidebarNavigator: NSView {
         Theme.whenChanged(self) { [weak self] in
             self?.edge.layer?.backgroundColor = Theme.separator.cgColor
             self?.dressPicker()
+            self?.compactPicker.image = NSImage(systemSymbolName: DesignStyle.symbol("sidebar", "sidebar.left"), accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+            self?.compactPicker.contentTintColor = Theme.windowText
+            self?.refreshPicker()
         }
     }
 
@@ -58,6 +81,12 @@ final class SidebarNavigator: NSView {
     /// own inactive look (the selected segment raised) is right in every theme.
     private func dressPicker() {
         picker.selectedSegmentBezelColor = !Tokens.isNative && window?.isKeyWindow == true ? Theme.accent : nil
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        // The sidebar can stay on screen showing only the Shelf.
+        refreshPicker()
     }
 
     override func viewDidMoveToWindow() {
@@ -77,6 +106,7 @@ final class SidebarNavigator: NSView {
     /// Shows `view` as `tab`'s content (the one view the window keeps for it) and selects its segment.
     func show(_ tab: Tab, _ view: NSView) {
         self.tab = tab
+        refreshPicker()
         picker.selectedSegment = tab.index
         guard content !== view else { return }
         content?.removeFromSuperview()
@@ -118,8 +148,9 @@ final class SidebarNavigator: NSView {
         for segment in 0..<picker.segmentCount where picker.width(forSegment: segment) != width {
             picker.setWidth(width, forSegment: segment)
         }
-        content?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, picker.frame.minY - gap))
-        edge.frame = CGRect(x: 0, y: max(0, picker.frame.minY - gap - 1), width: bounds.width, height: 1)
+        let contentHeight = compact ? bounds.height : max(0, picker.frame.minY - gap)
+        content?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: contentHeight)
+        edge.frame = CGRect(x: 0, y: max(0, contentHeight - 1), width: bounds.width, height: 1)
     }
 
     @objc private func chosen() {

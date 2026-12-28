@@ -16,7 +16,7 @@ SOURCES = ROOT / 'Sources/Porpoise'
 CHECKS = {
     'literal font sizes': (r'ystemFont\(ofSize: *[0-9]', (), 0),
     'literal corner radii': (r'(cornerRadius *= *|xRadius: *)[0-9]', (), 7),
-    'literal colours outside Theme/': (r'NSColor\((srgbRed|rgb|white|calibrated)', ('Theme/',), 13),
+    'literal colours outside Theme/': (r'NSColor\((srgbRed|rgb|white|calibrated)', ('Theme/',), 12),
     'literal durations': (r'duration( *= *|: *)[0-9]', ('Theme/Motion.swift',), 3),
     'literal spacings': (
         r'([sS]pacing\s*[=:]\s*|setCustomSpacing\(\s*|NSEdgeInsets\([^)]*\b(top|left|bottom|right):\s*)([2-9]|[1-9][0-9])', (), 0),

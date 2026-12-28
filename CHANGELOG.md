@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0
+
+- **Choose your look.** New installations start with Glass. Upgrading keeps your existing appearance, including custom palettes. Switch between Classic and Glass in **Settings → Appearance → Design**.
+- **Make a theme your own.** Duplicate a design, adjust spacing, colors and motion, then export a theme file to share. See the [theme guide](https://github.com/El3ssar/porpoise/blob/v0.21.0/docs/themes/README.md).
+- **Work across folders.** Glass brings a new look to split panes, search, the terminal, previews and transfer progress. Context menus put frequently used commands near the top.
+- **Before updating**, eject and disconnect external drives. The installer needs administrator approval. Recheck drive access in **Tools → Automatic Drive Mounting…** before reconnecting. The NTFS and ext4 drivers are unchanged. Keep backups and eject drives before unplugging them. Sync errors can cause lost saves.
+
 ## 0.20.1
 
 - **Eject and disconnect external drives before updating.** After installation, open **Porpoise Drive Setup → Drive Access** to grant removable volume access to **drive-service**. Permission for the Porpoise app alone is insufficient. If macOS only lists the service under Full Disk Access, review the broader permission before granting it. You may need to remove and re-add the service after an update.

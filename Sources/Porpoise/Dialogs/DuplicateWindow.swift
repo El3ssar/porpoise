@@ -15,15 +15,19 @@ final class DuplicateWindow: DiskUtilityWindow {
         self.roots = roots
         super.init(
             title: "Duplicate Finder — Review",
-            columns: [("marked", "Trash?", 60), ("group", "Group", 60), ("path", "File", 480), ("size", "Size", 110), ("sharing", "Storage", 200)])
-        toolbar.addArrangedSubview(ClosureButton(title: "Scan Again") { [weak self] _ in self?.scan() })
-        rules.addItems(withTitles: DuplicateKeepRule.allCases.map { "Keep " + $0.title.lowercased() }); toolbar.addArrangedSubview(rules)
-        toolbar.addArrangedSubview(ClosureButton(title: "Choose Keep Folder…") { [weak self] _ in self?.chooseFolder() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Apply Keep Rule") { [weak self] _ in self?.applyRule() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Move Marked to Trash") { [weak self] _ in self?.trash() })
-        toolbar.addArrangedSubview(ClosureButton(title: "Show in Folder") { [weak self] _ in self?.reveal() })
+            columns: [("marked", "Trash?", 60), ("group", "Group", 60), ("path", "File", 480), ("size", "Size", 110), ("sharing", "Storage", 200)],
+            scene: .duplicates)
+        fileRoot = roots.count == 1 ? roots.first : nil
+        addTool(ClosureButton(title: "Scan Again") { [weak self] _ in self?.scan() }, "arrow.clockwise", 123)
+        rules.addItems(withTitles: DuplicateKeepRule.allCases.map { "Keep " + $0.title.lowercased() }); addTool(rules, "checkmark", 161)
+        addTool(ClosureButton(title: "Choose Keep Folder…") { [weak self] _ in self?.chooseFolder() }, "folder.badge.plus", 196)
+        addTool(ClosureButton(title: "Apply Keep Rule") { [weak self] _ in self?.applyRule() }, "checklist", 145)
+        let trashAction = ClosureButton(title: "Move Marked to Trash") { [weak self] _ in self?.trash() }
+        if !drawsUtilityChrome { toolbar.addArrangedSubview(trashAction) }
+        addTool(ClosureButton(title: "Show in Folder") { [weak self] _ in self?.reveal() }, "folder", 146)
         note(
-            "Nothing is marked automatically. A keep rule marks the other copies for review; keep at least one file in each group. Files and keepers are rehashed before the undoable Trash action. APFS clone families may already share space, so logical duplicate bytes are not promised free disk space."
+            "Nothing is marked automatically. A keep rule marks the other copies for review; keep at least one file in each group. Files and keepers are rehashed before the undoable Trash action. APFS clone families may already share space, so logical duplicate bytes are not promised free disk space.",
+            action: drawsUtilityChrome ? trashAction : nil
         )
         scan()
     }

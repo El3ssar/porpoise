@@ -20,8 +20,8 @@ extension ItemListView {
     override func draw(_ dirty: NSRect) {
         defer { scheduleRelativeDateRefresh() }
         // Inactive split pane: View color at alpha 150/255 over the window color (measured #1a1e2a).
-        let bg = isActiveView ? Theme.viewBackground : Theme.inactiveViewBackgroundOpaque
-        if drawsBackground { bg.setFill(); dirty.fill() }
+        let bg = isActiveView || presentation.styled ? Theme.viewBackground : Theme.inactiveViewBackgroundOpaque
+        if drawsBackground { bg.setFill(); bounds.intersection(dirty).fill() }
         if frames.count != model.rows.count { computeLayout() }
         if isPreparingCompact {
             let text = (visibleRect.width < 200 ? "Loading…" : "Loading Compact view…") as NSString
@@ -99,11 +99,13 @@ extension ItemListView {
         let item = model.rows[i].item
         let selected = model.selection.contains(item.url)
         // Drawn in the selected colours: the native theme's grey selection (an inactive view or window) keeps the normal ones.
-        let onSelection = selected && (!Tokens.isNative || selectionIsEmphasized)
+        let onSelection =
+            selected && (!usesEmphasizedSelection || selectionIsEmphasized)
+            && (!presentation.styled || (!presentation.outline && dropTargetIndex != i))
 
         if mode == .details {
             // Alternating row colors (Dolphin draws them across the whole view width).
-            if i % 2 == 1 {
+            if presentation.striped && i % 2 == 1 {
                 Theme.viewAlternate.setFill()
                 CGRect(x: 0, y: frames[i].minY, width: bounds.width, height: frames[i].height).fill()
             }
@@ -134,7 +136,7 @@ extension ItemListView {
         cloudRects[i] = nil
         if mode == .icons {
             // The native selection leaves the icon on a neutral backing: its badges are drawn as on the view.
-            drawIconBadge(badge, row: i, imageRect: imageRect, selected: onSelection && !Tokens.isNative)
+            drawIconBadge(badge, row: i, imageRect: imageRect, selected: onSelection && !usesEmphasizedSelection)
             GitBadge.draw(gitBadge(item), in: GitBadge.iconRect(imageRect: imageRect, iconSize: iconSize), selected: false, halo: true)
         }
         if item.isSymlink || item.isAliasFile || item.isWebDocument {
@@ -157,31 +159,52 @@ extension ItemListView {
 
     /// The selection is the focused one: this view, in the key window. In Column view only the column with the keys
     /// has it; the path through the columns before it shows in grey, as in Finder.
+    private var usesEmphasizedSelection: Bool { presentation.styled || Tokens.isNative }
+
     private var selectionIsEmphasized: Bool {
         isActiveView && window?.isKeyWindow != false && (mode != .columns || window?.firstResponder === self)
     }
 
-    /// The native theme's selection, like Finder's: solid accent when it's the focused one, grey when not, no outline.
+    /// A neutral selection marks an inactive pane or window.
     private func drawNativeSelection(_ i: Int) {
         let url = model.rows[i].item.url
         var rect = highlightRect(i)
-        var radius = Tokens.Radius.row
+        var radius = presentation.radius
         if mode == .icons {
             // Finder's Icons selection: a neutral backing behind the icon, so its colours stay readable (a blue folder
             // on a blue fill disappears), and the accent behind the name only.
-            Tokens.iconSelectionBacking.setFill()
-            NSBezierPath(roundedRect: iconSelectionRect(i), xRadius: Tokens.Radius.medium, yRadius: Tokens.Radius.medium).fill()
+            if onStyledDesktop {
+                drawDesktopIconBacking(in: iconSelectionRect(i))
+            } else if gallery && selectionIsEmphasized {
+                let r = presentation.radius
+                let shape = NSBezierPath(roundedRect: iconSelectionRect(i), xRadius: r, yRadius: r)
+                Theme.accent.withAlphaComponent(0.1).setFill()
+                shape.fill()
+                Theme.accent.setStroke()
+                shape.lineWidth = Theme.increasedContrast ? 2 : 1
+                shape.stroke()
+            } else {
+                Tokens.iconSelectionBacking.setFill()
+                NSBezierPath(roundedRect: iconSelectionRect(i), xRadius: Tokens.Radius.medium, yRadius: Tokens.Radius.medium).fill()
+            }
             rect = iconsNamePillRect(i)
-            radius = Tokens.Radius.small
+            radius = onStyledDesktop || gallery ? Tokens.Radius.row : Tokens.Radius.small
         }
-        (selectionIsEmphasized ? Theme.selection : Tokens.unemphasizedSelection).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        if selectionIsEmphasized && presentation.styled {
+            DesignStyle.drawSelection(in: rect, radius: radius)
+        } else {
+            let inactive = onStyledDesktop ? NSColor.black.withAlphaComponent(DesignStyle.opaque ? 1 : 0.6) : Tokens.unemphasizedSelection
+            let ancestor = mode == .columns && presentation.styled && isActiveView && window?.isKeyWindow != false
+            let resting = ancestor && !Theme.increasedContrast ? Theme.paletteColor(.hover) : inactive
+            (selectionIsEmphasized ? Theme.selection : resting).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        }
         // Several selected: the keyboard's current one keeps its focus frame, so arrow keys stay traceable.
         if model.selection.count > 1, model.currentURL == url, window?.firstResponder === self {
             let r = max(1, radius - 2)
             let inner = NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: r, yRadius: r)
             inner.lineWidth = 1.5
-            Theme.selectionText.withAlphaComponent(0.8).setStroke()
+            (selectionIsEmphasized && !presentation.outline ? Theme.selectionText : Theme.viewText).withAlphaComponent(0.8).setStroke()
             inner.stroke()
         }
     }
@@ -189,7 +212,7 @@ extension ItemListView {
     /// Icons view, native theme: the backing behind a selected item's icon, a little larger than the icon, ending a
     /// little above the name's pill (the density's padding may leave less room below the icon than around it).
     func iconSelectionRect(_ i: Int) -> CGRect {
-        let outset = Tokens.Space.xs
+        let outset = gallery ? Tokens.Space.s : Tokens.Space.xs
         var r = iconRect(i).insetBy(dx: -outset, dy: -outset).intersection(frames[i].insetBy(dx: 1, dy: 1))
         r.size.height = min(r.height, iconsNamePillRect(i).minY - Tokens.Space.xxs - r.minY)
         return r
@@ -210,9 +233,10 @@ extension ItemListView {
             width = max(width, ceil((model.text(for: role, of: item) as NSString).size(withAttributes: [.font: font]).width))
             height += lineHeight
         }
-        let pad = Tokens.Space.xs
+        let pad = onStyledDesktop ? min(7, 2 * Self.pad + 3) : (gallery ? Tokens.Space.s : Tokens.Space.xs)
         let w = min(tr.width + 2 * pad, width + 2 * pad)
-        return CGRect(x: tr.midX - w / 2, y: tr.minY - 1, width: w, height: min(frames[i].maxY - tr.minY, height + 3))
+        let top: CGFloat = gallery ? 3 : 1
+        return CGRect(x: tr.midX - w / 2, y: tr.minY - top, width: w, height: min(frames[i].maxY - tr.minY, height + 2 * top + 1))
     }
 
     /// Breeze item background: selected, hovered (fading), drop target, or the focus frame of the current item.
@@ -220,8 +244,9 @@ extension ItemListView {
         let url = model.rows[i].item.url
         let isDrop = dropTargetIndex == i
         let hoverT = hoverFade.alpha[url] ?? 0
-        if selected, !isDrop, Tokens.isNative { return drawNativeSelection(i) }
-        let path = NSBezierPath(roundedRect: highlightRect(i).insetBy(dx: 0.5, dy: 0.5), xRadius: Theme.itemRadius, yRadius: Theme.itemRadius)
+        if selected, !isDrop, usesEmphasizedSelection { return drawNativeSelection(i) }
+        let radius = presentation.styled ? presentation.radius : Theme.itemRadius
+        let path = NSBezierPath(roundedRect: highlightRect(i).insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         path.lineWidth = 1
         if selected || hoverT > 0 || isDrop {
             let fill: NSColor
@@ -261,21 +286,34 @@ extension ItemListView {
     /// Draws the preview, folder preview or icon; returns the image and where it went (for the cloud badge).
     private func drawIcon(_ i: Int) -> (NSImage, CGRect) {
         let item = model.rows[i].item
-        let ir = iconRect(i)
+        var ir = iconRect(i)
         let alpha = iconAlpha(item)
         if model.props.previews {
-            if Thumbnails.wantsPreview(item), let thumb = Thumbnails.shared.thumbnail(for: item, size: iconSize, owner: self) {
+            if Thumbnails.wantsPreview(item), let thumb = Thumbnails.shared.thumbnail(for: item, size: max(ir.width, iconSize), owner: self) {
                 let ts = thumb.size
                 // Large previews keep a gap above their label (they fill the cell, so they would touch it).
-                let gap: CGFloat = mode == .icons && iconSize >= 64 ? 4 : 0
-                let scale = min(ir.width / max(ts.width, 1), (ir.height - gap) / max(ts.height, 1))
+                let gap: CGFloat = mode == .icons && !gallery && iconSize >= 64 ? 4 : 0
+                let desktopPhoto = onStyledDesktop && iconSize >= 48
+                let area = desktopPhoto ? ir.insetBy(dx: 3, dy: 3) : ir
+                let scale = min(area.width / max(ts.width, 1), (area.height - gap) / max(ts.height, 1))
                 let w = ts.width * scale, h = ts.height * scale
                 // Icons mode sits previews on the icon's baseline; list modes center them.
-                let tr = CGRect(x: ir.midX - w / 2, y: mode == .icons ? ir.maxY - gap - h : ir.midY - h / 2, width: w, height: h)
+                let tr = CGRect(
+                    x: ir.midX - w / 2, y: mode == .icons && !desktopPhoto && !gallery ? ir.maxY - gap - h : ir.midY - h / 2, width: w, height: h)
                 NSGraphicsContext.saveGraphicsState()
-                if iconSize >= 48 {
+                if gallery {
+                    let radius = min(tr.width / 4, tr.height / 4, presentation.radius)
+                    let shape = NSBezierPath(roundedRect: tr, xRadius: radius, yRadius: radius)
+                    shape.addClip()
+                } else if iconSize >= 48 {
                     let sh = NSShadow(); sh.shadowBlurRadius = 3; sh.shadowOffset = NSSize(width: 0, height: -1)
                     sh.shadowColor = NSColor.black.withAlphaComponent(0.5); sh.set()
+                }
+                if desktopPhoto {
+                    NSColor.white.withAlphaComponent(alpha).setFill()
+                    let radius = Tokens.Radius.xsmall
+                    NSBezierPath(roundedRect: tr.insetBy(dx: -2, dy: -2), xRadius: radius, yRadius: radius).fill()
+                    NSGraphicsContext.current?.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
                 }
                 thumb.draw(in: tr, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
                 NSGraphicsContext.restoreGraphicsState()
@@ -287,6 +325,10 @@ extension ItemListView {
                     edge.stroke()
                 }
                 return (thumb, tr)
+            }
+            if gallery {
+                let side = min(ir.width, ir.height)
+                ir = CGRect(x: ir.midX - side / 2, y: ir.midY - side / 2, width: side, height: side)
             }
             if let fp = Thumbnails.shared.folderPreview(for: item, size: iconSize, owner: self) {
                 fp.draw(in: ir, from: .zero, operation: .sourceOver, fraction: alpha, respectFlipped: true, hints: nil)
@@ -359,7 +401,7 @@ extension ItemListView {
     /// Roughly what is behind an item's badges and tag dots: the view color, tinted when selected.
     private func itemBackground(selected: Bool) -> NSColor {
         guard selected else { return Theme.viewBackground }
-        if Tokens.isNative { return Theme.selection }
+        if usesEmphasizedSelection { return Theme.selection }
         return Theme.viewBackground.blended(withFraction: 0.32, of: Theme.selection) ?? Theme.viewBackground
     }
 
@@ -371,11 +413,13 @@ extension ItemListView {
 
     /// Names and columns: white on the native theme's solid selection. The palette themes keep body text on their
     /// translucent one, as Dolphin does.
-    private func primaryTextColor(selected: Bool) -> NSColor { Tokens.isNative && selected ? Theme.selectionText : Theme.viewText }
+    private func primaryTextColor(selected: Bool) -> NSColor { usesEmphasizedSelection && selected ? Theme.selectionText : Theme.viewText }
 
     private func nameAttributes(_ item: FileItem, selected: Bool) -> [NSAttributedString.Key: Any] {
         [
-            .font: font, .foregroundColor: primaryTextColor(selected: selected).withAlphaComponent(item.isHidden ? 0.65 : 1),
+            .font: mode == .details && selected || mode == .columns && presentation.styled && model.selection.contains(item.url)
+                ? presentation.selectedLabel : font,
+            .foregroundColor: primaryTextColor(selected: selected).withAlphaComponent(item.isHidden ? 0.65 : 1),
             .paragraphStyle: nameParagraph,
         ]
     }
@@ -410,6 +454,17 @@ extension ItemListView {
         let d = tagDotDiameter
         let dotsW = FinderTags.dotsWidth(tags.count, diameter: d)
         let inlineDots = !tags.isEmpty && size.height <= lineHeight + 1 && size.width + dotsW + 4 <= tr.width
+        let wallpaper = onStyledDesktop
+        if wallpaper {
+            NSGraphicsContext.saveGraphicsState()
+            if !model.selection.contains(item.url) && DesignStyle.opaque {
+                NSColor.black.setFill()
+                let radius = Tokens.Radius.row
+                NSBezierPath(roundedRect: iconsNamePillRect(i), xRadius: radius, yRadius: radius).fill()
+            }
+            prepareDesktopLabel(m, width: inlineDots ? 0 : tr.width, selected: selected, hidden: item.isHidden)
+        }
+        defer { if wallpaper { NSGraphicsContext.restoreGraphicsState() } }
         var nameRect = CGRect(x: tr.minX, y: tr.minY, width: tr.width, height: size.height + 2)
         if inlineDots {
             let start = tr.midX - (size.width + dotsW + 4) / 2
@@ -426,7 +481,7 @@ extension ItemListView {
         }
         let roleAttrs: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: Self.centeredRoleParagraph,
-            .foregroundColor: roleTextColor(selected: selected),
+            .foregroundColor: wallpaper && !selected ? NSColor.white : roleTextColor(selected: selected),
         ]
         for role in model.props.roles(for: .icons) {
             (model.text(for: role, of: item) as NSString).draw(
@@ -469,6 +524,10 @@ extension ItemListView {
             }
 
         }
+        let metadata = presentation.metadata
+        let height = max(lineHeight, ceil(metadata.ascender - metadata.descender + metadata.leading))
+        let trailing: CGFloat = presentation.styled ? presentation.inset : 8
+        let ink = presentation.styled && !selected && !Theme.increasedContrast ? Theme.viewTextInactive : primaryTextColor(selected: selected)
         var x = frames[i].minX + (columnWidths[.name] ?? 0)
         for role in detailsRoles.dropFirst() {
             let w = columnWidths[role] ?? 100
@@ -482,8 +541,8 @@ extension ItemListView {
                 x += w; continue
             }
             (model.text(for: role, of: item) as NSString).draw(
-                in: CGRect(x: x + 6, y: y, width: w - 14, height: lineHeight),
-                withAttributes: [.font: font, .foregroundColor: primaryTextColor(selected: selected), .paragraphStyle: p])
+                in: CGRect(x: x + 6, y: tr.midY - height / 2, width: max(0, w - 6 - trailing), height: height),
+                withAttributes: [.font: metadata, .foregroundColor: ink, .paragraphStyle: p])
             x += w
         }
     }
@@ -507,9 +566,9 @@ extension ItemListView {
         // As in Finder: light, a shade darker on the path through the columns, white on the focused selection (the
         // palette themes keep body text on their translucent one, as for the name).
         let color =
-            selected && Tokens.isNative
+            selected && usesEmphasizedSelection
             ? Theme.selectionText
-            : model.selection.contains(item.url) ? Theme.viewTextInactive : Theme.disabledText
+            : model.selection.contains(item.url) ? (presentation.styled ? Theme.accent : Theme.viewTextInactive) : Theme.disabledText
         color.setStroke()
         chevron.stroke()
     }
@@ -573,12 +632,23 @@ extension ItemListView {
         let git = gitBadge(item)
         let gitWidth: CGFloat = git == nil || git == .ignored ? 0 : 19
         let gw = (badge == .none ? 0 : statusGlyphSize + 5) + gitWidth
-        let nameW = min(textWidth(name) + 1, max(0, r.width - dw - gw - 2))
+        let attrs = nameAttributes(item, selected: selected)
+        let measured =
+            (mode == .details && selected || mode == .columns && model.selection.contains(item.url)) && presentation.styled
+            ? ceil((name as NSString).size(withAttributes: attrs).width) : textWidth(name)
+        let nameW = min(measured + 1, max(0, r.width - dw - gw - 2))
         (name as NSString).draw(
-            in: CGRect(x: r.minX, y: r.minY, width: nameW, height: r.height), withAttributes: nameAttributes(item, selected: selected))
+            in: CGRect(x: r.minX, y: r.minY, width: nameW, height: r.height), withAttributes: attrs)
         if !tags.isEmpty {
+            // Reserve the trailing lane for tags only if the name and live status marks fit.
+            // Snippets and edit notes still consume the space after the name.
+            let inline = r.minX + nameW + 5
+            let trailing = r.maxX - presentation.inset - dw + 5
+            let aligned =
+                mode == .details && presentation.styled && DesignStyle.option("detailColumns", "standard") == "adaptive"
+                && trailing >= inline + gw && model.searchSnippet(for: item) == nil && editMark(item) == nil
             FinderTags.drawDots(
-                tags, at: CGPoint(x: r.minX + nameW + 5, y: r.minY + (r.height - d) / 2 + 1), diameter: d,
+                tags, at: CGPoint(x: aligned ? trailing : inline, y: r.minY + (r.height - d) / 2 + 1), diameter: d,
                 background: itemBackground(selected: selected))
         }
         let end = drawStatusGlyph(badge, row: i, at: r.minX + nameW + dw, in: r, selected: selected)
@@ -588,7 +658,7 @@ extension ItemListView {
 
     /// Breeze's emblem-added / emblem-remove as KDE renders them with the color scheme: a light disc with +/−.
     private func drawSelectionMarker(in r: CGRect, selected: Bool) {
-        if Tokens.isNative { return drawNativeSelectionMarker(in: r, selected: selected) }
+        if usesEmphasizedSelection { return drawNativeSelectionMarker(in: r, selected: selected) }
         let disc = NSBezierPath(ovalIn: r.insetBy(dx: 1, dy: 1))
         Theme.viewText.withAlphaComponent(hoverOnMarker ? 0.95 : 0.75).setFill()
         disc.fill()
@@ -641,7 +711,7 @@ extension ItemListView {
         guard depth > 0 else { return }
         Theme.viewText.withAlphaComponent(0.28).setFill()
         for level in 0...depth {
-            let x = floor(f.minX + CGFloat(level) * Self.indentPerLevel + 8)
+            let x = floor(f.minX + CGFloat(level) * Self.indentPerLevel + disclosureSize / 2)
             if level == depth {
                 // └ or ├ for the item itself
                 let bottom = info[level] ? f.maxY : f.midY
@@ -655,7 +725,7 @@ extension ItemListView {
         }
         // Gap behind the expander arrow so the line doesn't cross it.
         if let er = expanderRect(i) {
-            (i % 2 == 1 ? Theme.viewAlternate : Theme.viewBackground).setFill()
+            (presentation.striped && i % 2 == 1 ? Theme.viewAlternate : Theme.viewBackground).setFill()
             CGRect(x: er.midX - 6, y: er.midY - 6, width: 12, height: 12).fill()
         }
     }

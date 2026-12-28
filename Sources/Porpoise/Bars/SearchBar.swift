@@ -10,11 +10,86 @@ protocol SearchBarDelegate: AnyObject {
     func searchBar(_ bar: SearchBar, hint: String?)
 }
 
+/// The borderless field uses its natural line height. Keep the surrounding vertical
+/// padding clickable without interfering with the native editor or cancel button.
+private final class PaneSearchField: NSSearchField {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hit = super.hitTest(point) { return hit }
+        guard !isBezeled, isEnabled, !isHiddenOrHasHiddenAncestor, let host = superview,
+            host.bounds.contains(point), (frame.minX..<frame.maxX).contains(point.x)
+        else { return nil }
+        return self
+    }
+}
+
 /// Dolphin's search bar (Ctrl+F): field, Here / Everywhere, Filename / Contents, close.
 final class SearchBar: NSView, NSSearchFieldDelegate {
     static let debounceSeconds = 0.3
     weak var delegate: SearchBarDelegate?
-    let field = NSSearchField()
+    let field: NSSearchField = PaneSearchField()
+    let resultsHeader = SearchResultsHeader()
+    var inToolbar: Bool { field.superview !== self }
+    var preferredHeight: CGFloat { inToolbar ? 102 : 40 }
+
+    func placeField(in host: NSView?, preservingFocus: Bool = true) {
+        let destination = host ?? self
+        guard field.superview !== destination else { return }
+        let editing = field.currentEditor() != nil
+        field.removeFromSuperview()
+        field.isBezeled = host == nil
+        field.drawsBackground = host == nil
+        field.focusRingType = host == nil ? .exterior : .none
+        destination.addSubview(field)
+        resultsHeader.isHidden = host == nil
+        needsLayout = true
+        superview?.needsLayout = true
+        if preservingFocus && editing && !isHiddenOrHasHiddenAncestor { focus() }
+    }
+
+    enum Kind: String, CaseIterable {
+        case png, jpeg = "jpg,jpeg", pdf
+        var title: String {
+            switch self {
+            case .png: "PNG image"
+            case .jpeg: "JPEG image"
+            case .pdf: "PDF document"
+            }
+        }
+    }
+
+    // IndexQuery unions repeated ext: operators. An explicit operator replaces the chip,
+    // just as selecting a different kind replaces it. Never silently search for both.
+    private var hasExplicitKind: Bool {
+        let text = field.stringValue
+        guard text.contains(":"), let query = try? IndexQuery(text) else { return false }
+        return !query.extensions.isEmpty
+    }
+
+    private(set) var kind: Kind?
+    func chooseKind(_ newKind: Kind?) {
+        guard !contents, cloudService == nil else { return }
+        kind = newKind
+        needsLayout = true
+        fire()
+    }
+
+    var effectiveQuery: String {
+        guard let kind, !contents, cloudService == nil, !hasExplicitKind else { return field.stringValue }
+        return ["ext:" + kind.rawValue, field.stringValue].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static let savedKey = "SavedFilenameQueries"
+    private var saved: [String] { Settings.store.stringArray(forKey: Self.savedKey) ?? [] }
+    var isSavedQuery: Bool { saved.contains(effectiveQuery) }
+
+    func toggleSavedQuery() {
+        let query = effectiveQuery
+        guard !query.isEmpty, cloudService == nil, !contents else { return }
+        var entries = saved
+        if entries.contains(query) { entries.removeAll { $0 == query } } else { entries.append(query) }
+        Settings.store.set(entries, forKey: Self.savedKey)
+        resultsHeader.needsLayout = true
+    }
     private let hereButton = FlatButton(icon: "folder", title: "Here")
     private let everywhereButton = FlatButton(icon: "system-search", title: "Everywhere")
     private let namesButton = FlatButton(icon: "edit-rename", title: "Filename")
@@ -36,6 +111,7 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     var contents = false {
         didSet {
             guard contents != oldValue else { return }
+            if contents { kind = nil }
             updateTooltips()
             updatePlaceholder()
             updateButtons()
@@ -54,6 +130,7 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     var cloudService: String? {
         didSet {
             guard cloudService != oldValue else { return }
+            kind = nil
             namesButton.title = cloudService == nil ? "Filename" : "Names"
             contentsButton.title = cloudService == nil ? "Contents" : "+ Contents"
             updateButtons()
@@ -112,6 +189,8 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        resultsHeader.isHidden = true
+        addSubview(resultsHeader)
         field.placeholderString = "Search…"
         field.font = Theme.font
         field.delegate = self
@@ -161,11 +240,18 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
 
     override func layout() {
         super.layout()
+        closeButton.isHidden = inToolbar
+        if inToolbar {
+            for button in [hereButton, everywhereButton, namesButton, contentsButton, patternButton, optionsButton] { button.isHidden = true }
+            resultsHeader.frame = bounds
+            resultsHeader.needsLayout = true
+            return
+        }
         let h = bounds.height
         let showPattern = contents && cloudService == nil
         let buttons = [hereButton, everywhereButton, namesButton, contentsButton] + (showPattern ? [patternButton] : [])
         let required = buttons.reduce(CGFloat(0)) { $0 + $1.intrinsicContentSize.width } + 220
-        let compact = bounds.width < required
+        let compact = bounds.width < required || kind != nil
         buttons.forEach { $0.isHidden = compact }
         optionsButton.isHidden = !compact
         closeButton.frame = CGRect(x: bounds.width - 34, y: (h - 28) / 2, width: 28, height: 28)
@@ -194,6 +280,7 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     }
 
     override func draw(_ dirty: NSRect) {
+        if inToolbar { Theme.viewBackground.setFill(); bounds.fill(); return }
         Theme.windowBackground.setFill(); bounds.fill()
         // Each pair (where, what) on one track, so it reads as a segmented control: one choice of two.
         for pair in [(hereButton, everywhereButton), (namesButton, contentsButton)] {
@@ -208,7 +295,7 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         Theme.separator.setStroke(); l.stroke()
     }
 
-    private func optionsMenu() -> NSMenu {
+    func optionsMenu() -> NSMenu {
         let menu = NSMenu()
         for (title, tag, selected) in [
             ("This Folder", 0, !everywhere), ("Everywhere", 1, everywhere), (cloudService == nil ? "Filename" : "Names Only", 2, !contents),
@@ -220,7 +307,50 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
             item.target = self; item.tag = tag; item.state = selected ? .on : .off
             menu.addItem(item)
         }
+        if !contents && cloudService == nil {
+            menu.addItem(.separator())
+            let explicit = hasExplicitKind
+            let kinds = NSMenu()
+            for value in [nil] + Kind.allCases.map(Optional.some) {
+                let item = kinds.addItem(withTitle: value?.title ?? "Any Kind", action: #selector(selectKind(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = value?.rawValue
+                item.state = value == kind ? .on : .off
+            }
+            if !explicit {
+                menu.addItem(withTitle: "Kind", action: nil, keyEquivalent: "").submenu = kinds
+            } else {
+                menu.addItem(withTitle: "Kind set by ext: in search field", action: nil, keyEquivalent: "")
+            }
+            if !effectiveQuery.isEmpty {
+                menu.addItem(withTitle: isSavedQuery ? "Remove from Saved Searches" : "Save Search", action: #selector(saveQuery), keyEquivalent: "")
+                    .target = self
+            }
+            if !saved.isEmpty {
+                let searches = NSMenu()
+                for query in saved {
+                    let entry = searches.addItem(withTitle: query, action: #selector(recallQuery(_:)), keyEquivalent: "")
+                    entry.target = self
+                }
+                menu.addItem(withTitle: "Saved Searches", action: nil, keyEquivalent: "").submenu = searches
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Searching", action: #selector(endSearch), keyEquivalent: "").target = self
         return menu
+    }
+
+    @objc private func endSearch() { delegate?.searchBarClosed(self) }
+    @objc private func saveQuery() { toggleSavedQuery() }
+    @objc private func selectKind(_ sender: NSMenuItem) {
+        chooseKind((sender.representedObject as? String).flatMap(Kind.init(rawValue:)))
+        focus()
+    }
+    @objc private func recallQuery(_ sender: NSMenuItem) {
+        guard !contents && cloudService == nil else { return }
+        field.stringValue = sender.title
+        chooseKind(nil)
+        focus()
     }
 
     @objc private func chooseOption(_ item: NSMenuItem) {
@@ -300,7 +430,9 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
     func fire() {
         cancelPending()
         guard !composing else { return }
-        let text = field.stringValue
+        if kind != nil && hasExplicitKind { kind = nil; needsLayout = true }
+        resultsHeader.needsLayout = true
+        let text = effectiveQuery
         hasSubmittedQuery = !text.isEmpty
         if !hasSubmittedQuery { folderSession = SearchRunner.FolderSession() }
         folderSession.withSearch {
@@ -314,6 +446,8 @@ final class SearchBar: NSView, NSSearchFieldDelegate {
         cancelPending()
         hasSubmittedQuery = false
         folderSession = SearchRunner.FolderSession()
+        kind = nil
+        resultsHeader.needsLayout = true
         field.stringValue = ""
         if !isHidden { delegate?.searchBar(self, search: "", everywhere: everywhere, contents: contents) }
     }

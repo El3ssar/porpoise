@@ -72,29 +72,52 @@ final class DetailsHeaderView: NSView {
             }
         }
         Theme.separator.setFill()
-        CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+        let inset = list.presentation.styled ? list.presentation.inset : 0
+        let thickness: CGFloat = list.presentation.styled && !Theme.increasedContrast ? 0.7 : 1
+        CGRect(x: inset, y: bounds.height - DesignStyle.metric("rowTop", 0) - 1, width: max(0, bounds.width - 2 * inset), height: thickness).fill()
     }
 
-    private func drawSection(_ role: ItemRole, in r: CGRect, sorted: Bool, ascending: Bool, highlighted: Bool) {
+    fileprivate func title(for role: ItemRole) -> String {
+        list?.columnTitle(for: role) ?? role.title
+    }
+
+    private func drawSection(_ role: ItemRole, in frame: CGRect, sorted: Bool, ascending: Bool, highlighted: Bool) {
+        let r = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: max(0, frame.height - DesignStyle.metric("rowTop", 0)))
+        let styled = list?.presentation.styled == true
         if highlighted {
             Theme.buttonHoverBackground.setFill()
             r.fill()
         }
-        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.font, .foregroundColor: Theme.viewText]
-        let title = role.title as NSString
+        let font = list?.presentation.heading ?? Theme.font
+        let ink = styled && !Theme.increasedContrast ? Theme.viewTextInactive : Theme.viewText
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
+        let title = title(for: role) as NSString
         let ts = title.size(withAttributes: attrs)
         // Name starts over the icons below it (past the folders' expander column), as Finder lines them up.
-        let inset = role == .name ? max(6, (list?.expanderWidth ?? 0) + ItemListView.pad) : 6
-        let tx = role.rightAligned ? r.maxX - ts.width - (sorted ? 26 : 8) : r.minX + inset
+        let margin = list?.presentation.inset ?? 0
+        let nameInset = styled ? max(margin, list?.expanderWidth ?? 0) : max(6, (list?.expanderWidth ?? 0) + ItemListView.pad)
+        let inset = role == .name ? nameInset : 6
+        let trailing: CGFloat = styled ? margin : 8
+        let tx = role.rightAligned ? r.maxX - ts.width - (sorted ? 26 : trailing) : r.minX + inset
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: r.insetBy(dx: 2, dy: 0)).addClip()
-        title.draw(at: CGPoint(x: tx, y: (r.height - ts.height) / 2), withAttributes: attrs)
+        let available = max(0, r.width - inset - (sorted ? 26 : trailing))
+        if styled && ts.width > available {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let rect = CGRect(x: r.minX + inset, y: (r.height - ts.height) / 2, width: available, height: ts.height + 1)
+            title.draw(in: rect, withAttributes: [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph])
+        } else {
+            title.draw(at: CGPoint(x: tx, y: (r.height - ts.height) / 2), withAttributes: attrs)
+        }
         if sorted, let arrow = Icons.shared.image(ascending ? "go-up" : "go-down", size: 16) {
+            let arrowX = styled && !role.rightAligned ? min(r.maxX - 20, tx + ts.width + 10) : r.maxX - 20
             arrow.draw(
-                in: CGRect(x: r.maxX - 20, y: (r.height - 12) / 2, width: 12, height: 12), from: .zero,
+                in: CGRect(x: arrowX, y: (r.height - 12) / 2, width: 12, height: 12), from: .zero,
                 operation: .sourceOver, fraction: 0.8, respectFlipped: true, hints: nil)
         }
         NSGraphicsContext.restoreGraphicsState()
+        guard !styled || highlighted || Theme.increasedContrast else { return }
         Theme.separator.setFill()
         CGRect(x: r.maxX - 1, y: 5, width: 1, height: r.height - 10).fill()
     }
@@ -223,7 +246,7 @@ final class DetailsHeaderView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let list else { return nil }
         let m = NSMenu()
-        let current = Set(list.model.props.roles(for: .details))
+        let current = Set(list.detailsRoles.dropFirst())
         func roleItem(_ role: ItemRole) -> NSMenuItem {
             let it = NSMenuItem(title: role.title, action: #selector(toggleRole(_:)), keyEquivalent: "")
             it.target = self
@@ -248,7 +271,7 @@ final class DetailsHeaderView: NSView {
     @objc private func toggleRole(_ sender: NSMenuItem) {
         guard let list, let raw = sender.representedObject as? String, let role = ItemRole(rawValue: raw) else { return }
         var props = list.model.props
-        var roles = props.roles(for: .details)
+        var roles = Array(list.detailsRoles.dropFirst())
         if let i = roles.firstIndex(of: role) { roles.remove(at: i) } else { roles.append(role) }
         props.setRoles(roles, for: .details)
         list.model.props = props
@@ -293,7 +316,7 @@ final class DetailsColumnElement: NSAccessibilityElement {
     }
 
     override func accessibilityIdentifier() -> String { "column-" + role.rawValue }
-    override func accessibilityLabel() -> String? { role.title }
+    override func accessibilityLabel() -> String? { header?.title(for: role) ?? role.title }
     override func accessibilityValue() -> Any? { sortedAscending.map { $0 ? "sorted ascending" : "sorted descending" } }
     override func accessibilitySortDirection() -> NSAccessibilitySortDirection {
         sortedAscending.map { $0 ? .ascending : .descending } ?? .unknown

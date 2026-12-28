@@ -269,6 +269,33 @@ import Testing
         #expect(!card.isExpanded && card.speedHistory.isHidden)
     }
 
+    @Test(.isolatedSettings) func measuredOverviewKeepsDetailsAndActionsAvailable() throws {
+        let a = Activity(
+            kind: .copy, sources: [URL(fileURLWithPath: "/fixture/Japan/Fuji.png")], destination: URL(fileURLWithPath: "/fixture/Prints"), job: nil)
+        a.state = .running
+        a.speedHistory.add(bytes: 0, at: 0)
+        a.speedHistory.add(bytes: 1024, at: 1)
+        a.speedHistory.add(bytes: 2048, at: 2)
+        let card = TransferProgressView(window: nil)
+        card.showsTrend = true
+        card.update(a)
+        card.frame = CGRect(x: 0, y: 0, width: 400, height: card.preferredHeight)
+        card.layoutSubtreeIfNeeded()
+        let trend = try #require(descendants(card, as: SpeedHistoryView.self).first { $0.compact })
+        #expect(!trend.isHidden && trend.samples == a.transferSummary.speedSamples)
+        let buttons = descendants(card, as: NSButton.self)
+        #expect(buttons.contains { $0.title == "Open Destination" && !$0.isHidden })
+        #expect(buttons.contains { $0.accessibilityLabel() == "Pause" && $0.image != nil })
+        #expect(card.subviews.allSatisfy { $0.isHidden || card.bounds.contains($0.frame) })
+        let details = try #require(buttons.first { $0.title == "Details" })
+        details.performClick(nil)
+        card.layoutSubtreeIfNeeded()
+        #expect(trend.isHidden && !card.speedHistory.isHidden)
+        details.performClick(nil)
+        card.layoutSubtreeIfNeeded()
+        #expect(!trend.isHidden && card.speedHistory.isHidden)
+    }
+
     @Test(.isolatedSettings) func averageSpeedExcludesSkippedAndReusedBytes() throws {
         let activity = Activity(kind: .copy, sources: [], destination: nil, job: nil)
         activity.state = .running; activity.startedAt = Date().addingTimeInterval(-10)

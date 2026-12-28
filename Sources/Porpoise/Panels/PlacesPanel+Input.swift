@@ -118,6 +118,7 @@ extension PlacesPanel {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !isFooter else { return }
         let p = convert(event.locationInWindow, from: nil)
         guard !isDraggingRow, !PlacesModel.shared.isLocked, hypot(p.x - pressPoint.x, p.y - pressPoint.y) > Metrics.dragThreshold,
             let i = pressed

@@ -16,6 +16,7 @@ final class ListStateView: NSView {
     /// Runs the shown state's action.
     var onAction: ((ListState.Action) -> Void)?
     private(set) var state: ListState?
+    var showsEmptySearch: Bool { state?.symbol == "magnifyingglass" && state?.message.isEmpty == false }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -81,6 +82,14 @@ final class ListStateView: NSView {
         icon.isHidden = icon.image == nil
         icon.symbolConfiguration = .init(pointSize: error ? 28 : 34, weight: error ? .regular : .light)
         icon.contentTintColor = error ? Theme.viewTextInactive : Theme.viewTextInactive.withAlphaComponent(0.45)
+        if showsEmptySearch {
+            icon.symbolConfiguration = .init(pointSize: 42, weight: .regular)
+            title.font = Tokens.font(.title2, weight: .semibold, scaled: true)
+            title.textColor = Theme.viewText
+            message.font = Theme.font
+            message.textColor = Theme.viewTextInactive
+        }
+        stack.setCustomSpacing(showsEmptySearch ? 22 : Tokens.Space.s, after: icon)
         actionButton.isHidden = state.action == nil
         actionButton.title = state.action?.title ?? ""
         actionButton.toolTip = actionButton.title
@@ -99,7 +108,8 @@ final class ListStateView: NSView {
         }
         let size = stack.fittingSize
         stack.frame = CGRect(
-            x: (bounds.width - width) / 2, y: max(0, (bounds.height - size.height) / 2 + 20), width: width, height: size.height)
+            x: (bounds.width - width) / 2, y: max(0, (bounds.height - size.height) / 2 + (showsEmptySearch ? -34 : 20)), width: width,
+            height: size.height)
     }
 
     override var isFlipped: Bool { true }

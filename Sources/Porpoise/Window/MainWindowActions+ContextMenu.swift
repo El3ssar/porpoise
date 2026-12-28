@@ -17,7 +17,7 @@ extension MainWindowController {
         let tools = customToolMenu(.contextMenu)
         if !tools.items.isEmpty { m.addItem(.separator()); m.addItem(sub("Custom Tools", "system-run", tools)) }
         FileContextMenu.applySettings(m, hasItem: item != nil) { self.destinationMenu(move: $0) }
-        MenuCommandRegistry.shared.apply(to: m)
+        FileContextMenu.prepareForTracking(m)
         return m
     }
 

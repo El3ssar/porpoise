@@ -461,7 +461,8 @@ import Testing
     }
 
     /// #18: Settings' tabs show only their own buttons (icon-only toolbar), set when the window appears, not a turn later.
-    @Test func settingsTabsAreIconOnlyWhenShown() throws {
+    @Test func classicSettingsTabsAreIconOnlyWhenShown() throws {
+        Settings.shared.updateAppearance { $0.selectDesign(nil) }
         let settings = SettingsWindowController(page: "Advanced")
         let window = try #require(settings.window)
         defer { window.close() }

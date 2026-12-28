@@ -32,7 +32,19 @@ final class ColumnResizeHandle: NSView {
     /// The whole divider resizes; the grip at its foot shows where.
     override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
 
+    private var hovered = false
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        hoverArea = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirty: NSRect) {
+        guard DesignStyle.current == nil || hovered || Theme.increasedContrast else { return }
         let grip = CGRect(x: bounds.midX - 3, y: bounds.maxY - Self.gripHeight - 4, width: 6, height: Self.gripHeight)
         Theme.viewBackground.setFill()
         NSBezierPath(roundedRect: grip.insetBy(dx: -1, dy: -1), xRadius: Tokens.Radius.xsmall, yRadius: Tokens.Radius.xsmall).fill()

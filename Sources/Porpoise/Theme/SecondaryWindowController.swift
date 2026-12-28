@@ -7,6 +7,34 @@ class SecondaryWindowController: NSWindowController {
     /// Windows kept alive until they close: a window doesn't keep its controller.
     private static var open: [SecondaryWindowController] = []
     private var closeObserver: NSObjectProtocol?
+    private weak var browser: RootView?
+    private var focusShade: SheetShade?
+
+    /// Nonmodal inspectors only dim their originating browser while they own keyboard focus.
+    /// The browser remains interactive and other open browsers are unaffected.
+    func trackFocus(over parent: NSWindow?) {
+        guard let root = parent?.contentView as? RootView, let window else { return }
+        browser = root
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(focusBegan), name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(focusEnded), name: NSWindow.didResignKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(focusEnded), name: NSWindow.willCloseNotification, object: window)
+    }
+    @objc private func focusBegan(_ note: Notification) { setBrowserFocus(true) }
+    @objc private func focusEnded(_ note: Notification) { setBrowserFocus(false) }
+    func setBrowserFocus(_ focused: Bool) {
+        focusShade?.removeFromSuperview()
+        focusShade = nil
+        guard focused, let browser, DesignStyle.current != nil else { return }
+        let shade = SheetShade()
+        shade.role = .panelScrim
+        focusShade = shade
+        shade.show(on: browser)
+    }
+    func present(over parent: NSWindow?) {
+        trackFocus(over: parent)
+        present()
+    }
 
     /// Whether the theme dresses the window (and sheets on it). A window that draws its own look says false.
     var isThemed: Bool { true }

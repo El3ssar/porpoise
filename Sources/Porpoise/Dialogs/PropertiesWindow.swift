@@ -3,6 +3,15 @@ import PorpoiseCore
 import PorpoiseFileSystem
 import PorpoiseServices
 
+private final class PropertiesDocument: NSView {
+    // The local inspector's cards grow with optional fields and long metadata.
+    func card(from top: CGFloat, to bottom: CGFloat) {
+        let surface = CommandDialogCard(frame: NSRect(x: 0, y: bottom, width: bounds.width, height: top - bottom))
+        surface.autoresizingMask = [.width, .minYMargin]
+        addSubview(surface, positioned: .below, relativeTo: nil)
+    }
+}
+
 /// KPropertiesDialog.
 final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
     private let urls: [URL]
@@ -17,7 +26,7 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
         let locked: Bool
         let hiddenExtension: Bool
         let comment: String
-        let freeSpace: String?
+        let freeSpace: (available: String, detail: String)?
     }
     private var nameField: NSTextField?
     var itemRenaming = ItemRenaming()
@@ -34,14 +43,14 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
 
     /// Local files, and one cloud item (Google Drive: its sharing instead of permissions). Other remote and virtual
     /// locations (sftp://, recent:/…) have no local path to inspect. `items`: what the view knows about them.
-    static func show(urls: [URL], items: [FileItem] = [], showingHidden: Bool = false) {
+    static func show(urls: [URL], items: [FileItem] = [], showingHidden: Bool = false, owner: NSWindow? = nil) {
         if let cloud = urls.first(where: PlacesModel.isCloud) {
-            PropertiesWindow(cloud: cloud, item: items.first { $0.url == cloud }).present()
+            PropertiesWindow(cloud: cloud, item: items.first { $0.url == cloud }).present(over: owner)
             return
         }
         let urls = urls.filter(\.isFileURL)
         guard !urls.isEmpty else { NSSound.beep(); return }
-        PropertiesWindow(urls: urls, items: items, showingHidden: showingHidden).present()
+        PropertiesWindow(urls: urls, items: items, showingHidden: showingHidden).present(over: owner)
     }
 
     /// The cloud item shown (nil: local items).
@@ -54,9 +63,13 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
         self.showingHidden = showingHidden
         knownItems = items
         cloudItem = cloud
+        let size = NSSize(width: 514, height: cloud == nil ? 630 : 710)
         let w = PropertiesPanel(
-            contentRect: CGRect(x: 0, y: 0, width: 440, height: 660), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        w.contentMinSize = NSSize(width: 440, height: 660)
+            contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: false)
+        w.titlebarAppearsTransparent = true
+        w.contentView = CommandDialogSurface(frame: CGRect(origin: .zero, size: size))
+        w.contentMinSize = NSSize(width: 480, height: size.height)
         w.backgroundColor = Theme.windowBackground
         w.isReleasedWhenClosed = false
         super.init(window: w)
@@ -100,12 +113,13 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
             let single = urls.count == 1
             let hidden = single && (try? urls[0].resourceValues(forKeys: [.hasHiddenExtensionKey]).hasHiddenExtension) == true
             let comment = single ? FinderComment.read(urls[0]) : ""
-            var freeSpace: String?
+            var freeSpace: (available: String, detail: String)?
             if single, let volume = try? urls[0].resourceValues(forKeys: [.volumeURLKey]).volume,
                 let space = StorageCapacity.volume(at: volume)
             {
                 let name = (try? volume.resourceValues(forKeys: [.volumeLocalizedNameKey]))?.volumeLocalizedName ?? volume.lastPathComponent
-                freeSpace = "\(FileFormat.size(space.free)) free of \(FileFormat.size(space.total)) on “\(name)”"
+                let available = FileFormat.size(space.free)
+                freeSpace = (available, "\(available) free of \(FileFormat.size(space.total)) on “\(name)”")
             }
             let information = LocalInformation(items: items, locked: locked, hiddenExtension: hidden, comment: comment, freeSpace: freeSpace)
             DispatchQueue.main.async { [weak self] in
@@ -139,16 +153,22 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
             labels: single ? ["General", "Permissions"] : ["General"], trackingMode: .selectOne,
             target: self, action: #selector(switchPage(_:)))
         seg.selectedSegment = 0
+        seg.controlSize = .large
+        seg.segmentStyle = .rounded
         seg.sizeToFit()
-        seg.frame.origin = CGPoint(x: (content.bounds.width - seg.frame.width) / 2, y: content.bounds.height - seg.frame.height - 14)
+        seg.frame = CGRect(x: (content.bounds.width - 260) / 2, y: content.bounds.height - 83, width: 260, height: 32)
         seg.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
         content.addSubview(seg)
         pageSelector = seg
         for (i, p) in pages.enumerated() {
-            p.frame = CGRect(x: 20, y: 10, width: content.bounds.width - 40, height: seg.frame.minY - 20)
+            p.frame = CGRect(x: 20, y: 16, width: content.bounds.width - 40, height: seg.frame.minY - 33)
             p.autoresizingMask = [.width, .height]
             p.isHidden = i != 0
             content.addSubview(p)
+            if let scroll = p as? NSScrollView, let document = scroll.documentView {
+                document.frame.size.width = scroll.contentSize.width
+                document.scroll(NSPoint(x: 0, y: max(0, document.bounds.height - scroll.contentSize.height)))
+            }
         }
         // Async pages can arrive after the window became key, after the normal theme hook already ran.
         if let window { Theme.dressIfThemed(window) }
@@ -159,17 +179,19 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
     }
 
     func row(_ k: String, _ v: NSView, y: inout CGFloat, in view: NSView) {
-        let l = NSTextField(labelWithString: k)
-        l.alignment = .right
+        let grouped = view is PropertiesDocument
+        let inset: CGFloat = grouped ? 17 : 0
+        let l = NSTextField(labelWithString: grouped && k.hasSuffix(":") ? String(k.dropLast()) : k)
+        l.alignment = grouped ? .left : .right
         l.textColor = Theme.windowTextInactive
-        l.font = .systemFont(ofSize: Tokens.FontSize.body)
-        let valueWidth = view.bounds.width - 118
+        l.font = DesignStyle.font(size: grouped ? DesignStyle.metric("metadataSize", Tokens.FontSize.callout) : Tokens.FontSize.body)
+        let valueWidth = view.bounds.width - inset * 2 - 110 - Tokens.Space.s
         var h = max(v.frame.height, 20)
         if let t = v as? NSTextField, t.maximumNumberOfLines != 1 {
             t.preferredMaxLayoutWidth = valueWidth
-            h = max(20, ceil(t.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: valueWidth, height: 400)).height ?? 20))
+            h = max(h, ceil(t.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: valueWidth, height: 400)).height ?? 20))
         }
-        let container = NSView(frame: CGRect(x: 0, y: y - h + 18, width: view.bounds.width, height: h))
+        let container = NSView(frame: CGRect(x: inset, y: y - h + 18, width: view.bounds.width - inset * 2, height: h))
         container.autoresizingMask = [.width, .minYMargin]
         for child in [l, v] {
             child.translatesAutoresizingMaskIntoConstraints = false
@@ -191,7 +213,7 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
             v.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         view.addSubview(container)
-        y -= h + 8
+        y -= h + (grouped ? 5 : 8)
     }
 
     func label(_ s: String) -> NSTextField {
@@ -230,33 +252,45 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
     }
 
     private func generalView() -> NSView {
-        let v = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
-        var y: CGFloat = 572
+        let v = PropertiesDocument(frame: CGRect(x: 0, y: 0, width: 474, height: 800))
+        var top = v.bounds.height
         let items = localItems
-        let icon = PreviewImageView(frame: CGRect(x: 20, y: y - 40, width: 64, height: 64))
+        let icon = PreviewImageView(frame: CGRect(x: 17, y: top - 88, width: 108, height: 72))
         icon.autoresizingMask = [.minYMargin]
-        icon.image = items.count == 1 ? Icons.shared.image(for: items[0], size: 64) : Icons.shared.image("document-multiple", size: 64)
-        if items.count == 1 { showThumbnail(of: items[0], in: icon) }
+        icon.image = items.count == 1 ? Icons.shared.image(for: items[0], size: 72) : Icons.shared.image("document-multiple", size: 72)
         v.addSubview(icon)
+        let heading: NSTextField
         if items.count == 1 {
-            let nf = NSTextField(string: items[0].name)
-            nf.frame = CGRect(x: 100, y: y - 16, width: 290, height: 24)
-            nf.autoresizingMask = [.width, .minYMargin]
-            nf.delegate = self
-            nameField = nf
-            v.addSubview(nf)
+            let item = items[0]
+            showThumbnail(of: item, in: icon)
+            heading = NSTextField(string: item.name)
+            heading.controlSize = .large; heading.bezelStyle = .roundedBezel
+            heading.setAccessibilityLabel("Name")
+            heading.delegate = self
+            nameField = heading
+            let type = pathLabel(item.typeDescription)
+            type.textColor = Theme.windowTextInactive
+            type.frame = CGRect(x: 145, y: top - 82, width: 312, height: 20)
+            type.autoresizingMask = [.width, .minYMargin]
+            v.addSubview(type)
         } else {
-            let l = label("\(items.count) items")
-            l.frame = CGRect(x: 100, y: y - 16, width: 290, height: 24)
-            l.autoresizingMask = [.width, .minYMargin]
-            v.addSubview(l)
+            heading = label("\(items.count) items")
         }
-        y -= 70
+        heading.frame = CGRect(x: 142, y: top - 54, width: 315, height: 32)
+        heading.autoresizingMask = [.width, .minYMargin]
+        v.addSubview(heading)
+        let separator = NSBox(frame: CGRect(x: 17, y: top - 105, width: 440, height: 1))
+        separator.boxType = .separator
+        separator.autoresizingMask = [.width, .minYMargin]
+        v.addSubview(separator)
+        var y = top - 132
         if items.count == 1 {
             let it = items[0]
-            row("Type:", label(it.typeDescription), y: &y, in: v)
-            if let mime = it.mimeType { row("MIME type:", label(mime), y: &y, in: v) }
-            row("Location:", pathLabel(it.url.deletingLastPathComponent().path), y: &y, in: v)
+            if let mime = it.mimeType { row("MIME type:", pathLabel(mime), y: &y, in: v) }
+            let folder = it.url.deletingLastPathComponent().path
+            let location = pathLabel((folder as NSString).abbreviatingWithTildeInPath)
+            location.toolTip = folder
+            row("Location:", location, y: &y, in: v)
             if let l = it.linkDestination { row("Points to:", pathLabel(l), y: &y, in: v) }
         }
         // Two lines only when there is a second to show (file and subfolder counts: a folder, or several items); a
@@ -288,16 +322,32 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
         ])
         row("Size:", sizeRow, y: &y, in: v)
         countSize()
-        if let freeSpace = localInformation?.freeSpace { row("Free space:", label(freeSpace), y: &y, in: v) }
-        y -= 8
+        if let freeSpace = localInformation?.freeSpace {
+            let available = pathLabel(freeSpace.available)
+            available.toolTip = freeSpace.detail
+            available.setAccessibilityHelp(freeSpace.detail)
+            row("Free space:", available, y: &y, in: v)
+        }
+        v.card(from: top, to: y + 10)
+        top = y - 2
+        y = top - 30
         if items.count == 1 {
             let it = items[0]
-            if let d = it.creationDate { row("Created:", label(FileFormat.longDate(d)), y: &y, in: v) }
-            if let d = it.modificationDate { row("Modified:", label(FileFormat.longDate(d)), y: &y, in: v) }
-            if let d = it.accessDate { row("Accessed:", label(FileFormat.longDate(d)), y: &y, in: v) }
+            let beforeDates = y
+            for (name, date) in [("Created:", it.creationDate), ("Modified:", it.modificationDate), ("Accessed:", it.accessDate)] {
+                guard let date else { continue }
+                row(name, label(FileFormat.longDate(date)), y: &y, in: v)
+                y -= 4
+            }
+            if y != beforeDates {
+                v.card(from: top, to: y + 15)
+                top = y + 3
+                y = top - 32
+            }
             if !it.isBrowsableFolder && !it.isApplication && it.url.isFileURL {
                 // Finder's "Open with" + "Change All…".
                 let pop = NSPopUpButton(frame: CGRect(x: 0, y: 0, width: 270, height: 26), pullsDown: false)
+                pop.controlSize = .large; pop.frame.size.height = 31
                 let def = NSWorkspace.shared.urlForApplication(toOpen: it.url)
                 openWithApps = NSWorkspace.shared.urlsForApplications(toOpen: it.url).filter { $0.lastPathComponent != "Finder.app" }
                 for a in openWithApps {
@@ -320,24 +370,36 @@ final class PropertiesWindow: SecondaryWindowController, NSTextFieldDelegate {
             locked.toolTip = "Prevents the item from being changed, renamed or moved to the Trash (Finder's Locked flag)"
             locked.state = localInformation?.locked == true ? .on : .off
             locked.frame.size = CGSize(width: 240, height: 20)
-            row("", locked, y: &y, in: v)
+            let flags = NSStackView(views: [locked]); flags.spacing = Tokens.Space.xl
             if items.count == 1 && !items[0].isBrowsableFolder && !items[0].fileExtension.isEmpty {
                 let hide = NSButton(checkboxWithTitle: "Hide extension", target: self, action: #selector(hideExtChanged(_:)))
                 hide.state = localInformation?.hiddenExtension == true ? .on : .off
                 hide.frame.size = CGSize(width: 240, height: 20)
-                row("", hide, y: &y, in: v)
+                flags.addArrangedSubview(hide)
             }
             if items.count == 1 {
                 let c = NSTextField(string: localInformation?.comment ?? "")
                 c.placeholderString = "Add comments"
-                c.frame.size = CGSize(width: 270, height: 24)
+                c.setAccessibilityLabel("Comments")
+                c.controlSize = .large; c.bezelStyle = .roundedBezel
+                c.frame.size = CGSize(width: 270, height: 31)
                 c.target = self
                 c.action = #selector(commentChanged(_:))
                 commentField = c
                 row("Comments:", c, y: &y, in: v)
             }
+            flags.addArrangedSubview(NSView())
+            flags.frame.size = CGSize(width: 320, height: 22)
+            row("", flags, y: &y, in: v)
+            v.card(from: top, to: y + 6)
         }
-        return v
+        v.frame.size.height = max(1, v.bounds.height - y - 6)
+        v.autoresizingMask = .width
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 474, height: 514))
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        scroll.drawsBackground = false; scroll.contentView.drawsBackground = false
+        scroll.documentView = v
+        return scroll
     }
 
     @objc private func recalculate(_ sender: Any?) {
