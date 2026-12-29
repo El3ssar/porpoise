@@ -25,6 +25,9 @@ final class RemoteTransferJob {
     var beforeCloudRecovery: ((CloudTransferRecord) -> Void)?
     #endif
     var publicationUncertain = false
+    var androidBatchUnavailable = false
+    var androidPullOptions: [String: [String]] = [:]
+    var uncertainAndroidSources = Set<URL>()
     var temporaryCopy = false
     var cloudBatchID = UUID()
     var cloudOperations: [URL: UUID] = [:]
@@ -146,12 +149,22 @@ final class RemoteTransferJob {
             }
             progressLock.withLock { progress.phase = .transferring }
             publish(force: true)
-            for source in sources where !rejected.contains(source) {
+            var batchEnd = 0
+            for (index, source) in sources.enumerated() where index >= batchEnd && !rejected.contains(source) {
                 do {
                     try control.checkpoint()
                     switch kind {
                     case .copy, .move:
                         guard let destination else { continue }
+                        if rejected.isEmpty {
+                            let count = try copyAndroidBatch(sources[index...], into: destination, topLevel: true)
+                            if count > 0 {
+                                batchEnd = index + count
+                                progressLock.withLock { progress.doneItems += count }
+                                publish()
+                                continue
+                            }
+                        }
                         if let result = try transfer(source, into: destination) { results.append(result) }
                     case .delete, .trash:
                         try shareCheck?("removal", source, source)
@@ -228,7 +241,11 @@ final class RemoteTransferJob {
         var folders = item.isDirectory && !item.isSymlink ? 1 : 0
         if item.isDirectory && !item.isSymlink {
             progressLock.withLock { progress.totalFolders += 1 }
-            for child in try children(url) {
+            let entries = try children(url)
+            for (index, child) in entries.enumerated() {
+                if child.isDirectory && !child.isSymlink && listings[child.url] == nil && url.scheme == "adb" {
+                    try prefetchAndroidFolders(entries[index...], in: url)
+                }
                 // A transfer is one long work item: what Foundation autoreleases per file goes after each.
                 let next = try autoreleasepool { try inventory(child.url) }
                 count.bytes += next.bytes; count.files += next.files
@@ -251,6 +268,9 @@ final class RemoteTransferJob {
     }
 
     func transfer(_ source: URL, into folder: URL) throws -> URL? {
+        if uncertainAndroidSources.contains(source) {
+            throw RemoteError.failed("Android did not confirm delivery. Check the destination before retrying.")
+        }
         if isExcluded(source) { control.recordExcluded(source); return nil }
         let retained = try retainedTransfer(source, folder: folder)
         if let retained, RemoteFS.provider(for: folder) is DropboxProvider,
@@ -300,6 +320,10 @@ final class RemoteTransferJob {
             guard !replace else { throw RemoteError.unsupported("A folder cannot replace a file across these locations. Keep Both instead.") }
             try shareCheck?("publication", source, target)
             if let provider = RemoteFS.provider(for: target) {
+                if let phone = provider as? ADBProvider, try uploadAndroidFolder(source, to: target, phone: phone) {
+                    remember(incoming, at: target)
+                    return target
+                }
                 try provider.makeFolder(target)
             } else {
                 try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
@@ -340,7 +364,7 @@ final class RemoteTransferJob {
     }
 
     /// Keep path-based destination metadata current without relisting after every published file.
-    private func remember(_ incoming: FileItem, at target: URL) {
+    func remember(_ incoming: FileItem, at target: URL) {
         let folder = target.deletingLastPathComponent()
         guard listings[folder] != nil else { return }
         let item = FileItem(
@@ -355,7 +379,7 @@ final class RemoteTransferJob {
         publishedNames[folder, default: []].insert(item.name)
     }
 
-    private func stagingFolder(for target: URL) throws -> URL {
+    func stagingFolder(for target: URL) throws -> URL {
         let folder = target.deletingLastPathComponent()
         try shareCheck?("validate", target, folder)
         if let stage = stageFolders[folder] { return stage }
@@ -433,8 +457,17 @@ final class RemoteTransferJob {
         let directoryRemoval = kind == .move ? try captureRemoval(source) : nil
         if sources.contains(source), let incoming = try item(source) { publishIncoming(source, item: incoming, target: target) }
         var firstFailure: Error?
-        for child in try children(source) {
-            do { _ = try autoreleasepool { try transfer(child.url, into: target) } } catch {
+        let entries = try children(source)
+        let candidates = kind == .copy && (source.scheme == "adb" || target.scheme == "adb") ? entries.map(\.url) : []
+        var batchEnd = 0
+        for (index, child) in entries.enumerated() where index >= batchEnd {
+            do {
+                if !candidates.isEmpty {
+                    let count = try copyAndroidBatch(candidates[index...], into: target, topLevel: false)
+                    if count > 0 { batchEnd = index + count; continue }
+                }
+                _ = try autoreleasepool { try transfer(child.url, into: target) }
+            } catch {
                 if control.isCancelled || control.isInterrupted { throw error }
                 if firstFailure == nil { firstFailure = error }
             }
@@ -528,7 +561,12 @@ final class RemoteTransferJob {
                 guard let provider = RemoteFS.provider(for: source) else { return source }
                 let attempt = scratch.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: attempt, withIntermediateDirectories: false)
-                do { return try provider.download(source, into: attempt) } catch {
+                do {
+                    if let phone = provider as? ADBProvider, let size = totals[source]?.bytes, size >= Self.androidLargeFile {
+                        return try downloadAndroidFile(source, phone: phone, into: attempt, size: size)
+                    }
+                    return try provider.download(source, into: attempt)
+                } catch {
                     try? FileManager.default.removeItem(at: attempt); throw error
                 }
             }
@@ -572,6 +610,12 @@ final class RemoteTransferJob {
                         guard try !provider.list(stageFolder).contains(where: { $0.name == staged.exactFileName }),
                             try digest(target) == copiedDigest
                         else { throw TransferConnectionError(message: "Could not verify whether the file was published.") }
+                    }
+                } else if let phone = provider as? ADBProvider, source.isFileURL, let size = totals[source]?.bytes, size >= Self.androidLargeFile {
+                    publicationUncertain = true
+                    guard try phone.publishLargeFile(staged, to: target, size: size) else {
+                        publicationUncertain = previousUncertainty
+                        throw RemoteError.exists(target.exactFileName)
                     }
                 } else {
                     let exists: Bool
@@ -708,11 +752,12 @@ final class RemoteTransferJob {
     func legCount(_ source: URL) -> Int64 {
         (!source.isFileURL && destination?.isFileURL == false) ? 2 : 1
     }
-    func finishProgress(_ source: URL, copied: Bool = false, credited: Bool = false) {
+    func finishProgress(_ source: URL, copied: Bool = false, credited: Bool = false, batchTransferred: Bool = false) {
         progressLock.withLock {
             progress.doneFiles += totals[source]?.files ?? 1
             progress.doneFolders += folderCounts[source] ?? 0
             if copied { progress.copiedItems += totals[source]?.files ?? 1 }
+            if batchTransferred { sessionTransferredBytes += totals[source]?.bytes ?? 0 }
             committedBytes += totals[source]?.bytes ?? 0
             committedNonTransferredBytes += credited ? (totals[source]?.bytes ?? 0) : activeNonTransferredBytes
             activeBytes = 0
