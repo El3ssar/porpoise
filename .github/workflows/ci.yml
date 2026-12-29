@@ -6,13 +6,17 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      routine_replay:
+        description: 'Timing only. Replay selection from a merged PR (40-character merge SHA, matching app and test sources).'
+        type: string
+        required: false
       release_benchmark:
         description: 'Only benchmark release packaging (ad hoc signing, no secrets or publication)'
         type: boolean
         default: false
 # A newer push to the same branch or pull request makes an older run pointless: cancel it instead of queueing.
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.release_benchmark && 'packaging' || 'checks' }}
+  group: ci-${{ github.ref }}-${{ inputs.release_benchmark && 'packaging' || inputs.routine_replay && 'replay' || 'checks' }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -28,20 +32,28 @@ jobs:
       passed: ${{ steps.proof.outputs.passed }}
       profile: ${{ steps.scope.outputs.mode }}
       test_filter: ${{ steps.scope.outputs.filter }}
+      separate_app: ${{ steps.scope.outputs.mode == 'filtered' && !contains(steps.scope.outputs.filter, 'PorpoiseAppTests') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
-      - name: Workflow integrity
-        run: python3 scripts/test-workflow-pins.py WorkflowTests && python3 scripts/test-ci-proof.py && python3 scripts/test-performance-budgets.py && python3 scripts/test-test-completion.py && python3 scripts/test-pr-test-scope.py && python3 scripts/test-ci-profiles.py && python3 scripts/test-cache-source-times.py && python3 scripts/test-check-mach-o.py
       - name: Select relevant PR tests; full validation on main
         id: scope
         env:
           EVENT: ${{ github.event_name }}
+          REPLAY: ${{ inputs.routine_replay }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             python3 scripts/pr-test-scope.py --base HEAD^1 --head HEAD
+          elif [ "$EVENT" = workflow_dispatch ] && [ -n "$REPLAY" ]; then
+            # Reuse only the changed-path selection. Never execute scripts from a supplied ref.
+            [[ "$REPLAY" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$REPLAY" HEAD
+            git diff --exit-code --quiet "$REPLAY" HEAD -- Sources Tests Benchmarks Vendor Resources Package.swift Package.resolved ':!Tests/PorpoiseCoreTests/FilenameScaleTests.swift'
+            python3 scripts/pr-test-scope.py --base "$REPLAY^1" --head "$REPLAY"
+            grep -qx 'mode=filtered' "$GITHUB_OUTPUT"
+            echo 'Timing replay only. This run cannot qualify a release.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'mode=full' >> "$GITHUB_OUTPUT"
             echo 'Main and manual CI run every gate.' >> "$GITHUB_STEP_SUMMARY"
@@ -49,20 +61,109 @@ jobs:
       - name: Reuse verification only for identical tested inputs
         id: proof
         env:
+          PROFILE: ${{ steps.scope.outputs.mode }}
+          EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-proof.py
+        run: |
+          if [ "$EVENT" = pull_request ] || [ "$PROFILE" != full ]; then
+            echo 'passed=false' >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/ci-proof.py
+          fi
+
+  # Do not put portable checks on the critical path to a Mac runner.
+  integrity:
+    if: ${{ !inputs.release_benchmark }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Workflow integrity
+        run: |
+          python3 scripts/test-test-completion.py &
+          watchdog=$!
+          python3 scripts/test-ci-proof.py &
+          evidence=$!
+          python3 scripts/test-workflow-pins.py WorkflowTests
+          python3 scripts/test-performance-budgets.py
+          python3 scripts/test-pr-test-scope.py
+          python3 scripts/test-ci-profiles.py
+          python3 scripts/test-cache-source-times.py
+          python3 scripts/test-check-mach-o.py
+          python3 scripts/test-scale-package.py
+          python3 scripts/test-pr-selected.py
+          python3 scripts/test-check-pr-docs.py
+          python3 scripts/check-pr-docs.py
+          wait "$watchdog"
+          wait "$evidence"
+
+  tooling:
+    needs: proof
+    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile != 'docs' }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Bundled tool cache integrity
+        run: python3 scripts/test-bundled-tools.py && python3 scripts/test-workflow-pins.py BundledToolTests
+      - name: Crash symbol tooling
+        run: python3 scripts/test-symbols.py && python3 scripts/test-release-dry-run.py && python3 scripts/test-app-intents-protocols.py && python3 scripts/test-swiftterm-build-info.py
+      - name: Format
+        run: swift format lint --strict -r Sources/PorpoiseCore Sources/PorpoiseFileSystem Sources/PorpoiseHelperKit Sources/PorpoiseServices Sources/Porpoise Sources/PorpoiseCLI Sources/PorpoiseHelper Tests
+      # The committed helper is rebuilt whenever what it's built from changes, and has no home folder paths in it.
+      - name: Helper is current
+        run: scripts/build-helper.sh --check
+
+      - name: Toolchain identity
+        id: toolchain
+        if: needs.proof.outputs.separate_app == 'true'
+        run: echo "id=$( { swift --version; sw_vers -productVersion; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore app compiler state
+        id: test-cache
+        if: needs.proof.outputs.separate_app == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+      - name: Restore content-checked source timestamps
+        if: needs.proof.outputs.separate_app == 'true'
+        run: python3 scripts/cache-source-times.py restore
+
+      - name: Compile the main app in parallel with non-UI tests
+        if: needs.proof.outputs.separate_app == 'true'
+        run: swift build --enable-code-coverage -j 4 --product Porpoise
+
   # Independent optimized builds keep timing and footprint measurements away from
   # instrumented tests. A failed scale check can be retried on its own runner.
   filename-scale:
     needs: proof
-    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' }}
+    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile != 'docs' }}
     runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Scale compiler identity
+        id: toolchain
+        run: |
+          set -o pipefail
+          echo "id=$( { swift --version; sw_vers -productVersion; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; pwd; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          inputs=$(git ls-tree HEAD -- Sources/PorpoiseCore Tests/PorpoiseCoreTests/FilenameScaleTests.swift | shasum -a 256 | cut -d' ' -f1)
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-filename-scale
+          key: scale-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-filename-${{ hashFiles('scripts/cache-source-times.py', 'scripts/test-filename-scale.sh', 'scripts/scale-package.sh') }}-${{ steps.toolchain.outputs.inputs }}
+          restore-keys: scale-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-filename-${{ hashFiles('scripts/cache-source-times.py', 'scripts/test-filename-scale.sh', 'scripts/scale-package.sh') }}-
       - run: scripts/test-filename-scale.sh
+        env:
+          PORPOISE_SCALE_CACHE: '1'
 
   stream-scale:
     needs: proof
@@ -73,17 +174,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Scale compiler identity
+        id: toolchain
+        run: |
+          set -o pipefail
+          echo "id=$( { swift --version; sw_vers -productVersion; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; pwd; } | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          inputs=$(git ls-tree HEAD -- Sources/PorpoiseCore Sources/PorpoiseFileSystem Sources/PorpoiseHelperKit Sources/PorpoiseServices Sources/CLibArchive Tests/PorpoiseTestSupport Tests/PorpoiseServicesTests/StreamedTextTests.swift | shasum -a 256 | cut -d' ' -f1)
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build-stream-scale
+          key: scale-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-stream-${{ hashFiles('scripts/cache-source-times.py', 'scripts/test-stream-scale.sh', 'scripts/scale-package.sh') }}-${{ steps.toolchain.outputs.inputs }}
+          restore-keys: scale-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-stream-${{ hashFiles('scripts/cache-source-times.py', 'scripts/test-stream-scale.sh', 'scripts/scale-package.sh') }}-
       - run: scripts/test-stream-scale.sh
+        env:
+          PORPOISE_SCALE_CACHE: '1'
 
   tests:
     needs: proof
-    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' }}
+    if: ${{ !inputs.release_benchmark && needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile != 'docs' }}
     runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0   # history for exact tested inputs and source provenance
+          persist-credentials: false
       # Compiler state is restored first; input timestamps are reused only for matching content/modes.
       - name: Toolchain identity
         id: toolchain
@@ -93,19 +209,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
-          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified${{ needs.proof.outputs.profile == 'filtered' && '-fast' || '' }}-${{ hashFiles('Package.resolved', 'Package.swift') }}-
+          key: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified-${{ hashFiles('Package.resolved', 'Package.swift') }}-${{ github.sha }}
+          restore-keys: spm-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-tests-verified-${{ hashFiles('Package.resolved', 'Package.swift') }}-
       - name: Restore content-checked source timestamps
         run: python3 scripts/cache-source-times.py restore
-      - name: Bundled tool cache integrity
-        run: python3 scripts/test-bundled-tools.py && python3 scripts/test-workflow-pins.py BundledToolTests
-      - name: Crash symbol tooling
-        run: python3 scripts/test-symbols.py && python3 scripts/test-release-dry-run.py && python3 scripts/test-app-intents-protocols.py && python3 scripts/test-swiftterm-build-info.py
-      - name: Format
-        run: swift format lint --strict -r Sources/PorpoiseCore Sources/PorpoiseFileSystem Sources/PorpoiseHelperKit Sources/PorpoiseServices Sources/Porpoise Sources/PorpoiseCLI Sources/PorpoiseHelper Tests
-      # The committed helper is rebuilt whenever what it's built from changes, and has no home folder paths in it.
-      - name: Helper is current
-        run: scripts/build-helper.sh --check
       # The ffmpeg Porpoise ships, for the video preview tests (cached with the release workflow's).
       - name: ffmpeg source identity
         id: ffmpeg-source
@@ -134,11 +241,13 @@ jobs:
           SWIFT_BACKTRACE: enable=yes,interactive=no,output-to=stderr,warnings=suppressed
           PROFILE: ${{ needs.proof.outputs.profile }}
           TEST_FILTER: ${{ needs.proof.outputs.test_filter }}
+          PORPOISE_SEPARATE_APP_BUILD: ${{ needs.proof.outputs.separate_app == 'true' && '1' || '0' }}
+          PORPOISE_ROUTINE_REPLAY: ${{ inputs.routine_replay && '1' || '0' }}
           PORPOISE_TEST_PARALLELISM: "3"
         run: |
           if [ "$PROFILE" = filtered ]; then
             test -n "$TEST_FILTER"
-            scripts/test-with-watchdog.sh --filter "$TEST_FILTER"
+            scripts/test-pr-selected.sh "$TEST_FILTER"
           else
             PORPOISE_ISOLATE_STREAM=1 PORPOISE_STREAM_GATE=separate scripts/test-with-watchdog.sh --enable-code-coverage
           fi
@@ -146,10 +255,10 @@ jobs:
         if: needs.proof.outputs.profile == 'full'
         run: python3 scripts/coverage.py --min 92
       - name: Record verified source timestamps
-        if: ${{ !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
+        if: ${{ needs.proof.outputs.profile == 'full' && !cancelled() && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         run: python3 scripts/cache-source-times.py save
       - name: Save successful test compiler state
-        if: ${{ success() && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
+        if: ${{ success() && needs.proof.outputs.profile == 'full' && steps.test-cache.outputs.cache-primary-key != '' && steps.test-cache.outputs.cache-matched-key != steps.test-cache.outputs.cache-primary-key && hashFiles('.build/**/description.json', '.build/manifest.pif') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
@@ -213,16 +322,20 @@ jobs:
   # Preserve the existing required-check name: it must cover every required job.
   build-and-test:
     if: always() && !inputs.release_benchmark
-    needs: [proof, tests, filename-scale, stream-scale, shipping-build, performance-budgets, ui-acceptance]
+    needs: [proof, integrity, tooling, tests, filename-scale, stream-scale, shipping-build, performance-budgets, ui-acceptance]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile == 'full'
         with:
+          persist-credentials: false
           # Attestation binds the tested merge's actual base and head; depth 1 hides its parents.
           fetch-depth: 2
       - name: Require every CI gate
         env:
+          INTEGRITY: ${{ needs.integrity.result }}
+          TOOLING: ${{ needs.tooling.result }}
           TESTS: ${{ needs.tests.result }}
           FILENAME: ${{ needs.filename-scale.result }}
           STREAM: ${{ needs.stream-scale.result }}
@@ -234,8 +347,19 @@ jobs:
           PROFILE: ${{ needs.proof.outputs.profile }}
         run: |
           test "$PROOF_STATUS" = success
+          test "$INTEGRITY" = success
+          if [ "$PROOF" = true ] || [ "$PROFILE" = docs ]; then
+            test "$TOOLING:$TESTS:$FILENAME:$STREAM:$SHIPPING:$PERFORMANCE:$UI" = skipped:skipped:skipped:skipped:skipped:skipped:skipped
+          else
+            test "$TOOLING" = success
+          fi
           if [ "$PROOF" = true ]; then
+            test "$PROFILE" = full
             echo 'Reused trusted full CI evidence.' >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$PROOF" != false ]; then
+            exit 1
+          elif [ "$PROFILE" = docs ]; then
+            echo 'Documentation and workflow checks passed. No application evidence generated.' >> "$GITHUB_STEP_SUMMARY"
           elif [ "$PROFILE" = filtered ]; then
             { test "$TESTS" = success && test "$FILENAME" = success && test "$STREAM" = skipped && test "$SHIPPING" = skipped && test "$PERFORMANCE" = skipped && test "$UI" = skipped; } || exit 1
             echo 'Fast PR checks passed. Full coverage, shipping, UI and performance validation run on main before release.' >> "$GITHUB_STEP_SUMMARY"

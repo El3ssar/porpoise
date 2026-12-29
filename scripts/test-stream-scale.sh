@@ -3,12 +3,12 @@
 # Other tests allocating memory would invalidate the process footprint measurement.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-work=$(mktemp -d "${TMPDIR:-/tmp}/porpoise-stream.XXXXXXXX")
-trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$work"' EXIT
+source scripts/scale-package.sh
+scale_prepare stream
 mkdir -p "$work/Sources" "$work/Tests/PorpoiseServicesTests"
-cp -R Sources/{PorpoiseCore,PorpoiseFileSystem,PorpoiseHelperKit,PorpoiseServices,CLibArchive} "$work/Sources/"
-cp -R Tests/PorpoiseTestSupport "$work/Sources/"
-cp Tests/PorpoiseServicesTests/StreamedTextTests.swift "$work/Tests/PorpoiseServicesTests/"
+cp -pR Sources/{PorpoiseCore,PorpoiseFileSystem,PorpoiseHelperKit,PorpoiseServices,CLibArchive} "$work/Sources/"
+cp -pR Tests/PorpoiseTestSupport "$work/Sources/"
+cp -p Tests/PorpoiseServicesTests/StreamedTextTests.swift "$work/Tests/PorpoiseServicesTests/"
 cat > "$work/Package.swift" <<'SWIFT'
 // swift-tools-version:6.0
 import PackageDescription
@@ -28,8 +28,7 @@ let package = Package(
     swiftLanguageModes: [.v5]
 )
 SWIFT
-cd "$work"
-swift test -c release --no-parallel --filter 'StreamedTextTests/(generatedLogPastSigned32BitOffset|unanchoredPatternsOnLongLines)' 2>&1 | tee results.log
+scale_run stream 'StreamedTextTests/(generatedLogPastSigned32BitOffset|unanchoredPatternsOnLongLines)'
 grep -Fq 'Test generatedLogPastSigned32BitOffset(regex:) with 2 test cases passed' results.log
 for variant in false true; do
     grep -Eq "regex → $variant to generatedLogPastSigned32BitOffset" results.log
@@ -38,3 +37,4 @@ grep -Fq 'Test unanchoredPatternsOnLongLines(length:) with 2 test cases passed' 
 for length in 32768 1048576; do
     grep -Fq "length → $length to unanchoredPatternsOnLongLines" results.log
 done
+scale_save

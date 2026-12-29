@@ -21,7 +21,7 @@ def step(workflow, name):
 
 class ProfileTests(unittest.TestCase):
     def aggregate(self, **changes):
-        values = dict(PROFILE='full', PROOF='false', PROOF_STATUS='success', TESTS='success', FILENAME='success', STREAM='success',
+        values = dict(INTEGRITY='success', TOOLING='success', PROFILE='full', PROOF='false', PROOF_STATUS='success', TESTS='success', FILENAME='success', STREAM='success',
                       SHIPPING='success', PERFORMANCE='success', UI='success')
         values.update(changes)
         script = textwrap.dedent(step(CI, 'Require every CI gate').split('        run: |\n', 1)[1])
@@ -32,7 +32,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_full_gate_requires_every_product_gate(self):
         self.assertEqual(self.aggregate(), 0)
-        for key in ['TESTS', 'FILENAME', 'STREAM', 'SHIPPING', 'PERFORMANCE', 'UI', 'PROOF_STATUS']:
+        for key in ['INTEGRITY', 'TOOLING', 'TESTS', 'FILENAME', 'STREAM', 'SHIPPING', 'PERFORMANCE', 'UI', 'PROOF_STATUS']:
             for result in ['failure', 'cancelled', 'skipped', '']:
                 with self.subTest(key=key, result=result):
                     self.assertNotEqual(self.aggregate(**{key: result}), 0)
@@ -40,7 +40,7 @@ class ProfileTests(unittest.TestCase):
     def test_fast_gate_requires_tests_and_explicitly_skipped_full_gates(self):
         fast = dict(PROFILE='filtered', STREAM='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
         self.assertEqual(self.aggregate(**fast), 0)
-        for key in ['TESTS', 'FILENAME', 'PROOF_STATUS']:
+        for key in ['INTEGRITY', 'TOOLING', 'TESTS', 'FILENAME', 'PROOF_STATUS']:
             for result in ['failure', 'cancelled', 'skipped', '']:
                 with self.subTest(key=key, result=result):
                     self.assertNotEqual(self.aggregate(**dict(fast, **{key: result})), 0)
@@ -64,9 +64,50 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('PORPOISE_STREAM_GATE=separate', step(CI, 'Tests'))
 
     def test_only_successful_proof_lookup_can_replace_checks(self):
-        empty = dict(PROOF='true', TESTS='skipped', FILENAME='skipped', STREAM='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
+        empty = dict(PROOF='true', TOOLING='skipped', TESTS='skipped', FILENAME='skipped', STREAM='skipped', SHIPPING='skipped', PERFORMANCE='skipped', UI='skipped')
         self.assertEqual(self.aggregate(**empty), 0)
         self.assertNotEqual(self.aggregate(**dict(empty, PROOF_STATUS='failure')), 0)
+
+    def test_docs_and_reuse_require_exact_job_sets(self):
+        skipped = {k: 'skipped' for k in ['TOOLING', 'TESTS', 'FILENAME', 'STREAM', 'SHIPPING', 'PERFORMANCE', 'UI']}
+        for variant in [dict(PROFILE='docs'), dict(PROOF='true')]:
+            values = dict(skipped, **variant)
+            self.assertEqual(self.aggregate(**values), 0)
+            for key in skipped:
+                for status in ['success', 'failure', 'cancelled', '']:
+                    self.assertNotEqual(self.aggregate(**dict(values, **{key: status})), 0)
+            for key in ['PROOF_STATUS', 'INTEGRITY']:
+                self.assertNotEqual(self.aggregate(**dict(values, **{key: 'failure'})), 0)
+        self.assertNotEqual(self.aggregate(**skipped, PROFILE='docs', PROOF='true'), 0)
+        self.assertNotEqual(self.aggregate(PROOF=''), 0)
+        self.assertNotEqual(self.aggregate(PROOF='true'), 0)
+
+    def test_timing_replay_can_only_select_filtered_on_matching_code(self):
+        choose = step(CI, 'Select relevant PR tests; full validation on main')
+        self.assertIn('[[ "$REPLAY" =~ ^[0-9a-f]{40}$ ]]', choose)
+        self.assertIn('git merge-base --is-ancestor "$REPLAY" HEAD', choose)
+        self.assertIn('git diff --exit-code --quiet "$REPLAY" HEAD -- Sources Tests', choose)
+        self.assertIn("grep -qx 'mode=filtered'", choose)
+        self.assertIn('scripts/test-pr-selected.sh "$TEST_FILTER"', step(CI, 'Tests'))
+        self.assertNotIn('-fast', step(CI, 'Restore build cache'))
+
+    def test_integrity_and_tooling_are_independent_required_jobs(self):
+        self.assertIn('needs: [proof, integrity, tooling, tests,', CI)
+        self.assertNotIn('needs:', CI.split('  integrity:\n', 1)[1].split('  tooling:\n', 1)[0])
+        for name in ['integrity', 'tooling']:
+            self.assertIn(name.upper() + ': ${{ needs.' + name + '.result }}', CI)
+        for job in ['filename-scale', 'tooling', 'tests']:
+            body = CI.split('  ' + job + ':\n', 1)[1].split('    runs-on:', 1)[0]
+            self.assertIn("needs.proof.outputs.profile != 'docs'", body)
+
+    def test_non_ui_suites_still_require_the_main_app_to_build(self):
+        self.assertIn("steps.scope.outputs.mode == 'filtered' && !contains(steps.scope.outputs.filter, 'PorpoiseAppTests')", CI)
+        self.assertIn("PORPOISE_SEPARATE_APP_BUILD: ${{ needs.proof.outputs.separate_app == 'true' && '1' || '0' }}", step(CI, 'Tests'))
+        tooling = CI.split('  tooling:\n', 1)[1].split('  filename-scale:\n', 1)[0]
+        build = step(tooling, 'Compile the main app in parallel with non-UI tests')
+        self.assertIn("if: needs.proof.outputs.separate_app == 'true'", build)
+        self.assertIn('--product Porpoise', build)
+        self.assertNotIn('actions/cache/save', tooling)
 
     def test_fast_checks_cannot_attest_or_publish(self):
         for name in ['Attest the tested source tree', 'Retain trusted CI evidence']:
@@ -82,7 +123,7 @@ class ProfileTests(unittest.TestCase):
         cache = step(CI, 'Restore build cache')
         self.assertEqual(cache.count('-tests-verified'), 2)
         save = step(CI, 'Save successful test compiler state')
-        self.assertIn('if: ${{ success() && steps.test-cache.outputs.cache-primary-key', save)
+        self.assertIn("if: ${{ success() && needs.proof.outputs.profile == 'full' && steps.test-cache.outputs.cache-primary-key", save)
         self.assertIn('key: ${{ steps.test-cache.outputs.cache-primary-key }}', save)
 
     def test_every_normal_compiler_cache_checks_content(self):
@@ -90,7 +131,8 @@ class ProfileTests(unittest.TestCase):
         for workflow, jobs in zip(workflows, [3, 1, 1]):
             self.assertNotIn('git-restore-mtime-action', workflow)
             self.assertNotIn('spm-v2-', workflow)
-            self.assertEqual(workflow.count('cache-source-times.py restore'), jobs)
+            # The parallel app compile reads the full test cache without writing it.
+            self.assertEqual(workflow.count('cache-source-times.py restore'), jobs + int(workflow == CI))
             self.assertEqual(workflow.count('cache-source-times.py save'), jobs)
             # Every .build restore must verify sources immediately after its cache settings.
             for block in workflow.split('          restore-keys: spm-v3-')[1:]:

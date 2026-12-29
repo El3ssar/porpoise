@@ -36,20 +36,136 @@ APP_GROUPS = {
 }
 
 
+# Keep the mapping explicit: a new file does not inherit approval just by
+# appearing in one of these directories. Lists include interaction regressions.
+for sources, suites in [
+    ('Panels/PlacesPanel+Drawing Panels/PlacesPanel+Accessibility Panels/SidebarNavigator',
+     'SidebarTabsTests ViewMinorsTests AppearanceLayoutTests KeyLoopTests AccessibilityTests'),
+    ('Window/ToolbarView Window/ToolbarPresentation Dialogs/ToolbarCustomizationWindow',
+     'ToolbarArrangementTests ToolbarCustomizationSheetTests ViewMenuToolbarTests QuietChromeTests KeyLoopTests'),
+    ('Bars/StatusBarView Bars/MessageBar Bars/FlatButton Bars/ZoomGlyph Theme/CapacityBarView Theme/ThinProgressView',
+     'ChromeKitTests UIFinishTests UIStateFixTests ViewMenuToolbarTests ProgressMotionTests'),
+    ('Bars/FilterBar Bars/SearchBar Bars/SearchResultsHeader',
+     'UIFinishTests SearchCompletionTests PaneSearchStateTests PaneSearchObserverTests KeyLoopTests'),
+    ('Navigator/BreadcrumbView', 'BreadcrumbTargetsTests QuietChromeTests KeyLoopTests AccessibilityTests'),
+    ('Theme/DesignStyle Theme/Materials Theme/Tokens Theme/Theme Theme/ThemedControls Theme/ThemedWindows',
+     'DesignScaleTests DesignStyleTests DesignTokensTests NativeThemeTests ThemedWindowsTests AppearanceLayoutTests'),
+    ('Theme/Motion', 'MotionTests ItemTransitionsTests ProgressMotionTests'),
+    ('Theme/Icons Theme/BrandMarks', 'IconsSelectionTests NativeColourIconTests RemoteIconTests AirDropGlyphTests'),
+    ('Dialogs/AppearancePage Dialogs/DesignThemeControls Dialogs/DesignThemeLibrary Dialogs/DesignThemePreview Dialogs/ThemePreviewButton',
+     'DesignThemeLibraryTests SettingsWindowTests NativeThemeTests DesignStyleTests DesignTokensTests'),
+    ('Dialogs/SettingsNavigation Dialogs/SettingsFormDocument Dialogs/SettingsWindow',
+     'SettingsNavigationTests SettingsFormPatternTests SettingsWindowTests SettingsConsumerTests KeyLoopTests'),
+    ('Dialogs/OnboardingControls Dialogs/OnboardingWindow', 'OnboardingTests DialogMetricsTests KeyLoopTests'),
+    ('Dialogs/FormBuilder Dialogs/ClosureControls Dialogs/UtilityToolbar', 'DialogMetricsTests DialogMinorsTests KeyLoopTests'),
+    ('Menus/MenuItems Menus/ZoomSliderMenuView', 'FileEditMenuTests ViewMenuToolbarTests HelpMenuTests PresetMenuTests UXQuickFixTests'),
+    ('Views/AppsBackdrop Views/AppsGridView', 'UIFinishTests ViewMinorsTests ItemPresentationTests AccessibilityTests'),
+    ('Views/ListStateView Views/DetailsHeaderView', 'ListStateLayoutTests ListStateTests AppearanceLayoutTests UXQuickFixTests'),
+    ('Views/CodePreviewView Views/ColumnPreviewView Views/PreviewImageView',
+     'PreviewPaneTests CodePreviewTests FolderPreviewCancellationTests SpacePreviewRemoteTests ColumnViewTests'),
+]:
+    for source in sources.split():
+        APP_GROUPS[source + '.swift'] = suites.split()
+
+
+def suites_for(target, names):
+    return {(target, name) for name in names.split()}
+
+
+ANDROID = suites_for('PorpoiseServicesTests',
+    'ADBProviderTests AndroidBatchTests AndroidToolsCoverageTests ADBDownloadCoverageTests RemoteFSTests')
+REMOTE = suites_for('PorpoiseServicesTests',
+    'RemoteTransferTests RemoteTransferCoverageTests RemoteTransferProgressCountsTests RemoteTransferPerformanceTests '
+    'TransferConflictParityTests TransferControlTests TransferStageJournalTests TransferRuleSafetyTests '
+    'MoveGenerationSafetyTests ConditionalMoveGenerationSafetyTests SSHMoveGenerationSafetyTests')
+PARSING = suites_for('PorpoiseCoreTests', 'RemoteParsingTests RemoteParsingEdgeCaseTests')
+SPEED = (suites_for('PorpoiseCoreTests', 'TransferRateSmoothingTests TransferSpeedHistoryTests TransferStatusTests')
+         | suites_for('PorpoiseAppTests', 'ActivityAppearanceTests ActivityRowsTests ProgressMotionTests'))
+THEME = (suites_for('PorpoiseCoreTests', 'DesignThemeTests ThemeAuthoringTests AppearanceCoverageTests')
+         | suites_for('PorpoiseAppTests', 'NativeThemeTests DesignThemeLibraryTests DesignStyleTests DesignTokensTests'))
+LIBRARY_GROUPS = {
+    'PorpoiseServices/Remote/ADBProvider.swift': ANDROID | REMOTE | PARSING,
+    'PorpoiseServices/FileOperations/RemoteTransferJob+Android.swift': ANDROID | REMOTE | PARSING,
+    'PorpoiseServices/FileOperations/RemoteTransferJob.swift': ANDROID | REMOTE | PARSING | suites_for(
+        'PorpoiseServicesTests', 'CloudTransferIntegrationTests OneDriveTransferIntegrationTests RecoveryInterruptionTests'),
+    'PorpoiseCore/TransferRate.swift': SPEED,
+    'PorpoiseCore/TransferSpeedHistory.swift': SPEED,
+    'PorpoiseCore/GlassDesign.swift': THEME,
+    'PorpoiseCore/AppearanceTheme.swift': THEME,
+}
+# Several Swift test files contain more than one suite.
+SUITE_FILES = {
+    'AndroidToolsCoverageTests': 'RemoteToolsCoverageTests',
+    'ADBDownloadCoverageTests': 'RemoteToolsCoverageTests',
+    'RemoteParsingEdgeCaseTests': 'RemoteParsingTests',
+    'ConditionalMoveGenerationSafetyTests': 'MoveGenerationSafetyTests',
+    'SSHMoveGenerationSafetyTests': 'MoveGenerationSafetyTests',
+    'PaneSearchObserverTests': 'PaneSearchStateTests',
+}
+REVIEWED = {('PorpoiseAppTests', suite) for group in APP_GROUPS.values() for suite in group}
+REVIEWED.update(set().union(*LIBRARY_GROUPS.values()))
+
+
+def documentation(path):
+    if path in {'README.md', 'CONTRIBUTING.md', 'CHANGELOG.md'}:
+        return True
+    # Keep configuration, scripts, schemas and unexpected paths on the full path.
+    return bool(re.fullmatch(r'docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.md', path)
+                or re.fullmatch(r'docs/site/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:html|css|xml|png|webp|ico)', path)
+                or path == 'docs/site/robots.txt')
+
+
 def git(*args):
     return subprocess.check_output(['git', *args], stderr=subprocess.PIPE, timeout=20)
 
 
 def regular(revision, path):
-    rows = git('ls-tree', '-z', revision, '--', path).split(b'\0')
+    rows = git('--literal-pathspecs', 'ls-tree', '-z', revision, '--', path).split(b'\0')
     return len(rows) == 2 and rows[0].split(b' ', 1)[0] == b'100644'
 
 
-def declarations(revision, path):
-    text = git('show', f'{revision}:{path}').decode('utf-8')
-    # Used only to validate the explicit reviewed UI groups, never to select changed test files.
-    names = set(re.findall(r'\b(?:struct|class|enum|extension)\s+([A-Za-z_][A-Za-z_0-9]*)', text))
-    return names
+def suite_file(target, suite):
+    return f'Tests/{target}/{SUITE_FILES.get(suite, suite)}.swift'
+
+
+def simple_suite(text, name):
+    """Only permit a reviewed test file containing a single conventional suite.
+
+    No guessing based on the filename alone. Reject other top-level declarations,
+    helper types, conditionals and ambiguous delimiters rather than try to parse Swift.
+    """
+    header = re.compile(r'(?:(?:@MainActor|@Suite(?:\([^{}]*\))?)\s+)*(?:final )?(struct|class|extension) '
+                        + re.escape(name) + r'\s*\{')
+    depth = 0
+    declared = False
+    has_test = False
+    for line in text.splitlines():
+        if any(mark in line for mark in ('/*', '*/', '"""', '#"', '#if', '#else', '#endif', '#/')):
+            return False
+        code = re.sub(r'"(?:[^"\\]|\\.)*"|//.*', '', line).strip()
+        if not code:
+            continue
+        if '"' in code or '/' in code:
+            return False
+        if depth == 0:
+            if re.fullmatch(r'(?:@testable )?import \w+', code):
+                continue
+            match = header.fullmatch(code)
+            if not match:
+                return False
+            declared |= match[1] != 'extension'
+            depth = 1
+        else:
+            if depth == 1 and re.search(r'@Test\b', code):
+                has_test = True
+            for index, char in enumerate(code):
+                if char == '{':
+                    depth += 1
+                elif char == '}':
+                    depth -= 1
+                    if depth == 0 and index != len(code) - 1:
+                        return False
+    return declared and depth == 0 and has_test
 
 
 def select(base='HEAD^1', head='HEAD'):
@@ -72,38 +188,51 @@ def select(base='HEAD^1', head='HEAD'):
         if not paths:
             return full('No changed inputs to select')
         patterns = set()
+        selected = set()
         for status, path in pairs:
             if status not in {'A', 'M'} or not regular(head, path):
                 return full('Deletion, rename, symlink or unusual file change')
             if status == 'M' and not regular(base, path):
                 return full('Changed file type')
+            if documentation(path):
+                continue
             parts = path.split('/')
             if len(parts) == 3 and parts[0] == 'Tests' and parts[1] in TARGETS and path.endswith('.swift'):
-                # Files can contain top-level tests and helpers used by other suites: declarations
-                # do not establish dependencies. Run the whole owning target instead.
-                if parts[1] in {'PorpoiseCoreTests', 'PorpoiseServicesTests'}:
+                target, name = parts[1], parts[2][:-6]
+                # An edit removing a helper or a top-level test is ambiguous too.
+                revisions = (head, base) if status == 'M' else (head,)
+                if (target, name) in REVIEWED and all(
+                        simple_suite(git('show', f'{rev}:{path}').decode(), name) for rev in revisions):
+                    selected.add((target, name))
+                elif target in {'PorpoiseCoreTests', 'PorpoiseServicesTests'}:
                     return full('Changed test target requires full discovery and resource isolation')
-                patterns.add(re.escape(parts[1]) + r'\.')
+                else:
+                    # Shared helpers or top-level tests may affect any suite in the target.
+                    patterns.add(re.escape(target) + r'\.')
             elif len(parts) >= 3 and parts[0] == 'Sources' and path.endswith('.swift'):
-                target = parts[1]
-                if target in DOWNSTREAM:
-                    # Every library target reaches Services tests. Their whole-target filter includes
-                    # process-resource suites, whose required isolated pass only runs in full mode.
+                library = LIBRARY_GROUPS.get('/'.join(parts[1:]))
+                if library:
+                    selected.update(library)
+                elif parts[1] in DOWNSTREAM:
                     return full('Library change needs downstream tests and isolated resource pass')
-                elif target == 'Porpoise':
+                elif parts[1] == 'Porpoise':
                     group = APP_GROUPS.get('/'.join(parts[2:]))
                     if group is None:
                         patterns.add(r'PorpoiseAppTests\.')
                     else:
-                        for name in group:
-                            test = f'Tests/PorpoiseAppTests/{name}.swift'
-                            if not regular(head, test) or name not in declarations(head, test):
-                                return full('Reviewed UI test mapping changed')
-                            patterns.add(re.escape('PorpoiseAppTests.' + name) + r'[./]')
+                        selected.update(('PorpoiseAppTests', name) for name in group)
                 else:
                     return full('Unmapped source target')
             else:
                 return full('Build, resource, support, control or unknown input changed')
+        if not patterns and not selected:
+            return dict(mode='docs', filter='', reason='Documentation and website validation only', paths=paths)
+        for target, name in sorted(selected):
+            test = suite_file(target, name)
+            if not regular(head, test) or not re.search(
+                    rf'\b(?:struct|class)\s+{name}\b', git('show', f'{head}:{test}').decode()):
+                return full('Reviewed test mapping changed')
+            patterns.add(re.escape(target + '.' + name) + r'[./]')
         return dict(mode='filtered', filter='^(' + '|'.join(sorted(patterns)) + ')',
                     reason='Relevant suites for reviewed changed inputs; full checks run on main', paths=paths)
     except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):

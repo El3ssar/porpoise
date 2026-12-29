@@ -28,9 +28,12 @@ class ScopeTests(unittest.TestCase):
         self.git('config', 'user.name', 'CI fixture')
         Path('Package.swift').write_bytes((HERE.parent / 'Package.swift').read_bytes())
         self.write('Sources/Porpoise/Panels/InformationPanel.swift', 'initial')
-        for group in scope.APP_GROUPS.values():
-            for name in group:
-                self.write(f'Tests/PorpoiseAppTests/{name}.swift', f'struct {name} {{}}')
+        # Model the actual many-to-one relation between Swift suites and files.
+        suites = {}
+        for target, name in sorted(scope.REVIEWED):
+            suites.setdefault(scope.suite_file(target, name), []).append(name)
+        for path, names in suites.items():
+            self.write(path, ''.join(f'struct {name} {{\n @Test func example() {{}}\n}}\n' for name in names))
         self.base = self.commit()
         self.branch = self.git('branch', '--show-current')
         self.git('checkout', '-qb', 'feature')
@@ -64,11 +67,75 @@ class ScopeTests(unittest.TestCase):
     def test_package_contract_matches_repository(self):
         self.assertEqual(self.git('hash-object', 'Package.swift'), scope.PACKAGE_BLOB)
 
-    def test_reviewed_ui_suites_exist_in_repository_not_only_synthetic_fixtures(self):
-        for group in scope.APP_GROUPS.values():
-            for name in group:
-                text = (HERE.parent / f'Tests/PorpoiseAppTests/{name}.swift').read_text()
-                self.assertRegex(text, rf'\b(?:struct|class|extension)\s+{name}\b')
+    def test_reviewed_paths_and_suites_exist_in_repository_not_only_fixtures(self):
+        for source in scope.APP_GROUPS:
+            self.assertTrue((HERE.parent / 'Sources/Porpoise' / source).is_file(), source)
+        for source in scope.LIBRARY_GROUPS:
+            self.assertTrue((HERE.parent / 'Sources' / source).is_file(), source)
+        for target, name in scope.REVIEWED:
+            text = (HERE.parent / scope.suite_file(target, name)).read_text()
+            self.assertRegex(text, rf'\b(?:struct|class)\s+{name}\b')
+            self.assertNotIn(name, {'BusyPoolTests', 'MemoryBudgetTests', 'ScannerStarvationTests',
+                                   'StartupDeferralTests', 'DesktopEnvironmentTests', 'DropboxParityTests',
+                                   'DriveSmallCopyTests', 'LocalIndexPolicyTests', 'StreamedTextTests'})
+
+    def test_documentation_only_and_no_package_inputs(self):
+        for path in ['README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'docs/themes/README.md',
+                     'docs/site/index.html', 'docs/site/install/index.html', 'docs/site/assets/site.css',
+                     'docs/site/assets/shot.webp', 'docs/site/robots.txt', 'docs/site/sitemap.xml']:
+            self.write(path, 'text')
+        result = self.merge()
+        self.assertEqual(result['mode'], 'docs')
+        self.assertEqual(result['filter'], '')
+
+    def test_android_patch_with_changelog_selects_integrations_and_new_batch_tests(self):
+        self.write('CHANGELOG.md', 'Android')
+        self.write('Sources/PorpoiseServices/FileOperations/RemoteTransferJob+Android.swift', 'Android')
+        self.write('Sources/PorpoiseServices/FileOperations/RemoteTransferJob.swift', 'transfer')
+        self.write('Sources/PorpoiseServices/Remote/ADBProvider.swift', 'adb')
+        path = 'Tests/PorpoiseServicesTests/AndroidBatchTests.swift'
+        self.write(path, 'import Testing\nstruct AndroidBatchTests {\n    @Test func copy() {}\n}\n')
+        result = self.merge()
+        self.assertEqual(result['mode'], 'filtered')
+        for name in ['AndroidBatchTests', 'ADBProviderTests', 'AndroidToolsCoverageTests', 'ADBDownloadCoverageTests',
+                     'RemoteTransferProgressCountsTests', 'CloudTransferIntegrationTests', 'TransferRuleSafetyTests',
+                     'SSHMoveGenerationSafetyTests']:
+            self.assertTrue(self.matches(result, 'PorpoiseServicesTests', name), name)
+        self.assertTrue(self.matches(result, 'PorpoiseCoreTests', 'RemoteParsingEdgeCaseTests'))
+        self.assertFalse(self.matches(result, 'PorpoiseServicesTests', 'BusyPoolTests'))
+        self.assertFalse(self.matches(result, 'PorpoiseAppTests', 'AndroidBatchTests'))
+        self.assertFalse(self.matches(result, 'PorpoiseServicesTests', 'AndroidBatchTestsSuffix'))
+
+    def test_mixed_theme_and_reviewed_ui_changes_union_groups(self):
+        self.write('Sources/PorpoiseCore/GlassDesign.swift', 'style')
+        self.write('Sources/Porpoise/Window/ToolbarView.swift', 'layout')
+        self.write('docs/site/index.html', 'screenshot')
+        result = self.merge()
+        self.assertEqual(result['mode'], 'filtered')
+        self.assertTrue(self.matches(result, 'PorpoiseCoreTests', 'ThemeAuthoringTests'))
+        self.assertTrue(self.matches(result, 'PorpoiseAppTests', 'ToolbarArrangementTests'))
+        self.assertTrue(self.matches(result, 'PorpoiseAppTests', 'DesignStyleTests'))
+        self.assertFalse(self.matches(result, 'PorpoiseAppTests', 'DesktopEnvironmentTests'))
+
+    def test_reviewed_test_edits_are_limited_to_a_single_suite(self):
+        suite = 'AndroidBatchTests'
+        simple = 'struct AndroidBatchTests {\n @Test func check() { print("}") }\n}\n'
+        self.assertTrue(scope.simple_suite(simple, suite))
+        for extra in ['@Test func outside() {}', 'struct AnotherTests {}', 'func shared() {}',
+                      'extension DifferentTests {}', '#if DEBUG\n@testable import Other\n#endif',
+                      'struct Helper {}', '/* other */', 'extension AndroidBatchTests {']:
+            with self.subTest(extra=extra):
+                self.assertFalse(scope.simple_suite(simple + extra, suite))
+        self.write(f'Tests/PorpoiseServicesTests/{suite}.swift', simple + '  @Test func outside() {}')
+        self.assertEqual(self.merge()['mode'], 'full')
+
+    def test_reviewed_test_only_runs_its_exact_suite(self):
+        self.write('Tests/PorpoiseAppTests/ToolbarArrangementTests.swift',
+                   '@MainActor @Suite struct ToolbarArrangementTests {\n @Test func a() {}\n}')
+        result = self.merge()
+        self.assertEqual(result['mode'], 'filtered')
+        self.assertTrue(self.matches(result, 'PorpoiseAppTests', 'ToolbarArrangementTests'))
+        self.assertFalse(self.matches(result, 'PorpoiseAppTests', 'DifferentTests'))
 
     def test_changed_test_selects_whole_target_including_helpers_and_top_level_tests(self):
         self.write('Tests/PorpoiseAppTests/UnrelatedFilename.swift',
@@ -126,9 +193,11 @@ class ScopeTests(unittest.TestCase):
         for path in ['.github/workflows/ci.yml', 'scripts/pr-test-scope.py', 'Resources/icon.svg',
                      'Vendor/Library.swift', 'Tests/PorpoiseTestSupport/Waiting.swift',
                      'Tests/PorpoiseServicesTests/Fixtures/input.swift', 'Sources/PorpoiseCLI/main.swift',
-                     'Sources/PorpoiseHelper/main.swift', 'README.md']:
+                     'Sources/PorpoiseHelper/main.swift', 'docs/site/CNAME', 'docs/site/robots.js',
+                     'docs/.github/hidden.md', 'docs/themes/theme-schema.json', 'Package.resolved']:
             with self.subTest(path=path):
                 self.git('reset', '--hard', self.base)
+                self.write('CHANGELOG.md', 'also documentation')
                 self.write(path, 'changed')
                 self.commit()
                 self.git('checkout', '-q', self.branch)

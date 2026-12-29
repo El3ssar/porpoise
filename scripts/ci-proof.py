@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Find successful CI for this app tree, ignoring only unshipped documentation.
+"""Find full CI evidence for this app tree, excluding documentation.
 
-No proof (including API failures) means the release must run every check itself.
+Unavailable evidence requires fresh full checks before publication.
 """
 import argparse
 from datetime import datetime
@@ -16,8 +16,10 @@ import sys
 import zipfile
 
 DOC_FILES = {'CHANGELOG.md', 'CONTRIBUTING.md'}
-GATES = {'tests', 'filename-scale', 'stream-scale', 'shipping-build', 'performance-budgets', 'ui-acceptance'}
-GATE_JOBS = {'tests', 'filename-scale', 'stream-scale', 'shipping-build', 'performance-budgets / compare', 'ui-acceptance / ui-acceptance', 'build-and-test'}
+SCHEMA = 2
+DIRECT_GATES = {'integrity', 'tooling', 'tests', 'filename-scale', 'stream-scale', 'shipping-build'}
+GATES = DIRECT_GATES | {'performance-budgets', 'ui-acceptance'}
+GATE_JOBS = DIRECT_GATES | {'proof', 'performance-budgets / compare', 'ui-acceptance / ui-acceptance', 'build-and-test'}
 
 
 def documentation(path):
@@ -46,9 +48,12 @@ def application_tree(revision='HEAD'):
 
 def attest(path):
     results = json.loads(os.environ['CI_RESULTS'])
-    if (set(results) not in [GATES, GATES | {'proof'}]
+    if (set(results) != GATES | {'proof'}
             or any(row['result'] != 'success' for row in results.values())):
         raise ValueError('Every product gate must succeed before attestation')
+    decision = results['proof'].get('outputs', {})
+    if decision.get('profile') != 'full' or decision.get('passed') != 'false':
+        raise ValueError('Only a fresh full run may attest the tested checkout')
     checkout = git('rev-parse', 'HEAD').decode().strip()
     if checkout != os.environ['GITHUB_SHA']:
         raise ValueError('Checkout does not match the workflow commit')
@@ -57,7 +62,7 @@ def attest(path):
     parents = git('show', '-s', '--format=%P', checkout).decode().split()
     if pr and (len(parents) != 2 or parents[1] != pr['head']['sha']):
         raise ValueError('PR checkout is not the tested base/head merge')
-    value = dict(schema=1, repository=os.environ['GITHUB_REPOSITORY'],
+    value = dict(schema=SCHEMA, profile='full', repository=os.environ['GITHUB_REPOSITORY'],
                  run_id=int(os.environ['GITHUB_RUN_ID']), run_attempt=int(os.environ['GITHUB_RUN_ATTEMPT']),
                  event=os.environ['GITHUB_EVENT_NAME'], checkout=checkout,
                  application_tree=application_tree(), gates=sorted(GATES),
@@ -122,23 +127,29 @@ def approved_pr(run, repository, target, context, load_pr):
 def merged_pr_proof(run, repository, target, load_attestation, load_pr, load_jobs):
     context = pr_checkout(run, repository)
     checkout, base, number = context
-    value = load_attestation(run)
-    if (not isinstance(value, dict) or value.get('schema') != 1 or value.get('repository') != repository
-            or value.get('run_id') != run['id'] or value.get('run_attempt') != run['run_attempt']
-            or value.get('event') != 'pull_request' or value.get('head') != run['head_sha']
-            or value.get('gates') != sorted(GATES) or value.get('pr') != number
-            or type(value.get('pr')) is not int or value.get('checkout') != checkout or value.get('base') != base
-            or value.get('application_tree') != application_tree(target)
-            or application_tree(checkout) != value['application_tree']
-            or not approved_pr(run, repository, target, context, load_pr)):
+    # Rule out unrelated inputs before downloading artifacts or requesting PR/job metadata.
+    # Use the immutable merge checkout, since a head-only comparison misses changes from main.
+    tree = application_tree(target)
+    if application_tree(checkout) != tree:
         return False
     # Compare against the actual tested main base, not the last rebased feature commit: a control
     # change in an earlier commit of a rebase merge must not certify its own verifier.
     if git('diff', '--name-only', '--no-renames', base, target, '--', '.github/', 'scripts/').strip():
         return False
+    value = load_attestation(run)
+    if (not isinstance(value, dict) or value.get('schema') != SCHEMA or value.get('profile') != 'full'
+            or value.get('repository') != repository
+            or value.get('run_id') != run['id'] or value.get('run_attempt') != run['run_attempt']
+            or value.get('event') != 'pull_request' or value.get('head') != run['head_sha']
+            or value.get('gates') != sorted(GATES) or value.get('pr') != number
+            or type(value.get('pr')) is not int or value.get('checkout') != checkout or value.get('base') != base
+            or value.get('application_tree') != tree
+            or not approved_pr(run, repository, target, context, load_pr)):
+        return False
     jobs = load_jobs(run)
-    return all(any(row.get('name') == name and row.get('status') == 'completed' and row.get('conclusion') == 'success'
-                   for row in jobs) for name in GATE_JOBS)
+    required = [row for row in jobs if row.get('name') in GATE_JOBS]
+    return (len(required) == len(GATE_JOBS) and {row['name'] for row in required} == GATE_JOBS
+            and all(row.get('status') == 'completed' and row.get('conclusion') == 'success' for row in required))
 
 
 def failed_matching_inputs(run, repository, target, load_pr):
@@ -146,11 +157,13 @@ def failed_matching_inputs(run, repository, target, load_pr):
         return ancestor(run['head_sha'], target) and application_tree(run['head_sha']) == application_tree(target)
     context = pr_checkout(run, repository)
     checkout, base, _ = context
+    if application_tree(checkout) != application_tree(target):
+        return False
     # Current PR checks can recognize their own ancestral head without a merged-PR lookup.
     # Post-merge squash/rebase checks instead require GitHub's merged approval and merge ancestry.
     relevant = ((ancestor(run['head_sha'], target) and ancestor(base, target))
                 or approved_pr(run, repository, target, context, load_pr))
-    return relevant and application_tree(checkout) == application_tree(target)
+    return relevant
 
 
 def evidence_order(run):
@@ -185,6 +198,10 @@ def _find_proof(runs, repository, target='HEAD', load_attestation=None, load_pr=
             # across the PR-head/merge SHA boundary or documentation-only descendants.
             if failed_matching_inputs(run, repository, target, load_pr):
                 return None
+        elif run.get('event') == 'workflow_dispatch':
+            # Successful timing replays and packaging probes cannot provide or
+            # obscure a main-push proof. Failed and pending runs still veto above.
+            continue
         if sha in seen:
             continue
         seen.add(sha)  # the newest attempt wins, even if it failed or is still running

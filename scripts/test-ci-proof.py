@@ -19,6 +19,11 @@ proof = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proof)
 
 
+def full_results():
+    return dict({name: dict(result='success') for name in proof.GATES},
+                proof=dict(result='success', outputs=dict(profile='full', passed='false')))
+
+
 class ProofTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -91,6 +96,15 @@ class ProofTests(unittest.TestCase):
         self.git('checkout', '--orphan', 'unrelated')
         self.git('commit', '-qm', 'unrelated')
         self.assertFalse(proof.equivalent(self.base))
+
+    def test_manual_success_does_not_hide_main_but_failure_still_vetoes(self):
+        main = self.run_record(id=1)
+        replay = self.run_record(id=2, event='workflow_dispatch', updated_at='2026-11-02T10:01:00Z')
+        self.assertIsNone(proof.find_proof([replay], self.repository))
+        self.assertEqual(proof.find_proof([replay, main], self.repository), main)
+        for status, conclusion in [('completed', 'failure'), ('in_progress', None)]:
+            veto = dict(replay, status=status, conclusion=conclusion)
+            self.assertIsNone(proof.find_proof([main, veto], self.repository))
 
     def test_only_successful_main_pushes_from_same_repository_count(self):
         for change in [dict(event='pull_request'), dict(event='workflow_dispatch'), dict(head_branch='ci/test'),
@@ -186,7 +200,7 @@ class ProofTests(unittest.TestCase):
         run = self.run_record(id=42, run_attempt=2, head_sha=head, event='pull_request', head_branch='feature',
                               referenced_workflows=[dict(path=f'{self.repository}/.github/workflows/ui-acceptance.yml@{checkout}',
                                                          ref='refs/pull/7/merge', sha=checkout)])
-        value = dict(schema=1, repository=self.repository, run_id=42, run_attempt=2,
+        value = dict(schema=proof.SCHEMA, profile='full', repository=self.repository, run_id=42, run_attempt=2,
                      event='pull_request', head=head, pr=7, checkout=checkout,
                      base=tested_base,
                      application_tree=proof.application_tree(), gates=sorted(proof.GATES))
@@ -253,7 +267,8 @@ class ProofTests(unittest.TestCase):
 
     def test_pr_evidence_is_bound_to_run_attempt_head_repository_and_all_gates(self):
         run, value, pr = self.merged_fixture()
-        for field, bad in [('schema', 2), ('run_id', 43), ('run_attempt', 1), ('head', self.base),
+        for field, bad in [('schema', 1), ('profile', 'filtered'), ('profile', 'docs'), ('profile', None),
+                           ('run_id', 43), ('run_attempt', 1), ('head', self.base),
                            ('repository', 'fork/porpoise'), ('pr', '7'), ('gates', ['tests']),
                            ('application_tree', '0' * 64), ('event', 'workflow_dispatch')]:
             with self.subTest(field=field):
@@ -317,6 +332,26 @@ class ProofTests(unittest.TestCase):
         self.assertIsNone(proof.find_proof([run], self.repository, load_attestation=lambda _: value,
                                           load_pr=lambda _: pr, load_jobs=lambda _: []))
 
+    def test_incomplete_or_ambiguous_jobs_cannot_back_a_full_attestation(self):
+        run, value, pr = self.merged_fixture()
+        jobs = {name: dict(name=name, status='completed', conclusion='success') for name in proof.GATE_JOBS}
+        for name in ['proof', 'integrity', 'tooling', 'tests', 'build-and-test']:
+            others = [job for key, job in jobs.items() if key != name]
+            row = jobs[name]
+            for invalid in [[], [row, row], [dict(row, conclusion='skipped')], [dict(row, status='queued')]]:
+                with self.subTest(name=name, invalid=invalid):
+                    self.assertIsNone(proof.find_proof([run], self.repository, load_attestation=lambda _: value,
+                                                      load_pr=lambda _: pr, load_jobs=lambda _: others + invalid))
+
+    def test_unrelated_tree_needs_no_remote_artifact_or_job_queries(self):
+        run, _, _ = self.merged_fixture()
+        Path('source.swift').write_text('different code')
+        self.commit()
+        def unexpected(*args):
+            self.fail('queried remote evidence for unrelated inputs')
+        self.assertIsNone(proof.find_proof([run], self.repository, load_attestation=unexpected,
+                                          load_pr=unexpected, load_jobs=unexpected))
+
     def test_real_shallow_checkout_needs_two_levels_to_attest_pr_merge_parents(self):
         run, expected, _ = self.merged_fixture()
         source = Path.cwd().resolve()
@@ -330,7 +365,7 @@ class ProofTests(unittest.TestCase):
             environment = dict(GITHUB_SHA=checkout, GITHUB_REPOSITORY=self.repository,
                                GITHUB_EVENT_NAME='pull_request', GITHUB_EVENT_PATH=str(event),
                                GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2',
-                               CI_RESULTS=json.dumps({name: dict(result='success') for name in proof.GATES}))
+                               CI_RESULTS=json.dumps(full_results()))
             for depth in [1, 2]:
                 with self.subTest(depth=depth):
                     clone = root / f'depth-{depth}'
@@ -371,7 +406,7 @@ class ProofTests(unittest.TestCase):
         environment = dict(GITHUB_SHA=self.git('rev-parse', 'HEAD'), GITHUB_REPOSITORY=self.repository,
                            GITHUB_EVENT_NAME='pull_request', GITHUB_EVENT_PATH=str(event),
                            GITHUB_RUN_ID='42', GITHUB_RUN_ATTEMPT='2',
-                           CI_RESULTS=json.dumps({name: dict(result='success') for name in proof.GATES}))
+                           CI_RESULTS=json.dumps(full_results()))
         output = Path('ci-proof.json')
         with patch.dict(os.environ, environment):
             proof.attest(output)
@@ -379,9 +414,19 @@ class ProofTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text())['base'], self.git('rev-parse', 'HEAD^1'))
             with patch.dict(os.environ, GITHUB_SHA=self.base), self.assertRaises(ValueError):
                 proof.attest(output)
-            for result in ['failure', 'cancelled', 'skipped']:
-                needs = {name: dict(result='success') for name in proof.GATES}
-                needs['tests']['result'] = result
+            for name in ['proof', 'integrity', 'tooling', 'tests']:
+                for result in ['failure', 'cancelled', 'skipped', None]:
+                    needs = full_results()
+                    if result is None:
+                        del needs[name]
+                    else:
+                        needs[name]['result'] = result
+                    with patch.dict(os.environ, CI_RESULTS=json.dumps(needs)), self.assertRaises(ValueError):
+                        proof.attest(output)
+            for decision in [{}, dict(profile='filtered', passed='false'), dict(profile='docs', passed='false'),
+                             dict(profile='full', passed='true'), dict(profile='full')]:
+                needs = full_results()
+                needs['proof']['outputs'] = decision
                 with patch.dict(os.environ, CI_RESULTS=json.dumps(needs)), self.assertRaises(ValueError):
                     proof.attest(output)
 
