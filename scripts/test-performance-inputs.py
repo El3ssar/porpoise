@@ -114,6 +114,54 @@ class ProvenanceTests(unittest.TestCase):
             result = scope.decide('a' * 40, 'c' * 40, 'owner/repo', 99, api, budget, tree or same, evidence)
         return result, calls
 
+    def test_carried_job_needs_identical_completed_execution_on_previous_attempt(self):
+        retry = dict(run(), run_attempt=2, run_started_at='2026-11-02T00:10:00Z')
+        original = dict(jobs()['jobs'][0], run_attempt=1, runner_id=51, run_id=1, head_sha=retry['head_sha'],
+                        started_at='2026-11-02T00:01:00Z', completed_at='2026-11-02T00:06:00Z')
+        copied = dict(original, id=101, run_attempt=2)
+        def resolve(prior, current=copied):
+            def api(path):
+                self.assertTrue(path.endswith('/1/attempts/1/jobs?per_page=100'))
+                return dict(total_count=len(prior), jobs=prior)
+            return scope.measurement_origin(api, 'owner/repo', retry, current)
+        source, job = resolve([original])
+        self.assertEqual((source['run_attempt'], job['id']), (1, 100))
+        for prior in ([], [original, original], [dict(original, runner_id=52)], [dict(original, steps=[])],
+                      [dict(original, conclusion='failure')], [dict(original, head_sha='c' * 40)]):
+            with self.assertRaises(ValueError):
+                resolve(prior)
+        with self.assertRaises(ValueError):
+            resolve([original], dict(copied, conclusion='failure'))
+        for finish in [None, retry['run_started_at'], '2026-11-02T00:11:00Z']:
+            source, job = resolve([], dict(copied, completed_at=finish))
+            self.assertEqual((source['run_attempt'], job['id']), (2, 101))
+
+    def test_partial_retry_cannot_promote_old_pass_over_later_failure(self):
+        retry = dict(run(), run_attempt=2, run_started_at='2026-11-02T00:10:00Z')
+        original = dict(jobs()['jobs'][0], run_attempt=1, runner_id=51, run_id=1, head_sha=retry['head_sha'],
+                        started_at='2026-11-02T00:01:00Z', completed_at='2026-11-02T00:06:00Z')
+        later = dict(run(2), updated_at='2026-11-02T00:08:00Z', conclusion='failure')
+        def check(runs):
+            def api(path):
+                if '/workflows/' in path:
+                    return {'workflow_runs': runs}
+                if '/runs/3/' in path:
+                    return dict(total_count=0, jobs=[])
+                if '/runs/2/' in path:
+                    return jobs('failure', 'failure')
+                job = original if '/attempts/1/' in path else dict(original, id=101, run_attempt=2)
+                return dict(total_count=1, jobs=[job])
+            def report(api, repo, source, budget):
+                self.assertEqual(source['run_attempt'], 1)
+                return {}, {'launch': {'status': 'pass'}}
+            return scope.decide('a' * 40, 'b' * 40, 'owner/repo', 99, api, budget,
+                                lambda sha: dict(fingerprint='same', graph_known=True, external_symlink=False), report)
+        self.assertEqual(check([retry])['mode'], 'reuse')
+        self.assertEqual(check([later, retry])['mode'], 'blocked')
+        noop = dict(run(3), updated_at='2026-11-02T00:12:00Z')
+        self.assertEqual(check([noop, retry])['mode'], 'reuse')
+        self.assertEqual(check([noop, later, retry])['mode'], 'blocked')
+
     def test_real_successful_main_measurement_is_reused_even_if_other_ci_tests_failed(self):
         candidate = run(); candidate['conclusion'] = 'failure'
         result, _ = self.decide([candidate])
