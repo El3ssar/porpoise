@@ -81,27 +81,40 @@ python3 scripts/coverage.py --min 92
 
 ### CI and release validation
 
-CI checks the portable workflow, evidence, watchdog and budget-policy fixtures on Ubuntu before queuing macOS jobs.
-Ordinary PRs changing reviewed app inputs or individual test files get a cached debug build and relevant test
-suites, without coverage instrumentation or the separate shipping, UI-acceptance and strict benchmark jobs.
-Every fresh validation also runs the optimized filename benchmark on a separate runner. Full validation
-runs the isolated 2 GiB stream tests in their own job. Retry a failed scale job independently with the same
-inputs and thresholds after investigating the failure. Local isolated coverage runs include stream checks inline.
-Reviewed preview, folder and transfer UI paths have explicit suite groups; other app Swift changes run all app
-tests. Library, resource, support, package, CI-control, unknown, deleted and renamed paths require full checks.
-The selector validates the actual PR merge and reviewed package graph, and logs its selection. This first version
-is conservative: not every PR qualifies, and a cold debug build still takes time. Fast and covered build caches are
-separate. A fast PR success cannot create a full CI attestation.
+The **build-and-test** check reports which checks ran. Routine PRs target five minutes including queue
+time. Cold builds, runner availability and broader changes can take longer. CI never treats a timeout as a pass.
 
-Main, manual CI and conservative PR fallbacks cover the optimized shipping build, the **entire** instrumented test
-suite, UI acceptance and app performance. The test job runs BusyPool, MemoryBudget and ScannerStarvation serially in their own process before
-the ordinary suite, plus formatting, helper freshness and the combined logic-layer coverage gate (92%).
-`build-and-test` requires the selected tier's gates and fails if a required job fails or is cancelled. A fast pass
-explicitly reports that full validation remains for main. `ci/**` branches and manual CI dispatch support timing
-experiments without pushing main. For a nonpublishing release packaging probe, run
-`gh workflow run ci.yml --ref ci/<branch> -f release_benchmark=true` after its shipping job has populated the cache.
-This probe uses production compile flags, ad hoc signing and the DMG scan, with no release credentials.
-Pull requests always run CI so required checks are reported.
+| Change | Required checks |
+| --- | --- |
+| Documentation or website only, on reviewed paths | Workflow tests, local links, site assets and release headings |
+| Reviewed Swift files, including Android transfers and selected UI components | The checks above, formatting, tool and helper checks, relevant Swift suites and the optimized filename benchmark |
+| Changes to build inputs, CI, dependencies or unmapped libraries, and ambiguous diffs | Full validation, including UI acceptance, shipping build, performance comparisons and the optimized 2 GiB stream tests |
+
+CI examines the actual PR merge against its first parent. See `scripts/pr-test-scope.py` for the reviewed
+mappings. Other app edits run the entire app test target. Adding or removing paths from a mapping requires
+reviewing downstream consumers and the test inventory. Renames, deletions and package graph drift trigger
+full checks. Portable checks run in parallel with macOS jobs. The dependency review workflow runs separately.
+
+Selected builds reuse the instrumented compiler cache from successful full tests. On disposable runners,
+`scripts/test-pr-selected.sh` temporarily excludes unrelated test targets when the manifest and selector
+match the reviewed graph. It restores the manifest and never saves this partial build. Both optimized scale
+harnesses use separate compiler caches and always run their tests again. Retry a failed benchmark on the
+same inputs only after investigating the failure. Local isolated coverage runs include stream checks inline.
+
+Main and ordinary manual runs require full validation or matching full evidence. Full runs execute the
+entire suite, including a serial pass for process-wide and timing-sensitive tests, and enforce 92% combined
+logic-layer coverage. A documentation check, filtered PR or timing replay cannot certify a release.
+
+To measure a routine PR on GitHub, supply the full SHA of a two-parent merge already in the branch's
+history. The app, test and dependency inputs must still match that merge. The workflow applies the
+historical change selection to the current checkout and requires a filtered result. Measure from workflow
+creation through completion, including queue time. For a packaging probe, use a branch with a warm shipping
+cache. It uses production compile flags and ad hoc signing without release credentials.
+
+```sh
+gh workflow run ci.yml --ref <branch> -f routine_replay=<merge-sha>
+gh workflow run ci.yml --ref <branch> -f release_benchmark=true
+```
 
 Dependency review requires Settings → Advanced Security → Dependency Graph to be enabled on the repository.
 Without it, GitHub's comparison API returns 403 even with the correct read permission. Dependency changes must
@@ -144,6 +157,10 @@ python3 scripts/test-performance-budgets.py
 python3 scripts/test-performance-inputs.py
 python3 scripts/test-pr-test-scope.py
 python3 scripts/test-ci-profiles.py
+python3 scripts/test-pr-selected.py
+python3 scripts/test-scale-package.py
+python3 scripts/test-check-pr-docs.py
+python3 scripts/check-pr-docs.py
 ```
 
 The Python suites use synthetic fixtures and do not launch Porpoise. A filtered Swift run proves only its selected

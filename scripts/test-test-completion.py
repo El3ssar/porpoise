@@ -275,6 +275,19 @@ sys.exit(scenario.get('status', 0))
         self.assertIn('Test completion verified: 1 discovered tests', result.stdout)
         self.assertIn('Suite Buttons started.', result.stdout)
 
+    def test_filtered_pr_requires_every_arm_but_normal_filter_still_allows_alternatives(self):
+        pattern = r'^(AppTests\.Buttons[./]|AppTests\.Absent[./])'
+        scenario = {'output': run_output('Buttons', 1)}
+        env = {'PORPOISE_REQUIRE_PR_SUITES': '1'}
+        result = self.watchdog(scenario, arguments=('--filter', pattern), environment=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no discovered tests for required PR selector: AppTests', result.stderr)
+        self.assertIn('Absent', result.stderr)
+        result = self.watchdog(scenario, arguments=('--filter', pattern))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.watchdog(scenario, arguments=('--filter', r'^(AppTests\.|AppTests\.Buttons[./])'), environment=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_isolated_and_full_pass_are_both_checked(self):
         result = self.watchdog({'output': run_output('Buttons', 1)}, arguments=())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

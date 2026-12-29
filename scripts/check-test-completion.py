@@ -6,6 +6,7 @@ toolchains use one host; newer ones can use several, including multiple hosts fo
 one target. Associate completed runs with discovery's target names via their suites.
 """
 import argparse
+import os
 from collections import Counter, defaultdict
 from pathlib import Path
 import re
@@ -36,7 +37,17 @@ def selection(arguments):
     return [re.compile(value) for value in filters], [re.compile(value) for value in skips]
 
 
-def check(discovery, output, arguments=()):
+def pr_filter_arms(pattern):
+    """The selector emits a union of anchored target or suite prefixes."""
+    if not pattern.startswith('^(') or not pattern.endswith(')'):
+        return []
+    arms = pattern[2:-1].split('|')
+    if not all(re.fullmatch(r'[A-Za-z0-9_]+\\\.(?:[A-Za-z_][A-Za-z0-9_]*\[\./\])?', arm) for arm in arms):
+        return []
+    return arms
+
+
+def check(discovery, output, arguments=(), require_all=False):
     identifiers = set()
     suite_targets, test_targets, xctest_targets = defaultdict(set), defaultdict(set), defaultdict(set)
     expected = Counter()
@@ -66,6 +77,14 @@ def check(discovery, output, arguments=()):
         test_targets[test].add(target)
     if not expected:
         raise ValueError('discovery selected no tests; refusing an unverified test run')
+
+    if require_all:
+        arms = pr_filter_arms(filters[0].pattern) if len(filters) == 1 else []
+        if not arms:
+            raise ValueError('expected one selector-generated PR filter')
+        for arm in arms:
+            if not any(map(re.compile(arm).match, identifiers)):
+                raise ValueError(f'no discovered tests for required PR selector: {arm}')
 
     active = None
     xctest_active = None
@@ -151,7 +170,8 @@ def main():
     parser.add_argument('test_arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        tests, targets, hosts = check(args.discovery.read_text(), args.output.read_text(), args.test_arguments)
+        tests, targets, hosts = check(args.discovery.read_text(), args.output.read_text(), args.test_arguments,
+                                      require_all=os.environ.get('PORPOISE_REQUIRE_PR_SUITES') == '1')
     except (ValueError, StopIteration, re.error) as error:
         print(f'::error::Incomplete test run: {error}', file=sys.stderr)
         return 1

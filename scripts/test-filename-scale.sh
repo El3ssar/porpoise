@@ -3,11 +3,11 @@
 # Only copy the core module and the identical scale test, without app dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-work=$(mktemp -d "${TMPDIR:-/tmp}/porpoise-scale.XXXXXXXX")
-trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1])" "$work"' EXIT
+source scripts/scale-package.sh
+scale_prepare filename
 mkdir -p "$work/Sources" "$work/Tests/PorpoiseCoreTests"
-cp -R Sources/PorpoiseCore "$work/Sources/"
-cp Tests/PorpoiseCoreTests/FilenameScaleTests.swift "$work/Tests/PorpoiseCoreTests/"
+cp -pR Sources/PorpoiseCore "$work/Sources/"
+cp -p Tests/PorpoiseCoreTests/FilenameScaleTests.swift "$work/Tests/PorpoiseCoreTests/"
 cat > "$work/Package.swift" <<'SWIFT'
 // swift-tools-version:6.0
 import PackageDescription
@@ -22,6 +22,6 @@ let package = Package(
     swiftLanguageModes: [.v5]
 )
 SWIFT
-cd "$work"
-swift test -c release --no-parallel --filter FilenameScaleTests 2>&1 | tee results.log
+scale_run filename FilenameScaleTests
 grep -Eq 'Test compareFlatScan\(\) passed' results.log
+scale_save
