@@ -162,3 +162,118 @@ final class ADBProvider: RemoteProvider, RemoteTransferTargetChecking {
     }
 
 }
+
+extension ADBProvider {
+    /// A NUL cannot occur in a directory listing. Discard incomplete replies and let
+    /// the ordinary single-folder path report errors at the right point in traversal.
+    func listSiblings(_ folders: [URL]) throws -> [[FileItem]] {
+        let script = folders.map { "ls -la " + RemoteParsing.quote(path($0) + "/") + " && printf '\\000'" }
+            .joined(separator: " && ")
+        let data = try adb(["shell", script])
+        let parts = data.split(separator: 0, omittingEmptySubsequences: false)
+        guard parts.count == folders.count + 1, parts.last?.isEmpty == true else {
+            throw RemoteError.failed("Incomplete Android folder listing.")
+        }
+        return zip(parts, folders).map { part, folder in
+            RemoteParsing.parseLsLong(String(decoding: part, as: UTF8.self), folder: folder.appendingPathComponent("", isDirectory: true))
+        }
+    }
+
+    /// adb features reports the intersection supported by this host and device.
+    /// Older installations must continue to work without compression flags.
+    func pullOptions() -> [String] {
+        guard let data = try? adb(["features"]) else { return [] }
+        let features = Set(String(decoding: data, as: UTF8.self).split(whereSeparator: { $0.isWhitespace || $0 == "," }))
+        guard features.contains("sendrecv_v2") else { return [] }
+        if features.contains("sendrecv_v2_zstd") { return ["-z", "zstd"] }
+        if features.contains("sendrecv_v2_lz4") { return ["-z", "lz4"] }
+        return []
+    }
+
+    /// Check and publish a single staged upload in one shell round trip.
+    /// Recheck size before publication, and require explicit acknowledgement.
+    func publishLargeFile(_ staged: URL, to target: URL, size: Int64) throws -> Bool {
+        guard staged.exactFileName.utf8.elementsEqual(target.exactFileName.utf8) else {
+            throw RemoteError.failed("The staged Android filename changed.")
+        }
+        let reply = try shell(
+            """
+            f=\(q(staged))
+            t=\(q(target))
+            p=\(q(target.deletingLastPathComponent()))
+            [ -d "$p" ] && [ -r "$p" ] && [ -x "$p" ] || exit 1
+            [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -c %s "$f")" = \(size) ] || exit 1
+            if [ -e "$t" ] || [ -L "$t" ]; then printf exists
+            elif mv -n "$f" "$p/" && [ ! -e "$f" ]; then printf ok
+            fi
+            """)
+        if reply == "exists" { return false }
+        guard reply == "ok" else { throw RemoteError.failed("Could not confirm the uploaded file on the phone.") }
+        return true
+    }
+
+    func stageFiles(_ urls: [URL], into stage: URL, pullOptions: [String] = []) throws {
+        if stage.isFileURL {
+            _ = try adb(["pull"] + pullOptions + urls.map(path) + [stage.path])
+        } else {
+            _ = try adb(["push"] + urls.map(\.path) + [path(stage) + "/"])
+        }
+    }
+
+    /// One stat invocation for the entire batch. Names are arguments only. The
+    /// output must match every expected size, in order, before any rename.
+    private func verifyFiles(_ files: [FileItem], in stage: URL) throws -> String {
+        var script = "cd \(q(stage)) || exit 1\n"
+        script += "[ -r .. ] && [ -x .. ] || exit 1\n"
+        var operands = [String]()
+        for file in files {
+            try RemoteFS.checkName(file.name)
+            let operand = "./" + RemoteParsing.quote(file.name)
+            operands.append(operand)
+            script += "[ -f \(operand) ] && [ ! -L \(operand) ] || break_batch\n"
+        }
+        let sizes = files.map { String($0.size) }.joined(separator: "\n")
+        script += "sizes=$(stat -c %s \(operands.joined(separator: " "))) || break_batch\n"
+        script += "[ \"$sizes\" = '\(sizes)' ] || break_batch\n"
+        return "break_batch() { printf .; exit 0; }\n" + script
+    }
+
+    func publishFolder(_ files: [FileItem], from stage: URL, to target: URL) throws -> Bool {
+        var script = try verifyFiles(files, in: stage)
+        script += """
+            cd .. || exit 1
+            f=\(q(stage))
+            t=\(q(target))
+            [ ! -e "$t" ] && [ ! -L "$t" ] || break_batch
+            mv -nT "$f" "$t" && [ ! -e "$f" ] || break_batch
+            printf 1.
+            """
+        switch try shell(script) {
+        case "1.": return true
+        case ".": return false
+        default: throw RemoteError.failed("Could not confirm folder delivery to the phone.")
+        }
+    }
+
+    /// The private stage is a direct child of the destination. Never overwrite a
+    /// late arrival or move into a directory. Only acknowledge a contiguous prefix.
+    func publishFiles(_ files: [FileItem], from stage: URL) throws -> Int {
+        var script = try verifyFiles(files, in: stage)
+        for file in files {
+            let name = RemoteParsing.quote(file.name)
+            script += """
+                f=./\(name)
+                t=../\(name)
+                [ ! -e "$t" ] && [ ! -L "$t" ] || break_batch
+                mv -nT "$f" "$t" && [ ! -e "$f" ] || break_batch
+                printf 1
+
+                """
+        }
+        let reply = try shell(script + "printf .")
+        guard reply.last == ".", reply.dropLast().allSatisfy({ $0 == "1" }), reply.count <= files.count + 1 else {
+            throw RemoteError.failed("Could not confirm which files reached the phone.")
+        }
+        return reply.count - 1
+    }
+}

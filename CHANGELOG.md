@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.2
+
+- Copy folders and groups of small files faster between your Mac and Android phone. Porpoise now reads folder listings and transfers files in batches.
+- Porpoise can copy two large files at once and compress downloads on supported phones. Speed gains depend on the files and USB connection.
+- Porpoise checks the size of large files before putting them in place. If the phone disconnects before confirming a batch, check the destination before retrying.
+
+**Before updating**, eject and disconnect external drives. The installer requires administrator approval. The NTFS and ext4 drivers are unchanged. Keep backups and eject drives before unplugging them. Sync errors can cause lost saves.
+
 ## 0.21.1
 
 - Routine updates no longer open Drive Setup just because no test drive is connected. You can still open it from **Tools → Automatic Drive Mounting…**.
