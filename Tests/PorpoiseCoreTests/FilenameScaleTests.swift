@@ -66,14 +66,47 @@ struct FilenameScaleTests {
     @Test func compareFlatScan() throws { try exerciseScale(measure: true) }
     #endif
 
+    /// Block the two implementations together to keep scheduling changes
+    /// local to each comparison. ABBA, BAAB balance both order and position.
+    /// Each ratio uses both measurements of each builder. Express the median
+    /// ratio in milliseconds at the median reference cost for the sum gate.
+    private func pairedTiming(_ candidate: [Double], _ baseline: [Double]) -> (normalized: Double, reference: Double) {
+        precondition(candidate.count == baseline.count && !candidate.isEmpty)
+        if candidate.count == 1 { return (candidate[0], baseline[0]) }  // Debug correctness run.
+        precondition(candidate.count.isMultiple(of: 4))
+        precondition(baseline.allSatisfy { $0.isFinite && $0 > 0 } && candidate.allSatisfy { $0.isFinite && $0 >= 0 })
+        let blocks = stride(from: 0, to: candidate.count, by: 2)
+        let ratios = blocks.map { i in
+            (candidate[i] + candidate[i + 1]) / (baseline[i] + baseline[i + 1])
+        }.sorted()
+        let references = blocks.map { i in (baseline[i] + baseline[i + 1]) / 2 }.sorted()
+        let mid = ratios.count / 2
+        let reference = (references[mid - 1] + references[mid]) / 2
+        let ratio = (ratios[mid - 1] + ratios[mid]) / 2
+        return (ratio * reference, reference)
+    }
+
+    @Test func pairedTimingPreservesSustainedRegressions() {
+        // Block times vary tenfold. A steady 12% slowdown must still fail the 10% limit.
+        let baseline = [10.0, 10, 100, 100, 10, 10, 100, 100]
+        let slow = pairedTiming(baseline.map { $0 * 1.12 }, baseline)
+        #expect(slow.normalized > slow.reference * 1.10)
+        #expect(slow.reference == 55)
+        // Each candidate runs once first and once second within a block.
+        let reversed = pairedTiming([9, 11, 110, 90], [11, 9, 90, 110])
+        #expect(reversed.normalized == reversed.reference)
+    }
+
     private func exerciseScale(measure: Bool) throws {
-        // A seven-pair sample can put a different scheduling burst at the
-        // median of each builder. Warm both execution orders before measuring
-        // a fixed set of pairs, regardless of the timings observed.
+        // Always run the full, predetermined sample. No outlier removal or retries.
         let warmupPairs = measure ? 2 : 0
-        let buildTrials = measure ? 21 : 1
+        let buildTrials = measure ? 24 : 1
         let loadTrials = measure ? 7 : 1
-        let queryTrials = measure ? 21 : 1
+        let queryTrials = measure ? 24 : 1
+        func order(_ trial: Int) -> [Bool] {
+            let baselineFirst = (trial & 3) == 0 || (trial & 3) == 3
+            return [baselineFirst, !baselineFirst]
+        }
         for count in [100_000, 1_000_000] {
             for (slots, mix) in [(99, "duplicate-heavy"), (40, "mixed-40pct"), (1, "mostly-unique")] {
                 let label = "M5 entries=\(count) mix=\(mix)"
@@ -81,7 +114,7 @@ struct FilenameScaleTests {
                 var builds = [Double](), flatBuilds = [Double]()
                 var buildPeak = 0, baselinePeak = 0
                 for trial in -warmupPairs..<buildTrials {
-                    for baseline in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
+                    for baseline in order(trial) {
                         if baseline {
                             let (built, ms) = timed { build(count, repeatSlots: slots, into: FlatIndex.self) }
                             if trial >= 0 { flatBuilds.append(ms) }
@@ -95,7 +128,7 @@ struct FilenameScaleTests {
                         }
                     }
                 }
-                let buildMs = builds.sorted()[buildTrials / 2], flatBuild = flatBuilds.sorted()[buildTrials / 2]
+                let (buildMs, flatBuild) = pairedTiming(builds, flatBuilds)
                 let bytes = index.encoded(), flatBytes = flat.encodedSize
                 var loads = [Double]()
                 for _ in 0..<loadTrials {
@@ -117,12 +150,14 @@ struct FilenameScaleTests {
                     #expect(bytes.count == flatBytes)
                 }
                 print(
-                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[loadTrials / 2]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak) buildPairs=\(buildTrials) warmupPairs=\(warmupPairs)"
+                    "\(label) distinctStored=\(index.foldedStarts.count) buildPairedMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[loadTrials / 2]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak) buildPairs=\(buildTrials) warmupPairs=\(warmupPairs)"
                 )
 
                 // Alternate order. Allow 10% build/single-query jitter, with a
                 // 15 microsecond scheduling floor for short parallel scans.
-                if measure { #expect(buildMs <= flatBuild * 1.10, "\(label) build regression") }
+                if measure {
+                    #expect(buildMs <= flatBuild * 1.10, "\(label) build regression. Samples (ms) \(builds) vs \(flatBuilds)")
+                }
 
                 // Compute truth from row positions alone, without consulting either index.
                 let sparse = Array(stride(from: 2, to: count, by: 100))
@@ -144,31 +179,33 @@ struct FilenameScaleTests {
                     #expect(restored.search(query, limit: .max) == truth)
                     var times = [Double](), flatTimes = [Double]()
                     var searchPeak = 0, flatPeak = 0
-                    for trial in 0..<queryTrials {
-                        for baseline in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
+                    for trial in -warmupPairs..<queryTrials {
+                        for baseline in order(trial) {
                             let (hits, ms) = timed {
                                 baseline ? flat.search(query, limit: .max) : index.search(query, limit: .max)
                             }
                             if baseline {
-                                flatTimes.append(ms)
+                                if trial >= 0 { flatTimes.append(ms) }
                                 flatPeak = peakRSS()
                             } else {
-                                times.append(ms)
+                                if trial >= 0 { times.append(ms) }
                                 searchPeak = peakRSS()
                             }
                             #expect(hits == truth)
                         }
                     }
-                    let median = times.sorted()[queryTrials / 2], reference = flatTimes.sorted()[queryTrials / 2]
+                    let (paired, reference) = pairedTiming(times, flatTimes)
                     print(
-                        "\(label) query=\(text) hits=\(truth.count) medianMs=\(median) baselineMedianMs=\(reference) searchProcessPeakRSSBytes=\(searchPeak) baselineSearchProcessPeakRSSBytes=\(flatPeak)"
+                        "\(label) query=\(text) hits=\(truth.count) pairedMs=\(paired) baselineMedianMs=\(reference) searchProcessPeakRSSBytes=\(searchPeak) baselineSearchProcessPeakRSSBytes=\(flatPeak)"
                     )
                     guard measure else { continue }
-                    #expect(median <= reference + max(0.015, reference * 0.10), "\(label) query regression for \(text)")
-                    total += median
+                    #expect(
+                        paired <= reference + max(0.015, reference * 0.10),
+                        "\(label) query regression for \(text). Samples (ms) \(times) vs \(flatTimes)")
+                    total += paired
                     baselineTotal += reference
                     if shared && text == multiTerm {
-                        #expect(median < reference, "\(label) expected faster shared matching")
+                        #expect(paired < reference, "\(label) expected faster shared matching")
                     }
                 }
                 // Require a material overall win for each shared workload.

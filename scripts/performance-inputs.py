@@ -114,6 +114,40 @@ def run_order(run):
     return max(times), unresolved
 
 
+def measurement_origin(api, repository, run, job):
+    """Partial reruns copy successful jobs with new IDs but retain the original artifact names."""
+    fields = ('run_id', 'head_sha', 'runner_id', 'started_at', 'completed_at', 'status', 'conclusion', 'steps')
+    while run['run_attempt'] > 1:
+        start = run.get('run_started_at')
+        finish = job.get('completed_at')
+        if not start or not finish or finish >= start:
+            break  # New measurement or ambiguous timing. Require this attempt's own report.
+        if (job.get('run_id') != run['id'] or job.get('head_sha') != run['head_sha']
+                or job.get('run_attempt') != run['run_attempt'] or not job.get('runner_id')
+                or job.get('status') != 'completed' or job.get('conclusion') != 'success'
+                or not job.get('started_at') or not run['created_at'] <= job['started_at'] <= finish):
+            raise ValueError('Unverified carried performance job')
+        attempt = run['run_attempt'] - 1
+        path = f'repos/{repository}/actions/runs/{run["id"]}/attempts/{attempt}'
+        previous = api(path + '/jobs?per_page=100')
+        matches = [row for row in previous['jobs'] if row.get('name') == COMPARE_JOB]
+        if (previous['total_count'] != len(previous['jobs']) or len(matches) != 1
+                or matches[0].get('run_attempt') != attempt
+                or any(matches[0].get(key) != job[key] for key in fields)):
+            raise ValueError('Ambiguous carried performance job')
+        job = matches[0]
+        if attempt == 1:
+            return dict(run, run_attempt=1), job
+        prior = api(path)
+        run_order(prior)
+        if (prior['id'] != run['id'] or prior['head_sha'] != run['head_sha']
+                or prior['run_attempt'] != attempt or not prior.get('run_started_at')
+                or prior['run_started_at'] >= start):
+            raise ValueError('Invalid performance attempt history')
+        run = prior
+    return run, job
+
+
 def decide(base, candidate, repository, caller, api, budget, tree=inputs, load_report=report_for):
     before, after = tree(base), tree(candidate)
     result = dict(schema=1, base=base, candidate=candidate, effective_base=base,
@@ -129,7 +163,7 @@ def decide(base, candidate, repository, caller, api, budget, tree=inputs, load_r
                 and run.get('head_branch') == 'main' and run.get('head_repository', {}).get('full_name') == repository]
         runs.sort(key=run_order, reverse=True)
         probed = 0
-        for run in runs:
+        for index, run in enumerate(runs):
             sha = run.get('head_sha')
             if (run.get('id') == caller or run.get('event') != 'push' or run.get('head_branch') != 'main'
                     or run.get('head_repository', {}).get('full_name') != repository):
@@ -169,6 +203,16 @@ def decide(base, candidate, repository, caller, api, budget, tree=inputs, load_r
                 if job.get('conclusion') != 'success' or len(recorded) != 1:
                     raise ValueError('Unresolved matching main performance job')
                 continue  # Explicit evidence-only job cannot mint a new measured proof.
+            attempt = run['run_attempt']
+            run, job = measurement_origin(api, repository, run, job)
+            if run['run_attempt'] != attempt:
+                # A partial retry can move old measurements ahead of a later regression.
+                # Reject overlapping or newer matching runs instead of assuming precedence.
+                measured = datetime.strptime(job['started_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+                # Earlier matching runs in this list were already verified as evidence-only.
+                if any(run_order(other)[0] >= measured.timestamp()
+                       and tree(other['head_sha'])['fingerprint'] == after['fingerprint'] for other in runs[index + 1:]):
+                    raise ValueError('Conflicting main evidence after carried performance measurement')
             report, evaluation = load_report(api, repository, run, budget)
             origin = dict(run=run['id'], attempt=run['run_attempt'], commit=sha,
                           url=run['html_url'], job=job['id'])
