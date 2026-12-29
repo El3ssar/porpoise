@@ -100,6 +100,15 @@ class ProfileTests(unittest.TestCase):
             body = CI.split('  ' + job + ':\n', 1)[1].split('    runs-on:', 1)[0]
             self.assertIn("needs.proof.outputs.profile != 'docs'", body)
 
+    def test_non_ui_suites_still_require_the_main_app_to_build(self):
+        self.assertIn("steps.scope.outputs.mode == 'filtered' && !contains(steps.scope.outputs.filter, 'PorpoiseAppTests')", CI)
+        self.assertIn("PORPOISE_SEPARATE_APP_BUILD: ${{ needs.proof.outputs.separate_app == 'true' && '1' || '0' }}", step(CI, 'Tests'))
+        tooling = CI.split('  tooling:\n', 1)[1].split('  filename-scale:\n', 1)[0]
+        build = step(tooling, 'Compile the main app in parallel with non-UI tests')
+        self.assertIn("if: needs.proof.outputs.separate_app == 'true'", build)
+        self.assertIn('--product Porpoise', build)
+        self.assertNotIn('actions/cache/save', tooling)
+
     def test_fast_checks_cannot_attest_or_publish(self):
         for name in ['Attest the tested source tree', 'Retain trusted CI evidence']:
             self.assertIn("if: needs.proof.outputs.passed != 'true' && needs.proof.outputs.profile == 'full'", step(CI, name))
@@ -122,7 +131,8 @@ class ProfileTests(unittest.TestCase):
         for workflow, jobs in zip(workflows, [3, 1, 1]):
             self.assertNotIn('git-restore-mtime-action', workflow)
             self.assertNotIn('spm-v2-', workflow)
-            self.assertEqual(workflow.count('cache-source-times.py restore'), jobs)
+            # The parallel app compile reads the full test cache without writing it.
+            self.assertEqual(workflow.count('cache-source-times.py restore'), jobs + int(workflow == CI))
             self.assertEqual(workflow.count('cache-source-times.py save'), jobs)
             # Every .build restore must verify sources immediately after its cache settings.
             for block in workflow.split('          restore-keys: spm-v3-')[1:]:

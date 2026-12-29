@@ -67,7 +67,12 @@ struct FilenameScaleTests {
     #endif
 
     private func exerciseScale(measure: Bool) throws {
-        let buildTrials = measure ? 7 : 1
+        // A seven-pair sample can put a different scheduling burst at the
+        // median of each builder. Warm both execution orders before measuring
+        // a fixed set of pairs, regardless of the timings observed.
+        let warmupPairs = measure ? 2 : 0
+        let buildTrials = measure ? 21 : 1
+        let loadTrials = measure ? 7 : 1
         let queryTrials = measure ? 21 : 1
         for count in [100_000, 1_000_000] {
             for (slots, mix) in [(99, "duplicate-heavy"), (40, "mixed-40pct"), (1, "mostly-unique")] {
@@ -75,16 +80,16 @@ struct FilenameScaleTests {
                 var flat = FlatIndex(), index = NameIndex()
                 var builds = [Double](), flatBuilds = [Double]()
                 var buildPeak = 0, baselinePeak = 0
-                for trial in 0..<buildTrials {
+                for trial in -warmupPairs..<buildTrials {
                     for baseline in [trial.isMultiple(of: 2), !trial.isMultiple(of: 2)] {
                         if baseline {
                             let (built, ms) = timed { build(count, repeatSlots: slots, into: FlatIndex.self) }
-                            flatBuilds.append(ms)
+                            if trial >= 0 { flatBuilds.append(ms) }
                             flat = built
                             baselinePeak = peakRSS()
                         } else {
                             let (built, ms) = timed { build(count, repeatSlots: slots, into: NameIndex.self) }
-                            builds.append(ms)
+                            if trial >= 0 { builds.append(ms) }
                             index = built
                             buildPeak = peakRSS()
                         }
@@ -93,7 +98,7 @@ struct FilenameScaleTests {
                 let buildMs = builds.sorted()[buildTrials / 2], flatBuild = flatBuilds.sorted()[buildTrials / 2]
                 let bytes = index.encoded(), flatBytes = flat.encodedSize
                 var loads = [Double]()
-                for _ in 0..<buildTrials {
+                for _ in 0..<loadTrials {
                     let (snapshot, ms) = try timed { try NameIndex(encoded: bytes) }
                     #expect(snapshot.count == count)
                     loads.append(ms)
@@ -112,7 +117,7 @@ struct FilenameScaleTests {
                     #expect(bytes.count == flatBytes)
                 }
                 print(
-                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[buildTrials / 2]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak)"
+                    "\(label) distinctStored=\(index.foldedStarts.count) buildMedianMs=\(buildMs) baselineBuildMedianMs=\(flatBuild) loadMedianMs=\(loads.sorted()[loadTrials / 2]) loadTargetMsAt1M=10 storageBytes=\(index.storageBytes) baselineStorageBytes=\(flat.storageBytes) capacityBytes=\(index.filenameCapacityBytes) baselineCapacityBytes=\(flat.filenameCapacityBytes) encodedBytes=\(bytes.count) baselineEncodedBytes=\(flatBytes) buildProcessPeakRSSBytes=\(buildPeak) baselineBuildProcessPeakRSSBytes=\(baselinePeak) buildPairs=\(buildTrials) warmupPairs=\(warmupPairs)"
                 )
 
                 // Alternate order. Allow 10% build/single-query jitter, with a

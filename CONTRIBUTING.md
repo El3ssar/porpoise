@@ -95,21 +95,26 @@ mappings. Other app edits run the entire app test target. Adding or removing pat
 reviewing downstream consumers and the test inventory. Renames, deletions and package graph drift trigger
 full checks. Portable checks run in parallel with macOS jobs. The dependency review workflow runs separately.
 
-Selected builds reuse the instrumented compiler cache from successful full tests. On disposable runners,
-`scripts/test-pr-selected.sh` temporarily excludes unrelated test targets when the manifest and selector
-match the reviewed graph. It restores the manifest and never saves this partial build. Both optimized scale
-harnesses use separate compiler caches and always run their tests again. Retry a failed benchmark on the
-same inputs only after investigating the failure. Local isolated coverage runs include stream checks inline.
+Selected builds reuse the instrumented compiler cache from successful full tests. On disposable
+runners, `scripts/test-pr-selected.sh` temporarily excludes unrelated test targets when the manifest
+and selector match the reviewed graph. For Core and Services it keeps the mapped suites, shared
+fixtures and potential extensions. App tests stay together. For non-UI selections the required
+tooling job builds the app alongside the tests. CI restores the manifest and never saves a partial build.
+
+Both optimized scale harnesses use separate compiler caches and always run their tests again.
+Retry a failed benchmark on the same inputs only after investigating the failure. Local isolated
+coverage runs include stream checks inline.
 
 Main and ordinary manual runs require full validation or matching full evidence. Full runs execute the
 entire suite, including a serial pass for process-wide and timing-sensitive tests, and enforce 92% combined
 logic-layer coverage. A documentation check, filtered PR or timing replay cannot certify a release.
 
 To measure a routine PR on GitHub, supply the full SHA of a two-parent merge already in the branch's
-history. The app, test and dependency inputs must still match that merge. The workflow applies the
-historical change selection to the current checkout and requires a filtered result. Measure from workflow
-creation through completion, including queue time. For a packaging probe, use a branch with a warm shipping
-cache. It uses production compile flags and ad hoc signing without release credentials.
+history. The app and dependency inputs must still match that merge. Tests must match too, except for
+the separately run filename benchmark. The workflow applies the historical change selection to the
+current checkout and requires a filtered result. Measure from workflow creation through completion,
+including queue time. For a packaging probe, use a branch with a warm shipping cache. It uses
+production compile flags and ad hoc signing without release credentials.
 
 ```sh
 gh workflow run ci.yml --ref <branch> -f routine_replay=<merge-sha>

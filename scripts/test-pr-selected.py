@@ -49,7 +49,7 @@ exit "${EXIT_STATUS:-0}"
     def invoke(self, pattern=FILTER, expected=0, **changes):
         env = dict(os.environ, GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted',
                    RUNNER_OS='macOS', GITHUB_WORKSPACE=str(self.root), GITHUB_EVENT_NAME='pull_request',
-                   PORPOISE_ROUTINE_REPLAY='', INTERRUPT='', EXIT_STATUS='0')
+                   PORPOISE_ROUTINE_REPLAY='', PORPOISE_SEPARATE_APP_BUILD='', INTERRUPT='', EXIT_STATUS='0')
         env.update(changes)
         observed = self.root / 'observed'
         observed.unlink(missing_ok=True)
@@ -71,6 +71,35 @@ exit "${EXIT_STATUS:-0}"
         self.assertEqual(self.invoke(), expected)
         self.assertEqual(self.invoke(EXIT_STATUS='7', expected=7), expected)
         self.assertEqual(self.invoke(INTERRUPT='yes', expected=143), expected)
+
+    def test_only_omit_app_when_explicit_and_unneeded(self):
+        flag = dict(PORPOISE_SEPARATE_APP_BUILD='1')
+        drop = b'package.products.removeAll { $0.name == "Porpoise" }'
+        self.assertNotIn(drop, self.invoke())
+        self.assertNotIn(drop, self.invoke(r'^(PorpoiseAppTests\.)', **flag))
+        projected = self.invoke(**flag)
+        self.assertIn(drop, projected)
+        self.assertIn(b'package.targets.removeAll { $0.name == "Porpoise" }', projected)
+        self.assertNotIn(b'PorpoiseCLI', projected[len(self.manifest.read_bytes()):])
+
+    def test_omit_only_unrelated_sources_and_keep_all_extensions(self):
+        targets = ['PorpoiseServicesTests', 'PorpoiseCoreTests']
+        for target in targets:
+            folder = self.root / 'Tests' / target
+            shutil.copytree(HERE.parent / 'Tests' / target, folder)
+            (folder / 'Spare.swift').write_text('struct Spare {}')
+            (folder / 'Extension.swift').write_text('extension /* split */\nAlias { @Test func more() {} }')
+        before = len(self.manifest.read_bytes())
+        result = self.invoke()[before:]
+        self.assertEqual(result.count(b'.exclude +='), 2)
+        self.assertEqual(result.count(b'"Spare.swift"'), 2)
+        for file in ('Extension', 'RemoteParsingTests', 'AndroidBatchTests', 'DriveMutationTests', 'OneDriveParityTests',
+                     'MemoryBudgetTests', 'DriveOfflineTests', 'ConnectedOutageTests'):
+            self.assertNotIn(('"' + file + '.swift"').encode(), result)
+        for pattern in [r'^(PorpoiseServicesTests\.)', r'^(PorpoiseServicesTests\.Unmapped[./])']:
+            self.assertNotIn(b'.exclude +=', self.invoke(pattern)[before:])
+        (self.root / 'Tests/PorpoiseServicesTests/DriveMutationTests.swift').unlink()
+        self.assertNotIn(b'PorpoiseServicesTests" }!.exclude', self.invoke()[before:])
 
     def test_replay_needs_explicit_opt_in(self):
         self.assertIsNone(self.invoke(expected=2, GITHUB_EVENT_NAME='workflow_dispatch'))

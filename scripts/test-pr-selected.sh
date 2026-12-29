@@ -1,7 +1,8 @@
 #!/bin/bash
 # CI-only: SwiftPM on Xcode 26 links all test targets into one bundle even
-# with --filter. Keep every production target (including recovery probes)
-# and every source in selected test targets. Never save this partial cache.
+# with --filter. Keep recovery probes and all selected App test sources.
+# Only omit the app executable if a separate required job builds it.
+# Never save this partial cache.
 set -euo pipefail
 [[ $# == 1 && -n "$1" ]] || { echo 'Expected a non-empty PR filter' >&2; exit 2; }
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == macOS &&
@@ -13,7 +14,7 @@ set -euo pipefail
 # Only the exact selector grammar can prove an entire target irrelevant.
 # A different graph or filter gets a normal all-product build instead.
 projection=$(python3 - "$1" <<'PY'
-import json, runpy, subprocess, sys
+import json, os, re, runpy, subprocess, sys
 from pathlib import Path
 
 scope = runpy.run_path("scripts/pr-test-scope.py")
@@ -39,6 +40,34 @@ if any(text.count('"' + target + '"') != 1 for target in targets):
     sys.exit(0)
 if selected != targets:
     print('package.targets.removeAll { $0.type == .test && !' + json.dumps(sorted(selected)) + '.contains($0.name) }')
+if 'PorpoiseAppTests' not in selected and os.environ.get('PORPOISE_SEPARATE_APP_BUILD') == '1':
+    print('package.products.removeAll { $0.name == "Porpoise" }')
+    print('package.targets.removeAll { $0.name == "Porpoise" }')
+
+# Compile the union of reviewed suites, their fixture providers, and *all*
+# files that could declare an extension, including through a typealias.
+# New dependencies must compile. Each selected arm must still be discovered.
+helpers = {
+    'PorpoiseCoreTests': set(),
+    'PorpoiseServicesTests': {'DriveMutationTests.swift', 'OneDriveParityTests.swift',
+                              'MemoryBudgetTests.swift', 'DriveOfflineTests.swift', 'ConnectedOutageTests.swift'},
+}
+for target in sorted(selected & helpers.keys()):
+    suites = {name for owner, name in scope['REVIEWED'] if owner == target}
+    allowed = {target + r'\.' + name + '[./]' for name in suites}
+    if any(arm.startswith(target + r'\.') and arm not in allowed for arm in arms):
+        continue  # whole-target or unreviewed selector
+    folder = Path('Tests', target)
+    files = set(folder.rglob('*.swift'))
+    if any(path.parent != folder or path.is_symlink() or not re.fullmatch(r'[A-Za-z0-9_+.-]+\.swift', path.name)
+           for path in files):
+        continue
+    keep = {Path(scope['suite_file'](target, name)) for name in suites}
+    keep.update(folder / name for name in helpers[target])
+    if not keep <= files:
+        continue
+    exclude = sorted(path.name for path in files - keep if b'extension' not in path.read_bytes())
+    print(f'package.targets.first {{ $0.name == "{target}" }}!.exclude += {json.dumps(exclude)}')
 PY
 )
 if [[ -n "$projection" ]]; then
@@ -55,6 +84,6 @@ if [[ -n "$projection" ]]; then
     # Same-volume rename preserves the original mode and nanosecond mtime.
     mv Package.swift "$work/original"
     mv "$work/selected" Package.swift
-    echo "Filtered test products: $projection"
+    echo "Filtered test products: ${projection%%$'\n'*}"
 fi
 PORPOISE_REQUIRE_PR_SUITES=1 scripts/test-with-watchdog.sh --enable-code-coverage --filter "$1"
