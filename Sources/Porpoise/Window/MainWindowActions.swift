@@ -194,7 +194,34 @@ extension MainWindowController {
         let unknown = FileOperationsController.shared.restore(selectedURLs, window: window)
         view.reload()
         guard !unknown.isEmpty else { return }
-        // Items trashed by other apps: ask where to put them.
+        Task { [weak self] in
+            let suggestions = await Task.detached(priority: .userInitiated) { FinderPutBack.suggestions(for: unknown) }.value
+            self?.reviewPutBack(unknown, suggestions)
+        }
+    }
+
+    private func reviewPutBack(_ urls: [URL], _ suggestions: [URL: FinderPutBack.Suggestion]) {
+        guard let window else { return }
+        let found = Array(urls.filter { suggestions[$0] != nil }.prefix(8))
+        guard !found.isEmpty else { chooseRestoreFolder(urls); return }
+        let prompt = NSAlert()
+        prompt.messageText = found.count == 1 ? "Restore to Finder’s original location?" : "Restore to Finder’s original locations?"
+        prompt.informativeText = found.compactMap { suggestions[$0]?.destination.path }.joined(separator: "\n")
+        prompt.addButton(withTitle: "Restore")
+        prompt.addButton(withTitle: "Choose Folder…")
+        prompt.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        prompt.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            if response == .alertSecondButtonReturn { self.chooseRestoreFolder(urls); return }
+            guard response == .alertFirstButtonReturn else { return }
+            let changed = FileOperationsController.shared.restore(found, window: window, approved: suggestions)
+            self.view.reload()
+            let remaining = urls.filter { !found.contains($0) } + changed
+            if !remaining.isEmpty { self.reviewPutBack(remaining, suggestions.filter { !found.contains($0.key) }) }
+        }
+    }
+
+    private func chooseRestoreFolder(_ unknown: [URL]) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false

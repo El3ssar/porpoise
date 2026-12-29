@@ -84,6 +84,47 @@ receipt_status=$2
             job.write_bytes(b"other service")
             self.assertEqual(check(), 7)
 
+    def test_setup_mode(self):
+        # Exercise the actual pre/post branches without access to system jobs or applications.
+        cases = SOURCE[SOURCE.index('case "${0##*/}" in'):SOURCE.index("    remove-porpoise)")]
+        script = """
+set -eu
+upgrade=./upgrade
+helper=./helper
+setup=./setup
+id=test
+app=app
+files=(app)
+legacy_present() { return 1; }
+pkgutil() { return 0; }
+verify() { return "$verification"; }
+stop() { :; }
+stop_legacy() { :; }
+retire_legacy() { :; }
+installed() { [[ $0 == postinstall ]]; }
+stat() { echo 501; }
+launchctl() { if [[ $1 == asuser ]]; then echo "${@: -1}"; fi; }
+""" + cases.replace('/Applications/', './') + "esac"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "helper").mkdir()
+            def hook(name, verified=True):
+                return subprocess.run(["/bin/bash", "-c", script, name, "", "", "/"],
+                                      cwd=root, env={"verification": "0" if verified else "1"},
+                                      text=True, capture_output=True)
+            marker = root / "upgrade"
+            marker.mkdir()
+            self.assertEqual(hook("preinstall").returncode, 0)
+            self.assertEqual(hook("postinstall").stdout.strip(), "--initialize-provider")
+            (root / "helper/owner").touch()
+            self.assertNotEqual(hook("preinstall", False).returncode, 0)
+            self.assertFalse(marker.exists())
+            self.assertEqual(hook("preinstall").returncode, 0)
+            self.assertTrue(marker.exists())
+            self.assertEqual(hook("preinstall").returncode, 0)
+            self.assertEqual(hook("postinstall").stdout.strip(), "--upgrade")
+            self.assertFalse(marker.exists())
+
     def test_mount_listing(self):
         fn = SOURCE[SOURCE.index("disconnected()"):SOURCE.index("\ndisconnected\n")]
         for listing, expected in [('echo root', 0), ('return 1', 2), ('echo ""', 2),

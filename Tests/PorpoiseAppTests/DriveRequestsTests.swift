@@ -1,11 +1,11 @@
 import DiskArbitration
 import Foundation
-import PorpoiseServices
 import PorpoiseServicesTestSupport
 import ServiceManagement
 import Testing
 
 @testable import Porpoise
+@testable import PorpoiseServices
 
 struct DriveRequestsTests {
     @MainActor @Test(.isolatedSettings) func loginStartsDrivesWithoutBrowser() {
@@ -188,5 +188,40 @@ struct DriveRequestsTests {
         #expect(changes == [true] && login.isRegistered)
         await login.setEnabled(false)
         #expect(changes == [true, false] && !login.isRegistered && !Settings.shared.desktopModeEnabled)
+    }
+}
+
+extension DriveRequestsTests {
+    @MainActor @Test func networkEjectRespectsQueuedAndActiveTransfers() {
+        let root = URL(fileURLWithPath: "/Volumes/Team", isDirectory: true)
+        let upload = Activity(kind: .copy, sources: [], destination: root, job: nil)
+        let download = Activity(kind: .move, sources: [root.appendingPathComponent("notes")], destination: nil, job: nil)
+        #expect(VirtualMount.hasPendingWork(root.path, in: [upload]))
+        upload.state = .completed
+        download.state = .waiting
+        #expect(!VirtualMount.hasPendingWork(root.path, in: [upload]))
+        #expect(VirtualMount.hasPendingWork(root.path, in: [download]))
+        #expect(!VirtualMount.hasPendingWork("/Volumes/Tea", in: [download]))
+        download.state = .cancelled
+        #expect(!VirtualMount.hasPendingWork(root.path, in: [download]))
+    }
+
+    @Test func serviceManagedEjectChecksTheResultWithoutRetryingTheCommand() throws {
+        let mount = VirtualMount.Identity(first: 1, second: 2, source: "remote")
+        let current = VirtualMount.present(mount)
+        let other = VirtualMount.present(.init(first: 1, second: 3, source: "remote"))
+        var requests = 0
+        func run(_ states: [VirtualMount]) throws {
+            var samples = states
+            try VirtualMount.detach(mount, read: { samples.isEmpty ? current : samples.removeFirst() }, wait: {}) { requests += 1 }
+        }
+        #expect(throws: VirtualMount.Failure.changed) { try run([other]) }
+        #expect(requests == 0)
+        try run([current, current, .absent, .absent])
+        #expect(throws: VirtualMount.Failure.changed) { try run([current, .absent, current]) }
+        #expect(throws: VirtualMount.Failure.changed) { try run([current, other]) }
+        #expect(throws: VirtualMount.Failure.unavailable) { try run([current, .unknown]) }
+        #expect(throws: VirtualMount.Failure.stillMounted) { try run([current]) }
+        #expect(requests == 5)
     }
 }

@@ -57,7 +57,7 @@ public struct ReviewedTrash {
 
     /// Moving to Trash changes the name and ctime. The underlying object must
     /// retain its volume, inode, birth timestamp and type across that rename.
-    fileprivate struct TrashIdentity: Equatable {
+    struct TrashIdentity: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
         let seconds: time_t

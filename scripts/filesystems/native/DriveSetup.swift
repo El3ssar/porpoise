@@ -52,6 +52,12 @@ struct DriveSetup {
         states.count == expected.count && states.contains(.verified) && states.allSatisfy { $0 == .verified || $0 == .unknown }
     }
 
+    // No test drive is expected during installation. A quiet update does not
+    // imply that a mount has been verified, and never grants a permission.
+    static func quietUpgrade(ready: Bool, states: [Access]) -> Bool {
+        ready && states.count == expected.count && !states.contains(.denied) && !states.contains(.offline)
+    }
+
     static func registered(_ format: String) -> Bool {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/Library/PrivilegedHelperTools/app.porpoise.native.drives/registration")
@@ -188,8 +194,10 @@ struct DriveSetup {
         guard getuid() >= 501, geteuid() == getuid() else { return }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        var upgrading = CommandLine.arguments.dropFirst().elementsEqual(["--upgrade"])
         let pause = "/private/var/db/app.porpoise.drives.paused"
         if FileManager.default.fileExists(atPath: pause) {
+            if upgrading { return }
             app.activate(ignoringOtherApps: true)
             let question = NSAlert()
             question.messageText = "Automatic mounting is paused"
@@ -220,6 +228,7 @@ struct DriveSetup {
         let initialize = CommandLine.arguments.count == 1 || CommandLine.arguments.dropFirst().elementsEqual(["--initialize-provider"])
         var initialized = true
         if initialize { initialized = await initializeProvider() }
+        var retries = 3
         while true {
             let states = expected.map { access($0.0) }
             var ready = true
@@ -267,6 +276,17 @@ struct DriveSetup {
                 lines.append("Could not confirm ext4 initialization. Disconnect drives and reopen Drive Setup.")
             }
             let paused = FileManager.default.fileExists(atPath: pause)
+            if upgrading {
+                if paused || quietUpgrade(ready: ready, states: states) { return }
+                // Give launchd and extension registration time to settle on an update.
+                if retries > 0 && !states.contains(.denied) {
+                    retries -= 1
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                // A manual recheck after an actionable problem always shows the result.
+                upgrading = false
+            }
             let confirmed = ready && initialized && !paused && verified(states)
             app.activate(ignoringOtherApps: true)
             let panel = NSAlert()
@@ -275,6 +295,8 @@ struct DriveSetup {
                 lines.append("Reopen Drive Setup to resume.")
             } else if states.contains(.denied) {
                 panel.messageText = "Drive access was denied"
+            } else if states.contains(.offline) {
+                panel.messageText = "Drive service unavailable"
             } else if !ready {
                 panel.messageText = "Check file system extensions"
             } else if confirmed {
@@ -283,7 +305,9 @@ struct DriveSetup {
             } else {
                 panel.messageText = "Drive access has not been verified"
             }
-            if !paused && !confirmed {
+            if !paused && states.contains(.offline) {
+                lines.append("Restart your Mac and check again in Tools → Automatic Drive Mounting.")
+            } else if !paused && !confirmed {
                 lines.append(
                     """
 

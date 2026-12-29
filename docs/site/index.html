@@ -57,7 +57,7 @@
     "Search by filename and content",
     "Quick Look",
     "Local and remote folders",
-    "Classic and Glass designs"
+    "Customizable themes with import and export"
   ]
 }
 </script>
@@ -77,9 +77,8 @@
   </header>
   <main id="main">
     <section class="hero frame" aria-labelledby="headline">
-      <p class="label">Free, open-source file manager for macOS</p>
-      <h1 id="headline">Two folders, <span>one window.</span></h1>
-      <p class="lead">Browse folders side by side, move files between them and open a terminal right where you’re working.</p>
+      <h1 id="headline">Porpoise <span>for macOS</span></h1>
+      <p class="lead">A free, open-source file manager with split panes, tabs and a built-in terminal.</p>
       <div class="actions">
         <a class="button" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Download for Mac</a>
         <a class="guide" href="/install/">Installation guide <span aria-hidden="true">→</span></a>
@@ -98,65 +97,48 @@
     <section id="features" class="frame stories" aria-label="Features">
       <div class="story">
         <div>
-          <p class="label">Search</p>
-          <h2>Find a file by what’s inside.</h2>
-          <p>Search filenames or text, then narrow the results by folder, date, size or file type. Read the matching line before you open a document.</p>
-          <p>Porpoise indexes filenames locally. Choose which folders to index for content in Settings › Advanced.</p>
+          <h2>File search</h2>
+          <p>Search by filename or file contents. Filter by folder, date, size or type and preview matching lines in the results.</p>
         </div>
         <a class="shot" href="/assets/shot-search.webp"><img src="/assets/shot-search.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="A filtered search in Porpoise with matching files listed below the search field."><span class="sr">Open full screenshot</span></a>
       </div>
       <div class="story">
         <div>
-          <p class="label">Previews and Shelf</p>
-          <h2>Make a shortlist.</h2>
-          <p>Look through photos in Icons view and check details in the Information panel. Press <kbd>Space</kbd> for Quick Look.</p>
-          <p>Add picks from different folders to the Shelf. Copy, move or share them together when you’re ready.</p>
+          <h2>Previews and Shelf</h2>
+          <p>Press <kbd>Space</kbd> to preview a file. Collect files from different folders on the Shelf, then copy, move or share them together.</p>
         </div>
         <a class="shot" href="/assets/shot-gallery.webp"><img src="/assets/shot-gallery.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Thumbnails and the Information panel showing a selected image in dark mode."><span class="sr">Open full screenshot</span></a>
       </div>
-    </section>
-
-    <section id="themes" class="band">
-      <div class="frame">
-        <p class="label">Appearance</p>
-        <h2>Glass or Classic?</h2>
-        <p class="lead">New installations start with Glass. Updating keeps your previous look. Switch any time in Settings › Appearance › Design.</p>
-        <fieldset>
-          <legend class="sr">Preview a design</legend>
-          <input class="sr" type="radio" name="design" id="glass" checked>
-          <label for="glass">Glass</label>
-          <input class="sr" type="radio" name="design" id="classic">
-          <label for="classic">Classic</label>
-          <div class="designs">
-            <a class="shot" href="/assets/shot-glass.webp"><img src="/assets/shot-glass.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Glass design with translucent controls and a soft gradient behind the file list."><span class="sr">Open full screenshot</span></a>
-            <a class="shot" href="/assets/shot-classic.webp"><img src="/assets/shot-classic.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Classic design with the original Porpoise toolbar and file list."><span class="sr">Open full screenshot</span></a>
-          </div>
-        </fieldset>
-        <p>Customize a copy or share a theme as a JSON file. <a href="https://github.com/El3ssar/porpoise/tree/main/docs/themes">Create a theme <span aria-hidden="true">→</span></a></p>
+      <div class="story" id="themes">
+        <div>
+          <h2>Customizable themes</h2>
+          <p>Adjust colors, fonts, spacing and animations. Create light and dark variants, import community themes or share your own as a single JSON file.</p>
+          <p><a href="https://github.com/El3ssar/porpoise/tree/main/docs/themes">Theme creation guide <span aria-hidden="true">→</span></a></p>
+        </div>
+        <a class="shot" href="/assets/shot-glass.webp"><img src="/assets/shot-glass.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="Porpoise with a translucent sidebar and a blue selection in the file list."><span class="sr">Open full screenshot</span></a>
       </div>
     </section>
 
     <section id="cloud" class="frame locations">
-      <p class="label">Connections</p>
-      <h2>Beyond your Mac.</h2>
+      <h2>Cloud storage, servers and drives</h2>
       <div class="columns">
         <div>
-          <h3>Google Drive</h3>
-          <p>Connect an account to browse existing folders, transfer files, save edits and keep selected items offline. Porpoise uses your Google profile to identify the account and requests full Drive access to work with files created in other apps.</p>
-          <p>Drive is in preview. Google verification is pending, so sign-in may be limited. <a href="/privacy/">How Porpoise handles your data</a></p>
+          <h3>Google Drive and Dropbox</h3>
+          <p>Browse folders, save edits and keep files offline. Google Drive uses your profile to identify your account and needs full Drive access to work with existing files.</p>
+          <p>Google Drive is in preview. Sign-in may be limited while Google reviews the app. Dropbox limits the number of connected accounts. <a href="/privacy/">Privacy policy</a></p>
         </div>
         <div>
-          <h3>Servers and storage</h3>
-          <p>Open a remote folder next to a local one. Connect over SFTP, SMB or WebDAV, or browse an S3-compatible bucket.</p>
-          <h3>USB drives</h3>
-          <p>The installer includes background services for NTFS and ext4. Review <a href="/install/#drives">permissions and known risks</a> before connecting a drive.</p>
+          <h3>Remote servers</h3>
+          <p>Open a remote folder beside a local one over SFTP, SMB or WebDAV. You can also browse S3-compatible storage.</p>
+          <h3>External drives</h3>
+          <p>Porpoise includes drivers for reading and writing NTFS and ext4 volumes. Check <a href="/install/#drives">permissions and known risks</a> before connecting a drive.</p>
         </div>
       </div>
     </section>
 
     <section id="install" class="frame install">
       <img src="/assets/icon-192.png" width="88" height="88" alt="" loading="lazy">
-      <h2>Get Porpoise for Mac</h2>
+      <h2>Installation</h2>
       <p>Requires Apple silicon, macOS 15.4 or later and administrator approval. Eject and disconnect external drives before installing.</p>
       <div class="actions">
         <a class="button" href="https://github.com/El3ssar/porpoise/releases/latest/download/Porpoise.pkg"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Download for Mac</a>
@@ -164,7 +146,7 @@
       </div>
     </section>
     <div class="frame support" id="support">
-      <p>Help improve Porpoise. <a href="https://github.com/El3ssar/porpoise/issues">Report an issue</a> or <a href="https://github.com/sponsors/El3ssar">sponsor development</a>.</p>
+      <p><a href="https://github.com/El3ssar/porpoise/issues">Report an issue</a> · <a href="https://github.com/sponsors/El3ssar">Sponsor development</a></p>
     </div>
   </main>
   <footer class="frame">
