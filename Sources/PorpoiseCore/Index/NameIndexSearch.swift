@@ -32,6 +32,7 @@ enum Check {
     case size(Int64, Int64)
     case modified(Double, Double)
     case name(UnsafeMutableBufferPointer<UInt8>)
+    case suffix(UnsafeMutableBufferPointer<UInt8>)
     case ext([UnsafeMutableBufferPointer<UInt8>])
     /// Answers worked out for every entry beforehand (paths, scope, exclusions, regexes).
     case map(UnsafeMutablePointer<UInt8>, want: UInt8)
@@ -99,7 +100,13 @@ extension NameIndex {
             var needle = words.first
             var nameChecks: [Check] = []
             for w in words.dropFirst() { nameChecks.append(.name(scratch.copy(w))) }
-            if !query.extensions.isEmpty { nameChecks.append(.ext(query.extensions.map { scratch.copy(Array($0.utf8)) })) }
+            // A single extension has a known dot position. Compare its suffix directly
+            // without searching backwards or retaining a list for each candidate.
+            if query.extensions.count == 1, let ext = query.extensions.first, !ext.isEmpty, !ext.utf8.contains(UInt8(ascii: ".")) {
+                nameChecks.append(.suffix(scratch.copy(Array(("." + ext).utf8))))
+            } else if !query.extensions.isEmpty {
+                nameChecks.append(.ext(query.extensions.map { scratch.copy(Array($0.utf8)) }))
+            }
             var sharedHits: UnsafeMutablePointer<UInt8>?
             var soleHit: UInt32?
             if cols.ids != nil && (needle != nil || !nameChecks.isEmpty) {
@@ -239,8 +246,10 @@ extension NameIndex {
             return m >= lo && m < hi
         case .map(let m, let want):
             return m[i] == want
-        case .name, .ext:
-            if case .ext = check, cols.flags[i] & Flag.directory != 0 { return false }
+        case .ext, .suffix:
+            guard cols.flags[i] & Flag.directory == 0 else { return false }
+            fallthrough
+        case .name:
             return matchesName(check, cols.name(i))
         }
     }
@@ -249,6 +258,8 @@ extension NameIndex {
     static func matchesName(_ check: Check, _ name: (UnsafePointer<UInt8>, Int)) -> Bool {
         let (p, n) = name
         switch check {
+        case .suffix(let suffix):
+            return n > suffix.count && memcmp(p + (n - suffix.count), suffix.baseAddress!, suffix.count) == 0
         case .name(let needle):
             guard n >= needle.count else { return false }
             // Most basenames are short. Check the first plausible start before

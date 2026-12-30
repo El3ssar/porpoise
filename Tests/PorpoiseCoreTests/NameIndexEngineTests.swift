@@ -114,6 +114,9 @@ struct NameIndexEngineTests {
         for n in ["a.tar.gz", ".bashrc", "noext", "trailing.", "x.GZ"] { index.append(name: n, parent: root) }
         index.append(name: "dir.gz", parent: root, directory: true)
         #expect(try index.search(IndexQuery("ext:gz")).map { index.name($0) } == ["a.tar.gz", "x.GZ"])
+        #expect(try index.search(IndexQuery("ext:bashrc")).isEmpty)
+        #expect(try index.search(IndexQuery("ext:tar.gz")).isEmpty)
+        #expect(try index.search(IndexQuery("ext:gz;txt")) == index.search(IndexQuery("ext:gz")))
         #expect(try index.search(IndexQuery("ext:.")).map { index.name($0) } == [".bashrc", "noext", "trailing."])
     }
 

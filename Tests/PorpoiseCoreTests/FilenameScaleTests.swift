@@ -565,6 +565,7 @@ private struct FlatIndex: ScaleBuilder {
         case .name(let needle):
             let (p, n) = cols.name(i)
             return n >= needle.count && memmem(p, n, needle.baseAddress!, needle.count) != nil
+        case .suffix: preconditionFailure("The reference scanner always builds extension lists")
         case .ext(let exts):
             // As NSString.pathExtension: after the last dot, unless the dot starts the name; folders have none.
             if cols.flags[i] & Flag.directory != 0 { return false }
