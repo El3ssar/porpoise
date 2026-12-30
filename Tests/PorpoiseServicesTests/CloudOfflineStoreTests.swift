@@ -228,3 +228,153 @@ extension CloudOfflineStoreTests {
         #expect(!FileManager.default.fileExists(atPath: store.directory.path))
     }
 }
+
+extension CloudOfflineStoreTests {
+    @Test func namedPartialInputsAndPayloadsAreNeverStagingFiles() async throws {
+        let scratch = try Scratch(), source = FakeContentSource()
+        let store = try store(source, scratch)
+        let bytes = Data("hello".utf8)
+        let input = scratch.url.appendingPathComponent(".partial")
+        try bytes.write(to: input)
+        var item = source.add("one")
+        item.name = ".partial"
+        let first = try await store.fetch(item)
+        #expect(try Data(contentsOf: first) == bytes)
+        item.name = ".partial.cloud-operation"
+        let renamed = try await store.adopt(file: input, as: item)
+        #expect(try Data(contentsOf: input) == bytes)
+        #expect(try Data(contentsOf: renamed) == bytes)
+        #expect(try await store.localCopy(item.ref, revision: item.revision) == renamed)
+    }
+
+    @Test func changedMetadataCannotRemoveAnUnrelatedOfflinePartial() async throws {
+        let server = try FakeBoxServer()
+        let client = try server.client(), source = client.contentSource
+        let store = try CloudOfflineStore(
+            source: source, directory: server.fixture.scratch.url.appendingPathComponent("local-cache"),
+            freeSpace: { (100_000_000_000, 200_000_000_000) })
+        var item = source.remoteItem(try await client.metadata("21"))
+        let folder = store.directory.appendingPathComponent("objects").appendingPathComponent(cloudObjectKey(item.ref.item))
+            .appendingPathComponent(cloudObjectKey((item.revision ?? "") + ":" + (item.export ?? "")))
+        let foreign = folder.appendingPathComponent(".partial").appendingPathComponent("keep")
+        try FileManager.default.createDirectory(at: foreign.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let bytes = Data("unrelated".utf8)
+        try bytes.write(to: foreign)
+        item.size = 0
+        await #expect(throws: CloudContentError.changed) { try await store.fetch(item) }
+        #expect(try Data(contentsOf: foreign) == bytes)
+    }
+
+    @Test func lateArrivalCannotBeReplacedByOfflinePublication() async throws {
+        let server = try FakeDropboxServer()
+        let client = try server.client(), source = client.contentSource
+        let item = source.remoteItem(try await client.metadata("id:hello"))
+        let partial = server.fixture.scratch.url.appendingPathComponent("partial")
+        let bytes = Data("unrelated".utf8)
+        await #expect(throws: CloudContentError.changed) {
+            try await source.download(
+                item, to: partial,
+                checkpoint: {
+                    if try client.journal.all().contains(where: { $0.stagedComplete }) {
+                        try bytes.write(to: partial, options: .withoutOverwriting)
+                    }
+                }, progress: { _, _ in })
+        }
+        #expect(try Data(contentsOf: partial) == bytes)
+        try await source.discardPartial(at: partial)
+        #expect(try Data(contentsOf: partial) == bytes)
+    }
+}
+
+extension CloudOfflineStoreTests {
+    @Test(arguments: [false, true])
+    func serialAndRangedCheckpointsCannotAdoptAReplacement(_ ranged: Bool) async throws {
+        let scratch = try Scratch()
+        let journal = CloudJournal<DropboxOperation>(folder: scratch.url)
+        let unrelated = Data("unrelated".utf8)
+        for interrupted in [false, true] {
+            let id = UUID(), partial = journal.partial(id)
+            await #expect(throws: CloudTransferError.sourceChanged) {
+                try await CloudStagedDownload.run(
+                    journal: journal, operationID: id, context: .init(), transfer: .binary(total: 4, connections: 1, ranges: ranged),
+                    checksum: nil, prepare: { _ in DropboxOperation(operationID: id, kind: "download", path: "test") },
+                    fetch: { _, receive in
+                        try unrelated.write(to: partial, options: .atomic)
+                        if interrupted { throw URLError(.networkConnectionLost) }
+                        let response = try #require(
+                            HTTPURLResponse(
+                                url: URL(string: "https://fixture.invalid")!, statusCode: ranged ? 206 : 200,
+                                httpVersion: nil, headerFields: ["Content-Range": "bytes 0-3/4"]))
+                        try await receive(Data("test".utf8), response)
+                        return response
+                    }, verify: {}, finish: { _, _ in })
+            }
+            #expect(try journal.load(id)?.fingerprint != JobJournal.Fingerprint(partial))
+            #expect(throws: CloudTransferError.sourceChanged) { try CloudStagedDownload.discard(id, journal: journal) }
+            #expect(try Data(contentsOf: partial) == unrelated)
+        }
+    }
+
+    @Test func corruptOneDrivePartialIsDiscardedBeforeRetry() async throws {
+        let server = try FakeGraphServer()
+        let client = try server.client(), source = client.contentSource
+        let file = try await client.metadata("FIXTURE!hello")
+        let item = source.remoteItem(file), partial = server.fixture.scratch.url.appendingPathComponent("partial")
+        try await server.configure(["corruptDownload": true])
+        await #expect(throws: CloudContentError.checksum) { try await source.download(item, to: partial, progress: { _, _ in }) }
+        try await server.configure(["corruptDownload": false])
+        try await source.download(item, to: partial, progress: { _, _ in })
+        #expect(try OneDriveContentHash.hash(partial) == file.quickXorHash)
+    }
+}
+
+extension CloudOfflineStoreTests {
+    @Test(arguments: [0, 4])
+    func rangeWritersCannotTruncateLinks(_ total: Int) async throws {
+        let scratch = try Scratch(), fm = FileManager.default
+        let target = try scratch.file("target", "unrelated")
+        for hardLink in [false, true] {
+            let partial = scratch.url.appendingPathComponent(UUID().uuidString)
+            if hardLink { try fm.linkItem(at: target, to: partial) } else { try fm.createSymbolicLink(at: partial, withDestinationURL: target) }
+            let record = DropboxOperation(operationID: UUID(), kind: "download", path: "test")
+            await #expect(throws: (any Error).self) {
+                try await CloudRangeDownload.run(
+                    total: Int64(total), partial: partial, record: record, context: .init(), maximumConnections: 1,
+                    save: { _ in Issue.record("Unexpected journal checkpoint") },
+                    fetch: { _, _ in
+                        Issue.record("Unexpected network request"); throw URLError(.badServerResponse)
+                    })
+            }
+            #expect(try Data(contentsOf: target) == Data("unrelated".utf8))
+        }
+    }
+}
+
+extension CloudOfflineStoreTests {
+    @Test(.timeLimit(.minutes(1))) func sameRevisionDifferentFormatsCannotShareAFlight() async throws {
+        let source = FakeContentSource(), scratch = try Scratch()
+        let store = try store(source, scratch)
+        var captures = source.capturedDownloads.makeAsyncIterator()
+        var doc = source.add("one", text: "docx bytes")
+        doc.name = "one.docx"; doc.export = "docx"
+        let first = doc
+        source.holdsDownloads = true
+        let firstFetch = Task { try await store.fetch(first) }
+        defer { firstFetch.cancel(); source.holdsDownloads = false }
+        try #require(await captures.next() == first)
+        var pdf = source.add("one", text: "pdf bytes")
+        pdf.name = "one.pdf"; pdf.export = "pdf"
+        let second = pdf
+        let secondFetch = Task { try await store.fetch(second) }
+        defer { secondFetch.cancel() }
+        while await store.snapshot().items["one"]?.export != second.export {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        source.holdsDownloads = false
+        _ = try await firstFetch.value
+        let copy = try await secondFetch.value
+        #expect(source.downloads == 2 && copy.pathExtension == "pdf")
+        #expect(try Data(contentsOf: copy) == Data("pdf bytes".utf8))
+    }
+}

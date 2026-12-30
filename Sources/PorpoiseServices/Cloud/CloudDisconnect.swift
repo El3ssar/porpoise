@@ -1,4 +1,5 @@
 import Foundation
+import PorpoiseCore
 
 enum CloudDisconnect<File: Codable & Sendable, Record: CloudJournalRecord> {
     /// Team, home and shared namespaces can each retain edits, opened copies and upload credentials.
@@ -42,28 +43,45 @@ enum CloudDisconnect<File: Codable & Sendable, Record: CloudJournalRecord> {
         return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
     }
 
-    private static func checkEdits(in edits: URL, hash: (URL) throws -> String) throws {
+    static func checkDriveEdits(in edits: URL) async throws where File == DriveFile, Record == DriveMutationRecord {
+        do { try checkEdits(in: edits, hash: DriveClient.md5, byRevision: true) } catch { throw CloudConnectionError.unsentEdits }
+    }
+
+    private static func checkEdits(in edits: URL, hash: (URL) throws -> String, byRevision: Bool = false) throws {
         let fm = FileManager.default
         let paths = try children(of: edits)
-        var verified = Set<UUID>()
+        // Drive uses the file and revision at open time. Saving can advance the revision or create
+        // another file, so match the actual session folder rather than reconstructing it from the latest metadata.
+        var candidates = paths
+        if byRevision {
+            for _ in 0..<2 {
+                candidates = try candidates.flatMap { path -> [URL] in
+                    let type = try fm.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType
+                    guard type != .typeSymbolicLink else { throw CloudConnectionError.unsentEdits }
+                    return type == .typeDirectory ? try children(of: path) : []
+                }
+            }
+        }
+        var folders = [UUID: URL]()
+        for path in candidates {
+            guard let id = UUID(uuidString: path.lastPathComponent) else { continue }
+            guard folders.updateValue(path, forKey: id) == nil else { throw CloudConnectionError.unsentEdits }
+        }
         for path in paths where path.pathExtension == "json" {
             guard try fm.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeRegular else {
                 throw CloudConnectionError.unsentEdits
             }
             let edit = try JSONDecoder().decode(CloudEditSession<File>.self, from: Data(contentsOf: path))
-            let folder = edits.appendingPathComponent(edit.id.uuidString)
-            guard edit.uploadIntent == nil, path.lastPathComponent == edit.id.uuidString + ".json",
+            guard let folder = folders.removeValue(forKey: edit.id),
+                edit.uploadIntent == nil, path.lastPathComponent == edit.id.uuidString + ".json",
                 edit.localURL.isFileURL, edit.localURL.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
                 try isDirectory(folder), try fm.attributesOfItem(atPath: edit.localURL.path)[.type] as? FileAttributeType == .typeRegular,
                 try hash(edit.localURL) == edit.sentHash
             else { throw CloudConnectionError.unsentEdits }
-            verified.insert(edit.id)
         }
         // A missing session record must not silently authorize removal of the working copy.
-        for path in paths {
-            if let id = UUID(uuidString: path.lastPathComponent), !verified.contains(id), try !children(of: path).isEmpty {
-                throw CloudConnectionError.unsentEdits
-            }
+        for path in folders.values where try !children(of: path).isEmpty {
+            throw CloudConnectionError.unsentEdits
         }
     }
 }

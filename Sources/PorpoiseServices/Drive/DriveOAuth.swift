@@ -98,6 +98,15 @@ public actor DriveTokenManager {
             return try await Self.request(values, configuration: configuration, http: http)
         }
     }
+    private init(configuration: DriveOAuthConfiguration, http: DriveHTTP, session: CloudOAuthSession) {
+        self.configuration = configuration; self.http = http; self.session = session
+    }
+    func replacingBrowserGrant(_ token: DriveTokenResponse) async throws -> DriveTokenManager {
+        do {
+            let replacement = try await session.replacingBrowserGrant(token)
+            return DriveTokenManager(configuration: configuration, http: http, session: replacement)
+        } catch { throw driveOAuthError(error) }
+    }
     func accept(_ token: DriveTokenResponse) async throws {
         do { try await session.accept(token) } catch { throw driveOAuthError(error) }
     }

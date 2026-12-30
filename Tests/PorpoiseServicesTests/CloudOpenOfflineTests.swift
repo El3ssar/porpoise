@@ -74,3 +74,30 @@ extension CloudOpenOfflineTests {
         try await store.wipe()
     }
 }
+
+extension CloudOpenOfflineTests {
+    @Test func unverifiedPublishedExportSurvivesFreshDownloadAfterRestart() async throws {
+        let server = try DriveMutationTests().server(), scratch = try Scratch()
+        let client = try DriveMutationTests().client(server, folder: scratch.url.appendingPathComponent("Journal"))
+        let source = client.contentSource
+        let store = try CloudOfflineStore(
+            source: source, directory: scratch.url.appendingPathComponent("Offline"), freeSpace: { (100_000_000_000, 200_000_000_000) })
+        let item = source.remoteItem(try await client.file("doc-a"))
+        let format = try #require(item.export)
+        #expect(item.size == nil && item.checksum == nil)
+        let folder = store.directory.appendingPathComponent("objects").appendingPathComponent(cloudObjectKey(item.ref.item))
+            .appendingPathComponent(cloudObjectKey((item.revision ?? "") + ":" + format))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let partial = folder.appendingPathComponent(".partial")
+        try await source.download(item, to: partial, progress: { _, _ in })
+        let original = try Data(contentsOf: partial)
+        let prior = try #require(JobJournal.Fingerprint(partial))
+        let copy = try await store.fetch(item)
+        #expect(try Data(contentsOf: copy) == original)
+        #expect(JobJournal.Fingerprint(partial) == prior)
+        #expect(try Data(contentsOf: partial) == original)
+        #expect(try await store.fetch(item) == copy)
+        let stats = try await DriveOfflineTests().stats(server)
+        #expect(stats.requests.filter { $0.contains("/export") }.count == 2)
+    }
+}

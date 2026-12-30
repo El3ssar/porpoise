@@ -32,7 +32,8 @@ public struct S3Location: Equatable, Sendable {
         } else {
             endpoint = URL(string: "https://s3.\(region).amazonaws.com")!
         }
-        self.init(bucket: bucket, key: String(c.path.dropFirst()), endpoint: endpoint, region: region, accountID: account)
+        self.init(
+            bucket: bucket, key: String(decoding: c.path.utf8.dropFirst(), as: UTF8.self), endpoint: endpoint, region: region, accountID: account)
     }
     public var url: URL {
         var c = URLComponents(); c.scheme = "s3"; c.host = bucket; c.path = "/" + key

@@ -76,14 +76,10 @@ public final class BoxContentSource: CloudContentSource, @unchecked Sendable {
         else { throw CloudContentError.changed }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.appendingPathExtension("box-operation"), item: item)
-        if let prior = JobJournal.Fingerprint(partial) {
-            var info = stat()
-            guard lstat(partial.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-                try await CloudStagedDownload.reuseVerified(
-                    item, partial: partial, refresh: { self.remoteItem(try await client.metadata(fresh.id, kind: .file)) }),
-                JobJournal.Fingerprint(partial) == prior
-            else { throw BoxError.sourceChanged }
-            try sidecar.remove(); progress(item.size ?? 0, item.size); return
+        if try await CloudStagedDownload.reuseVerified(
+            item, sidecar: sidecar, changed: BoxError.sourceChanged, refresh: { self.remoteItem(try await client.metadata(fresh.id, kind: .file)) })
+        {
+            progress(item.size ?? 0, item.size); return
         }
         let operation = try sidecar.operation()
         let staging: URL
@@ -98,18 +94,9 @@ public final class BoxContentSource: CloudContentSource, @unchecked Sendable {
             throw error
         }
         try client.requireRegistration()
-        try client.journal.claim(operation); defer { client.journal.release(operation) }
-        guard try sidecar.existing() == operation, let record = try client.journal.load(operation),
-            record.kind == "download", record.path == item.ref.item, record.stagedComplete,
-            record.localURL == staging, let expected = record.fingerprint, JobJournal.Fingerprint(staging) == expected
-        else { throw BoxError.sourceChanged }
-        // Both paths live under this account. Never replace a file that arrived while awaiting the transfer.
-        guard renamex_np(staging.path, partial.path, UInt32(RENAME_EXCL)) == 0 else {
-            if errno == EEXIST { throw BoxError.sourceChanged }
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        try sidecar.remove(expected: operation)
-        try client.journal.remove(operation)
+        try CloudStagedDownload.publish(
+            staging, operation: operation, sidecar: sidecar, journal: client.journal, changed: BoxError.sourceChanged
+        ) { $0.kind == "download" && $0.path == item.ref.item }
     }
     public func discardPartial(at partial: URL) async throws {
         let sidecar = CloudOperationSidecar(partial: partial, account: accountID, legacy: partial.appendingPathExtension("box-operation"))

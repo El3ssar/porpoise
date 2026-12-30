@@ -38,10 +38,13 @@ struct SweepTwoServicesTests {
         let good = BatchRenamePreset(name: "Good", rules: [.changeCase(.lower)])
         let goodJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(good))
         let future: [String: Any] = ["name": "Future", "rules": [["unknownRule": [:]]], "extensionMode": ["keep": [:]]]
-        Settings.store.set(try JSONSerialization.data(withJSONObject: [goodJSON, future]), forKey: "batchRenamePresets")
-        #expect(Settings.shared.batchRenamePresets == [good])
+        let last = BatchRenamePreset(name: "Last")
+        let lastJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(last))
+        let entries: [Any] = [goodJSON, NSNull(), "unsupported", 42, future, lastJSON]
+        Settings.store.set(try JSONSerialization.data(withJSONObject: entries), forKey: "batchRenamePresets")
+        #expect(Settings.shared.batchRenamePresets == [good, last])
         Settings.shared.saveBatchRenamePreset(BatchRenamePreset(name: "New"))
-        #expect(Settings.shared.batchRenamePresets.map(\.name) == ["Good", "New"])
+        #expect(Settings.shared.batchRenamePresets.map(\.name) == ["Good", "Last", "New"])
     }
 
     /// What the app sends its helper passes the helper's own check of arguments.

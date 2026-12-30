@@ -65,6 +65,50 @@ struct BoxMutationSafetyTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func committedMoveRechecksLocalContentsOnRestart(edited: Bool) async throws {
+        let server = try FakeBoxServer(), client = try server.client(), provider = BoxProvider(client: client)
+        let source = try server.fixture.scratch.file("restart.txt", "original")
+        let root = BoxLocation(accountID: client.accountID).url
+        RemoteFS.registerCloud(provider, for: root)
+        defer { RemoteFS.registerCloud(nil, for: root) }
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: source.path)
+        let initial = try #require(JobJournal.Fingerprint(source))
+        func makeJob() -> RemoteTransferJob {
+            RemoteTransferJob(kind: .move, sources: [source], destination: root, control: JobControl(), rule: .keepBoth, options: .init())
+        }
+        let first = makeJob()
+        first.shareCheck = { phase, _, _ in if phase == "removal" { throw POSIXError(.EIO) } }
+        await offThePool { first.run() }
+        let journal = try provider.transferJournal(root)
+        let row = try #require(try journal.all().first { $0.source == source })
+        #expect(row.phase == .committed)
+        let uploaded = try #require(row.receipt?.snapshot?.item)
+        if edited {
+            let handle = try FileHandle(forWritingTo: source)
+            try handle.write(contentsOf: Data("modified".utf8))
+            try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: source.path)
+            #expect(JobJournal.Fingerprint(source) == initial)
+        }
+        let retry = makeJob()
+        retry.cloudBatchID = first.cloudBatchID
+        await offThePool { retry.run() }
+        if edited {
+            #expect(!retry.errors.isEmpty)
+            #expect(try Data(contentsOf: source) == Data("modified".utf8))
+            #expect(try journal.load(row.operationID)?.phase == .committed)
+        } else {
+            #expect(retry.errors.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: source.path))
+            #expect(try journal.load(row.operationID)?.phase == .done)
+        }
+        let fresh = try await client.metadata(uploaded.ref.item)
+        #expect(client.contentSource.remoteItem(fresh).checksum == uploaded.checksum)
+        #expect(try await server.requests().filter { $0["route"] as? String == "/upload/2.0/files/content" }.count == 1)
+    }
+
     @Test func moveRetainsLocalSourceIfBoxCannotConfirmItsChecksum() async throws {
         let server = try FakeBoxServer(), client = try server.client(), provider = BoxProvider(client: client)
         let source = try server.fixture.scratch.file("transfer.txt", "keep this file")

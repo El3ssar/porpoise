@@ -49,6 +49,12 @@ import Testing
         let old = try JSONDecoder().decode([OldDropbox].self, from: try #require(defaults.data(forKey: "dropboxAccounts")))
         #expect(old.count == 1 && old[0].account == box && old[0].appKey == "key")
         #expect(boxRecords.load().first?.account == box)
+        let bytes = try #require(defaults.data(forKey: "dropboxAccounts"))
+        let saved = try #require(try JSONSerialization.jsonObject(with: bytes) as? [[String: Any]])
+        for malformed in [NSNull(), ["appKey": "bad", "account": NSNull()], ["appKey": "bad", "account": 42]] as [Any] {
+            defaults.set(try JSONSerialization.data(withJSONObject: [malformed, saved[0]]), forKey: "dropboxAccounts")
+            #expect(boxRecords.load().map(\.account) == [box])
+        }
         defaults.set(Data("not json".utf8), forKey: "dropboxAccounts")
         #expect(boxRecords.load().isEmpty)
     }

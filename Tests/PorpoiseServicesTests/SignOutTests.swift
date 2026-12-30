@@ -143,6 +143,14 @@ import Testing
         #expect(try Data(contentsOf: partial) == replacement)
         #expect(try journal.load(id) == record)
         #expect(store.accounts.contains(account))
+        await #expect(throws: DriveError.removalIncomplete) {
+            try await store.reauthorize(account) { url in
+                Issue.record("A partially removed account opened a browser")
+                openInFakeBrowser(url)
+            }
+        }
+        #expect(!store.connecting)
+        #expect(try Data(contentsOf: partial) == replacement)
 
         try fm.removeItem(at: partial)
         try fm.createDirectory(at: partial, withIntermediateDirectories: false)

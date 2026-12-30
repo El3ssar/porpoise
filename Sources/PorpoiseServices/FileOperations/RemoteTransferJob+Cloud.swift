@@ -301,7 +301,12 @@ extension RemoteTransferJob {
         if kind == .move, record.receipt?.sourceRemoved != true {
             try verifyCloudReceipt(record.receipt!)
             if source.isFileURL {
-                guard record.sourceFingerprint == JobJournal.Fingerprint(source) else { throw CloudTransferError.sourceChanged }
+                // Restart captures a fresh removal receipt. A same-size edit with restored mtime
+                // can match the old fingerprint, so bind the current bytes to the verified upload.
+                guard let fingerprint = record.sourceFingerprint, fingerprint == JobJournal.Fingerprint(source),
+                    let uploaded = record.receipt?.snapshot?.item, uploaded.size == fingerprint.size,
+                    let checksum = uploaded.checksum, try checksum.verify(source), fingerprint == JobJournal.Fingerprint(source)
+                else { throw CloudTransferError.sourceChanged }
             } else if provider == nil {
                 guard let checksum = record.receipt?.snapshot?.item.checksum else { throw CloudTransferError.sourceChanged }
                 let scratch = try Self.temporaryFolder(); defer { try? FileManager.default.removeItem(at: scratch) }

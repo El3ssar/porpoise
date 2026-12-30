@@ -75,6 +75,9 @@ import Testing
         let url = location.replacingKey("a//b + %?#/ü.txt").url
         #expect(S3Location(url: url)?.key == "a//b + %?#/ü.txt")
         #expect(S3Location(url: url)?.accountID == location.accountID)
+        let marked = "\u{0301}child"
+        let roundTrip = try #require(S3Location(url: location.replacingKey(marked).url))
+        #expect(roundTrip.key.utf8.elementsEqual(marked.utf8))
         #expect(LocationKind.of(url) == .remote)
         #expect(RemoteFS.provider(for: url) is S3Provider)
         #expect(S3Location(url: URL(string: "s3://bucket/?account=bad")!) == nil)
@@ -355,6 +358,123 @@ import Testing
             do { _ = try await client.list(prefix: ""); Issue.record("Expected refused listing") } catch {}
         }
     }
+    @Test func mixedSecondPageCannotEscapeRecursiveOperation() async throws {
+        for invalid in [
+            "<Contents><Key>caf%C3%A92/other</Key><Size>1</Size><ETag>b</ETag></Contents>",
+            "<Contents><Key>cafe%CC%81/other</Key><Size>1</Size><ETag>b</ETag></Contents>",
+            "<CommonPrefixes><Prefix>caf%C3%A9/sub/</Prefix></CommonPrefixes>",
+        ] {
+            let pages = Counter(), mutations = Counter()
+            let transport = CloudHTTPTransport(send: { request in
+                let url = try #require(request.url)
+                if request.httpMethod == "HEAD" {
+                    return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+                }
+                guard request.httpMethod == "GET" else {
+                    mutations.add()
+                    throw S3Error.invalidResponse
+                }
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                var entries = "<IsTruncated>false</IsTruncated>"
+                if query.contains(where: { $0.name == "prefix" && $0.value == "café/" }) {
+                    pages.add()
+                    let last = query.contains { $0.name == "continuation-token" && $0.value == "next" }
+                    entries = last ? entries : "<IsTruncated>true</IsTruncated><NextContinuationToken>next</NextContinuationToken>"
+                    entries += "<Contents><Key>caf%C3%A9/\(last ? "second" : "first")</Key><Size>1</Size><ETag>a</ETag></Contents>"
+                    if last { entries += invalid }
+                }
+                let body = "<ListBucketResult><EncodingType>url</EncodingType>\(entries)</ListBucketResult>"
+                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            })
+            let provider = S3Provider(client: S3Client(location: location, directory: server.scratch.url, transport: transport))
+            let folder = location.replacingKey("café/").url
+            for move in [false, true] {
+                do {
+                    try await offThePool {
+                        if move { try provider.rename(folder, to: "other") } else { try provider.delete([folder]) }
+                    }
+                    Issue.record("Accepted an invalid recursive page")
+                } catch S3Error.invalidResponse {}
+            }
+            #expect(pages.value == 4)
+            #expect(mutations.value == 0)
+        }
+    }
+
+    @Test func refusesInvalidCommonPrefixes() async throws {
+        for invalid in ["sibling/", "folder/", "folder/nested/deeper/", "folder/unterminated"] {
+            do {
+                _ = try await S3Client.readListing(prefix: "folder/", recursive: false) { _ in
+                    Data(
+                        """
+                        <ListBucketResult><IsTruncated>false</IsTruncated>
+                        <CommonPrefixes><Prefix>folder/valid/</Prefix></CommonPrefixes>
+                        <CommonPrefixes><Prefix>\(invalid)</Prefix></CommonPrefixes></ListBucketResult>
+                        """.utf8)
+                }
+                Issue.record("Accepted an invalid common prefix")
+            } catch S3Error.invalidResponse {}
+        }
+    }
+
+    @Test func fileMarkerAndVirtualFolderShareOneDestinationName() async throws {
+        let provider = provider, location = location
+        let file = location.replacingKey("hello.txt").url, empty = location.replacingKey("empty/").url
+        let folder = location.replacingKey("folder/").url
+        // Keep the child but remove the marker to exercise a purely virtual prefix.
+        try await client.send("DELETE", key: "folder/")
+        try await offThePool {
+            try provider.makeFolder(empty)
+            #expect(try provider.transferTargetExists(location.replacingKey("hello.txt/").url))
+            #expect(try provider.transferTargetExists(location.replacingKey("empty").url))
+            for (source, name) in [(file, "empty"), (folder, "hello.txt"), (file, "folder")] {
+                do {
+                    try provider.rename(source, to: name)
+                    Issue.record("Relocated onto an existing destination")
+                } catch RemoteError.failed(let message) {
+                    #expect(message == RemoteError.exists(name + (source == folder ? "/" : "")).errorDescription)
+                }
+            }
+            #expect(throws: RemoteError.self) { try provider.makeFolder(folder) }
+            #expect(throws: RemoteError.self) {
+                try provider.copyTransferFile(file, to: location.replacingKey("empty").url, replacing: false, modified: nil)
+            }
+        }
+        let keys = try await client.list(prefix: "", recursive: true).map(\.key).sorted()
+        #expect(keys == ["empty/", "folder/a & b.txt", "hello.txt", "z.txt"])
+        #expect(try await stats()["copies"] as? Int == 0)
+    }
+
+    @Test func movingExplicitMarkerWithChildrenPreservesExactSuffixes() async throws {
+        let provider = provider, location = location
+        let folder = location.replacingKey("marked/").url
+        try await offThePool { try provider.makeFolder(folder) }
+        let local = try Scratch()
+        try await client.upload(local.file("input", "bytes"), key: "marked/\u{0301}child")
+        try await offThePool { try provider.rename(folder, to: "moved") }
+        #expect(try await client.exists("moved/"))
+        #expect(try await client.exists("moved/\u{0301}child"))
+        #expect(try await !client.exists("marked/"))
+
+        let child = location.replacingKey("moved/\u{0301}child").url
+        try await offThePool { try provider.rename(child, to: "changed") }
+        #expect(try await client.exists("moved/changed"))
+        #expect(try await !client.exists("moved/\u{0301}child"))
+        let snapshot = try await stats()
+        let requests = try #require(snapshot["requests"] as? [[String: Any]])
+        #expect(!requests.contains { ($0["method"] as? String) == "PUT" && ($0["key"] as? String) == "changed" })
+    }
+
+    @Test func combiningMarkCannotHideDescendantMove() async throws {
+        let provider = provider, source = location.replacingKey("folder/").url
+        let child = location.replacingKey("folder/\u{0301}sub/").url
+        do {
+            try await offThePool { try provider.move([source], into: child) }
+            Issue.record("Moved a folder inside its own subtree")
+        } catch S3Error.invalidLocation {}
+        #expect(try await stats()["copies"] as? Int == 0)
+    }
+
     @Test func r2UsesItsDocumentedDestinationConditions() async throws {
         let location = S3Location(
             bucket: "bucket", endpoint: URL(string: "https://fixture.r2.cloudflarestorage.com")!, region: "auto", accountID: location.accountID)

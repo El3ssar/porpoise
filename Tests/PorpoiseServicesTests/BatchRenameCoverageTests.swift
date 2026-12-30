@@ -135,6 +135,34 @@ import UniformTypeIdentifiers
         #expect(!scratch.listing().contains { $0.hasPrefix(".porpoise-rename-") })
     }
 
+    @Test(arguments: [false, true])
+    func replacedStageIsNeitherPublishedNorRolledBack(forceFailure: Bool) throws {
+        let scratch = try Scratch(), fm = FileManager.default
+        let files = try ["a", "b"].map { try scratch.file($0, $0) }
+        let snapshot = try BatchRenameService.snapshot(files)
+        let plan = BatchRename.plan(
+            snapshot.entries, names: [.success("a2"), .success("b2")], existing: snapshot.existing, caseSensitive: snapshot.caseSensitive)
+        var stage: URL?
+        do {
+            _ = try BatchRenameService.execute(plan, snapshot: snapshot) { from, to in
+                if stage != nil, forceFailure { throw POSIXError(.EIO) }
+                try fm.moveItem(at: from, to: to)
+                if stage == nil {
+                    stage = to
+                    try fm.moveItem(at: to, to: scratch.url.appendingPathComponent("saved"))
+                    try Data("unrelated".utf8).write(to: to)
+                }
+            }
+            Issue.record("A replacement temporary file was published")
+        } catch {
+            let replaced = try #require(stage)
+            #expect(error.localizedDescription.contains(replaced.path))
+            #expect(try Data(contentsOf: replaced) == Data("unrelated".utf8))
+        }
+        #expect(scratch.read("saved") == "a" && scratch.read("b") == "b")
+        #expect(!scratch.listing().contains { ["a", "a2", "b2"].contains($0) })
+    }
+
     @Test func failedBatchLeavesNoUndoAndUnchangedFiles() throws {
         let scratch = try Scratch()
         let file = try scratch.file("a", "a")
