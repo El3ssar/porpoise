@@ -1,8 +1,7 @@
 import Foundation
 import PorpoiseCore
 
-/// Cloud storage services Porpoise can connect to. Only Google Drive works so far; the others are shown on the
-/// Connect sheet as coming later.
+/// Cloud providers known to Porpoise. Each descriptor determines whether this build can connect.
 public enum CloudProvider: String, Codable, CaseIterable, Sendable {
     case googleDrive, dropbox, oneDrive, box
 

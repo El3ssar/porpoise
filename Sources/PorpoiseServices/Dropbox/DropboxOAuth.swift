@@ -48,7 +48,7 @@ public struct DropboxConfiguration: Sendable {
                 ?? nonempty(defaults.string(forKey: "dropboxAppKey"))
                 ?? nonempty(bundle.object(forInfoDictionaryKey: "DropboxAppKey") as? String) ?? "")
     }
-    public static let scopes = "files.metadata.read files.metadata.write files.content.read files.content.write account_info.read sharing.read"
+    public static let scopes = "files.metadata.read files.content.read files.content.write account_info.read sharing.read"
 }
 
 public enum DropboxCallbackError: Error, Equatable, LocalizedError {

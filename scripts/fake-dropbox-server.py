@@ -158,7 +158,7 @@ class Handler(BaseHTTPRequestHandler):
             if denied:
                 return self.reply({'error': 'invalid_grant'}, 400)
             return self.reply({'access_token': 'fixture-access', 'refresh_token': 'fixture-refresh', 'expires_in': 14400,
-                               'token_type': 'bearer', 'scope': 'files.metadata.read files.metadata.write files.content.read files.content.write account_info.read sharing.read'})
+                               'token_type': 'bearer', 'scope': 'files.metadata.read files.content.read files.content.write account_info.read sharing.read'})
         if self.server.latency_ms:
             time.sleep(self.server.latency_ms / 1000)
         if route.startswith('/2/'):

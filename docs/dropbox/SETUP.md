@@ -1,7 +1,6 @@
 # Register Dropbox for a Porpoise build
 
-> Maintainer setup reviewed against official documentation on 2026-11-04.
-> Provider-console registration, production approval and real-account consent remain unverified.
+> The official app registration allows individual users to connect. Production status was requested on 30 December 2026 and is pending Dropbox review.
 
 For the Porpoise maintainer/operator. Register one app for the distributed build; ordinary users authorize that app in their browser. Dropbox’s getting-started guide allows a [free Dropbox account](https://docs.dropboxapi.com/dropbox-api/docs/get-started/tutorial/overview). These steps use the App Console and Porpoise’s local callback; no hosted callback service is needed.
 
@@ -15,12 +14,15 @@ For the Porpoise maintainer/operator. Register one app for the distributed build
    |---|---|
    | `account_info.read` | Account identity and namespace roots |
    | `files.metadata.read` | Browse, changes and search |
-   | `files.metadata.write` | File/folder metadata operations |
    | `files.content.read` | Downloads, thumbnails and previews |
    | `files.content.write` | Uploads, file/folder mutations and conditional edit saves |
    | `sharing.read` | Shared files and folders |
 
-   This list matches `DropboxConfiguration.scopes`. No team administrator scopes are requested. Dropbox explains the Permissions tab and scope selection in its [OAuth guide](https://docs.dropboxapi.com/dropbox-api/docs/oauth#scopes).
+   This list matches `DropboxConfiguration.scopes`. The [Dropbox file routes](https://github.com/dropbox/dropbox-api-spec/blob/main/files.stone) use `files.content.write` for folder creation, moves and deletion. Porpoise does not edit Dropbox tags or custom properties. No team administrator scopes are requested.
+
+   **Existing registrations** — Keep `files.metadata.write` enabled in the console while supporting older builds that explicitly request it. This build omits it from new authorization requests. Updating Porpoise does not revoke previous grants.
+
+   Dropbox explains the Permissions tab and scope selection in its [OAuth guide](https://docs.dropboxapi.com/dropbox-api/docs/oauth#scopes).
 4. In **Settings → OAuth 2 → Redirect URIs**, add all three exact values below, including each port and path, with no trailing slash:
 
    ```text
@@ -41,7 +43,7 @@ Porpoise resolves the first nonblank value in this order:
 2. **Porpoise Settings → Accounts & Servers → Sign-in configuration → Dropbox app key**.
 3. `DropboxAppKey` in the app’s Info.plist.
 
-Values are trimmed. Blank environment/Settings values allow the next source. Reopen Connect after changing the Settings field; no app restart is needed. Without a resolved key, Connect lists Dropbox as **Unavailable in this build** and cannot start sign-in. Its Settings field remains present so it can be configured.
+Values are trimmed. Blank environment/Settings values allow the next source. Reopen Connect after changing the Settings field; no app restart is needed. Without a resolved key, Connect explains that Dropbox requires an app key in Settings. Its Settings field remains present so it can be configured.
 
 To embed the public key in a local build:
 
@@ -59,4 +61,4 @@ Before public rollout, complete Branding, app website and privacy information, t
 
 ## Validation boundary
 
-Automated tests use the fake Dropbox server and memory credentials only. This guide was checked against official documentation, not by registering or probing a real Dropbox account. App registration and any operator-approved real-account acceptance remain operator actions.
+Automated tests use the fake Dropbox server and memory credentials only. The official registration’s key, redirect URIs, scopes and public client setting were checked in the console. These checks do not establish that a second user can sign in or that production access has been approved.

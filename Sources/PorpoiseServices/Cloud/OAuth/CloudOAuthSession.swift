@@ -52,6 +52,29 @@ public actor CloudOAuthSession {
         access = token.access_token; expiry = Date().addingTimeInterval(token.expires_in)
         requiresSignIn = false
     }
+    /// A browser grant supersedes outstanding refreshes only once its credential is safely stored.
+    /// Checking and committing on this actor prevents a late refresh from replacing the new grant.
+    func replacingBrowserGrant(_ token: CloudOAuthToken) throws -> CloudOAuthSession {
+        try Task.checkCancellation()
+        guard !disconnected else { throw CloudOAuthSessionError.reconnect }
+        if token.refresh_token == nil {
+            guard let existing = try credentials.read(clientID: clientID, accountID: accountID),
+                !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { throw CloudOAuthSessionError.reconnect }
+        }
+        try accept(token)
+        generation += 1; disconnected = true
+        refreshTask?.cancel(); refreshTask = nil
+        access = nil
+        return CloudOAuthSession(clientID: clientID, accountID: accountID, credentials: credentials, refresh: refresh, accepted: token)
+    }
+    private init(
+        clientID: String, accountID: UUID, credentials: any CloudCredentialStore,
+        refresh: @escaping @Sendable (String) async throws -> CloudOAuthToken, accepted: CloudOAuthToken
+    ) {
+        self.clientID = clientID; self.accountID = accountID; self.credentials = credentials; self.refresh = refresh
+        access = accepted.access_token; expiry = Date().addingTimeInterval(accepted.expires_in); grantedScope = accepted.scope
+    }
     public func accessToken(rejectedToken: String? = nil) async throws -> String {
         guard !disconnected, !requiresSignIn else { throw CloudOAuthSessionError.reconnect }
         if let access, access != rejectedToken, expiry.timeIntervalSinceNow > 60 { return access }

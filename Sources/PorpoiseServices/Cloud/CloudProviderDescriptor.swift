@@ -100,7 +100,7 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .dropbox, title: "Dropbox", brand: "dropbox", scheme: "dropbox", available: configuration.isConfigured,
                 signInInstructions:
-                    "Sign in to Dropbox and allow Porpoise to access your files. Then come back here. Nothing is typed into Porpoise.",
+                    "Sign in to Dropbox in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files throughout Dropbox.",
                 roots: [
                     .init(key: .myDrive, title: "Files", icon: "folder-cloud", counted: false),
                     .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),
