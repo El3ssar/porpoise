@@ -87,10 +87,13 @@ enum CloudStagedDownload {
         let partial = journal.partial(operationID)
         var record = try prepare(journal.load(operationID))
         if record.stagedComplete {
-            guard record.stagedURL == partial, JobJournal.Fingerprint(partial) == record.fingerprint else { throw CloudTransferError.sourceChanged }
+            guard record.stagedURL == partial, let expected = record.fingerprint, JobJournal.Fingerprint(partial) == expected
+            else { throw CloudTransferError.sourceChanged }
             if let checksum, try !checksum.verify(partial) { throw CloudContentError.checksum }
             context.nonTransferred(record.offset)
-            return (partial, try await verify())
+            let file = try await verify()
+            guard JobJournal.Fingerprint(partial) == expected else { throw CloudTransferError.sourceChanged }
+            return (partial, file)
         }
         try await context.checkpoint()
         try FileManager.default.createDirectory(
@@ -120,13 +123,27 @@ enum CloudStagedDownload {
             }
         case .data(let load):
             let bytes = try await load()
-            let output = try FileHandle(forWritingTo: partial); defer { try? output.close() }
+            // The path could have been replaced while awaiting the export. Never truncate a substitute.
+            guard let expected = record.fingerprint else { throw CloudTransferError.sourceChanged }
+            let fd = Darwin.open(partial.path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? output.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+                info.st_ino == expected.inode, JobJournal.Fingerprint(partial) == expected
+            else { throw CloudTransferError.sourceChanged }
             try output.truncate(atOffset: 0); try output.write(contentsOf: bytes); try output.synchronize()
-            record.offset = Int64(bytes.count)
+            // A failed remote revision check must leave an identifiable, unverified partial for cleanup.
+            guard let staged = JobJournal.Fingerprint(partial), staged.inode == expected.inode, staged.size == Int64(bytes.count)
+            else { throw CloudTransferError.sourceChanged }
+            record.offset = staged.size; record.fingerprint = staged
+            try journal.save(record)
         }
         if let checksum, try !checksum.verify(partial) { throw CloudContentError.checksum }
         let file = try await verify()
-        record.stagedURL = partial; record.fingerprint = JobJournal.Fingerprint(partial); record.stagedComplete = true
+        guard let staged = record.fingerprint, JobJournal.Fingerprint(partial) == staged else { throw CloudTransferError.sourceChanged }
+        record.stagedComplete = true
         finish(&record, file); try journal.save(record); context.progress(record.offset, record.offset)
         return (partial, file)
     }

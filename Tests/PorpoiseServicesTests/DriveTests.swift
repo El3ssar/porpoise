@@ -111,6 +111,9 @@ import Testing
             query.first { $0.name == "code_challenge" }?.value
                 == DriveOAuthTransaction.base64URL(Data(SHA256.hash(data: Data(transaction.verifier.utf8)))))
         #expect(query.first { $0.name == "code_challenge_method" }?.value == "S256")
+        #expect(query.filter { $0.name == "scope" }.map(\.value) == ["openid email profile https://www.googleapis.com/auth/drive"])
+        #expect(!DriveOAuthTransaction.grantsDrive(nil))
+        #expect(!DriveOAuthTransaction.grantsDrive("https://www.googleapis.com/auth/drive.file"))
         #expect(!query.contains { $0.name == "login_hint" })
         let again = try DriveOAuthTransaction(configuration: config, redirectURL: listener.redirectURL, loginHint: "a@example.invalid")
         #expect(
@@ -146,6 +149,29 @@ import Testing
 }
 
 @Suite(.serialized) struct DriveAccountTests {
+    @MainActor @Test func declinedDriveConsentDoesNotInstallOrReplaceAnAccount() async throws {
+        let server = try FakeDriveServer()
+        let credentials = MemoryCredentials()
+        let suite = "porpoise-drive-test-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DriveAccountStore(
+            defaults: defaults, credentials: credentials, configuration: server.config, baseURL: server.base.appendingPathComponent("drive/v3/"))
+        try await server.control(["scope": "openid email profile"])
+        await #expect(throws: DriveError.needsWriteAccess) { try await store.connect(openBrowser: openInFakeBrowser) }
+        #expect(store.accounts.isEmpty && !store.connecting)
+        try await server.control(["scope": "openid email profile https://www.googleapis.com/auth/drive"])
+        let account = try await store.connect(openBrowser: openInFakeBrowser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let original = try #require(store.client(for: account.id))
+        try credentials.save("prior-grant", clientID: server.config.clientID, accountID: account.id)
+        try await server.control(["scope": "openid email profile https://www.googleapis.com/auth/drive.readonly"])
+        await #expect(throws: DriveError.needsWriteAccess) { try await store.reauthorize(account, openBrowser: openInFakeBrowser) }
+        #expect(store.accounts == [account] && !store.connecting)
+        #expect(store.client(for: account.id) === original)
+        #expect(try credentials.read(clientID: server.config.clientID, accountID: account.id) == "prior-grant")
+    }
+
     @MainActor @Test func browserOAuthPersistenceDuplicateReauthorizationAndRemoval() async throws {
         let server = try FakeDriveServer()
         let credentials = MemoryCredentials()

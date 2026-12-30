@@ -144,7 +144,10 @@ final class ConnectSheet: SecondaryWindowController {
                 return t
             })
         cloud.spacing = ConnectTile.spacing
-        var limits = ["Box is unavailable in this build.", "OneDrive is unavailable in this build."]
+        var limits = [
+            "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive.",
+            "Box is unavailable in this build.", "OneDrive is unavailable in this build.",
+        ]
         if !CloudProvider.dropbox.descriptor.canConnectInProduction {
             limits.append("Dropbox requires an app key in Settings.")
         }
@@ -171,7 +174,8 @@ final class ConnectSheet: SecondaryWindowController {
         cancel.keyEquivalent = "\u{1b}"
         let stack = NSStackView()
         stack.orientation = .vertical
-        for v in [title, sub, Self.caption("CLOUD ACCOUNTS"), cloud] as [NSView] { stack.addArrangedSubview(v) }
+        let accountHeading = Self.row([Self.caption("CLOUD ACCOUNTS"), Self.linkButton("Privacy Policy", self, #selector(openPrivacyPolicy))])
+        for v in [title, sub, accountHeading, cloud] as [NSView] { stack.addArrangedSubview(v) }
         for label in cloudLimits { stack.addArrangedSubview(label) }
         stack.addArrangedSubview(Self.caption("SERVERS"))
         stack.addArrangedSubview(servers)
@@ -386,6 +390,10 @@ final class ConnectSheet: SecondaryWindowController {
 
     // MARK: Cloud sign-in
 
+    @objc private func openPrivacyPolicy() {
+        NSWorkspace.shared.open(URL(string: "https://porpoise.dev/privacy/")!)
+    }
+
     private func startCloud(_ provider: CloudProvider) {
         guard provider.descriptor.canConnectInProduction else { show(.pick); return }
         show(.waiting(provider))
@@ -553,6 +561,7 @@ final class ConnectTile: NSControl {
         heightAnchor.constraint(equalToConstant: Self.size.height).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         toolTip = available ? nil : "\(title) is coming in a later version."
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(available ? title : "\(title), coming soon")
         setAccessibilityEnabled(available)

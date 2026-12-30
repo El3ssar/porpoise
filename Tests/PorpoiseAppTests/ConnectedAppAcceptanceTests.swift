@@ -910,6 +910,7 @@ struct ConnectSheetAcceptanceTests {
         let tileIDs = cloud.map { "tile-" + $0.rawValue } + servers.map { "tile-" + $0.rawValue }
         let limits =
             [
+                "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive.",
                 "Box is unavailable in this build.",
                 "OneDrive is unavailable in this build.",
                 "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
@@ -932,7 +933,7 @@ struct ConnectSheetAcceptanceTests {
             let labels = controls.compactMap { $0 as? NSTextField }
             let buttons = controls.compactMap { $0 as? NSButton }
             #expect(controls.count == tiles.count + labels.count + buttons.count)
-            #expect(buttons.map(\.title) == ["Cancel"])
+            #expect(buttons.map(\.title) == ["Privacy Policy", "Cancel"])
             #expect(labels.map(\.stringValue).sorted() == (limits + captions).sorted())
             #expect(tiles.count == tileIDs.count && tiles.compactMap { $0.identifier?.rawValue }.sorted() == tileIDs.sorted())
             #expect(!views.contains { ["tile-box", "tile-oneDrive"].contains($0.identifier?.rawValue ?? "") })

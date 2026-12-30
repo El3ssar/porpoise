@@ -88,7 +88,7 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .googleDrive, title: "Google Drive", brand: "google-drive", scheme: "gdrive", available: true,
                 signInInstructions:
-                    "Sign in to Google and allow Porpoise to see your Drive files. Then come back here. Nothing is typed into Porpoise.",
+                    "Review access to your Google profile, email and all Drive files in the browser. Return here after signing in.",
                 roots: [
                     .init(key: .myDrive, title: "My Drive", icon: "folder-cloud", counted: false),
                     .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),

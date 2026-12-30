@@ -69,6 +69,126 @@ import Testing
         #expect(traces(of: account.id, in: roots).isEmpty, "\(traces(of: account.id, in: roots))")
     }
 
+    @Test func driveExportCannotOverwriteOrAdoptASubstituteDuringNetworkWaits() async throws {
+        let scratch = try Scratch()
+        let journal = DriveMutationJournal(folder: scratch.url)
+        let unrelated = Data("unrelated".utf8)
+        for replaceDuringLoad in [true, false] {
+            let id = UUID(), partial = journal.partial(id)
+            let download = CloudStagedDownload.Transfer.data {
+                if replaceDuringLoad { try unrelated.write(to: partial, options: .atomic) }
+                return Data("export".utf8)
+            }
+            await #expect(throws: CloudTransferError.sourceChanged) {
+                try await CloudStagedDownload.run(
+                    journal: journal, operationID: id, context: .init(), transfer: download, checksum: nil,
+                    prepare: { _ in DriveMutationRecord(operationID: id, accountID: UUID(), kind: "download") },
+                    fetch: { _, _ in throw CloudTransferError.invalidResponse },
+                    verify: { try unrelated.write(to: partial, options: .atomic) }, finish: { _, _ in })
+            }
+            #expect(try Data(contentsOf: partial) == unrelated)
+            #expect(try journal.load(id)?.phase == .transferring)
+            #expect(try journal.load(id)?.fingerprint != JobJournal.Fingerprint(partial))
+        }
+    }
+
+    @MainActor @Test func driveDisconnectRemovesExportAfterRevisionCheckFails() async throws {
+        let server = try FakeDriveServer()
+        let store = server.accountStore()
+        let account = try await store.connect(openBrowser: openInFakeBrowser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let client = try #require(store.client(for: account.id))
+        let journal = client.mutationJournal
+        let id = UUID(), partial = journal.partial(id)
+        defer {
+            try? FileManager.default.removeItem(at: partial)
+            try? journal.remove(id)
+        }
+        let document = try await client.file("doc-a")
+        try await server.control(["changeRevisionDuringDownload": true])
+        await #expect(throws: DriveMutationError.sourceChanged) {
+            try await client.downloadToStaging(document, operationID: id)
+        }
+        let record = try #require(try journal.load(id))
+        #expect(record.phase == .transferring)
+        #expect(try Data(contentsOf: partial) == Data("fixture bytes".utf8))
+        #expect(record.fingerprint == JobJournal.Fingerprint(partial))
+        try await store.disconnect(account)
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+        #expect(try journal.load(id) == nil)
+    }
+
+    @MainActor @Test func driveDisconnectPreservesReplacedPartialAndCanRetry() async throws {
+        let server = try FakeDriveServer()
+        let store = server.accountStore()
+        let account = try await store.connect(openBrowser: openInFakeBrowser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let client = try #require(store.client(for: account.id))
+        let journal = client.mutationJournal
+        let id = UUID(), fm = FileManager.default
+        let partial = journal.partial(id)
+        try fm.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: partial)
+            try? journal.remove(id)
+        }
+        try Data("owned".utf8).write(to: partial)
+        var record = DriveMutationRecord(operationID: id, accountID: account.id, kind: "download")
+        record.destinationURL = partial
+        record.fingerprint = JobJournal.Fingerprint(partial)
+        try journal.save(record)
+        let replacement = Data("unrelated".utf8)
+        try replacement.write(to: partial, options: .atomic)
+        await #expect(throws: DriveMutationError.sourceChanged) { try await store.disconnect(account) }
+        #expect(try Data(contentsOf: partial) == replacement)
+        #expect(try journal.load(id) == record)
+        #expect(store.accounts.contains(account))
+
+        try fm.removeItem(at: partial)
+        try fm.createDirectory(at: partial, withIntermediateDirectories: false)
+        let unrelated = partial.appendingPathComponent("keep")
+        try replacement.write(to: unrelated)
+        await #expect(throws: DriveMutationError.sourceChanged) { try await store.disconnect(account) }
+        #expect(try Data(contentsOf: unrelated) == replacement)
+        #expect(try journal.load(id) == record)
+
+        try fm.removeItem(at: partial)
+        try await store.disconnect(account)
+        #expect(try journal.load(id) == nil)
+        #expect(store.accounts.isEmpty)
+    }
+
+    @MainActor @Test func driveDisconnectRemovesOwnedDownloadButNotAnotherAccountsChild() async throws {
+        let server = try FakeDriveServer()
+        let store = server.accountStore()
+        let account = try await store.connect(openBrowser: openInFakeBrowser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let client = try #require(store.client(for: account.id))
+        let journal = client.mutationJournal
+        var own = DriveMutationRecord(operationID: UUID(), accountID: account.id, kind: "download")
+        let foreign = DriveMutationRecord(operationID: UUID(), accountID: UUID(), kind: "download")
+        let fm = FileManager.default
+        let partial = journal.partial(own.operationID), other = journal.partial(foreign.operationID)
+        try fm.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer {
+            for entry in [own, foreign] {
+                try? fm.removeItem(at: journal.partial(entry.operationID))
+                try? journal.remove(entry.operationID)
+            }
+        }
+        try Data("owned".utf8).write(to: partial)
+        try Data("foreign".utf8).write(to: other)
+        own.downloadOperationID = foreign.operationID
+        own.fingerprint = JobJournal.Fingerprint(partial)
+        try journal.save(own)
+        try journal.save(foreign)
+        try await store.disconnect(account)
+        #expect(!fm.fileExists(atPath: partial.path))
+        #expect(try journal.load(own.operationID) == nil)
+        #expect(try Data(contentsOf: other) == Data("foreign".utf8))
+        #expect(try journal.load(foreign.operationID) == foreign)
+    }
+
     @Test func passwordsInAddressesGoToTheKeychain() {
         let store = MemoryCredentials()
         let typed = URL(string: "ftp://alex:s%40cret@files.example.com/pub/")!

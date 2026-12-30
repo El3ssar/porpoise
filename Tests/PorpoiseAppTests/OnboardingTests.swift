@@ -307,8 +307,10 @@ import Testing
         }
         let content = try #require(sheet.window?.contentView)
         func tiles(_ v: NSView) -> [ConnectTile] { ((v as? ConnectTile).map { [$0] } ?? []) + v.subviews.flatMap(tiles) }
+        #expect(tiles(content).allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
         let ids = Set(tiles(content).compactMap { $0.identifier?.rawValue })
         let labels = texts(in: content)
+        #expect(labels.contains { $0.contains("read, create, edit and delete files across your Drive") })
         for provider in CloudProvider.allCases {
             let enabled = provider.descriptor.canConnectInProduction
             #expect(ids.contains("tile-" + provider.rawValue) == enabled)
