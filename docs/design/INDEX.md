@@ -21,8 +21,8 @@ over flat columns. Conditions are compiled once per query into allocation-free c
 the scope and the patch exclusions become per-entry maps built in one forward pass (parents precede children): a
 path match ends in some entry's name, which therefore contains the needle's last component, so those entries come from
 an arena scan and are checked against the tail of their path; their descendants inherit. `regex:` runs POSIX
-`regexec` (REG_ICASE) directly on the NUL-terminated folded bytes when the pattern has a POSIX equivalent (`\d`, `\w`,
-`\s` translated; lookaround, lazy quantifiers or `\b` fall back to NSRegularExpression). Each part keeps at most
+`regexec` (REG_ICASE) on single-line ASCII names when the ASCII pattern has a POSIX equivalent.
+Other patterns and names use NSRegularExpression on the original spelling. Each part keeps at most
 `limit` hits and the parts are joined in crawl order, so results are the first `limit` matches exactly as before.
 Paths looked up for scopes and patches are cached per snapshot. Results are limited to 5,000, as in the folder search.
 Cancellation is checked as each part starts and every 4,096 entries.
@@ -68,7 +68,7 @@ All unqualified terms must match the name; matching ignores case and diacritics 
 | `dm:today` | Modified during the current local calendar day |
 | `dm:>2026-01-01` | Modified on a later day (`>=`, `<`, `<=`, `=` supported) |
 | `folder:` / `file:` | Directories / non-directories; `true` or `false` also accepted |
-| `regex:^report.*pdf$` | Foundation regular expression on the folded name |
+| `regex:^report.*pdf$` | Case-insensitive regular expression on the original name. Plain `cafe` matches `Café`, while `regex:cafe` does not. |
 
 Dates denote whole calendar days: `>2026-01-01` begins at January 2 midnight; `<=2026-01-01` ends exclusively at January 2 midnight. Multiple path constraints are ANDed. Regex and very broad path queries can cost more than plain name terms; the latency target is a benchmark target, not a deadline for arbitrary expressions.
 
