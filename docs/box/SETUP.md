@@ -1,21 +1,8 @@
-# Register Box for a Porpoise build
+# Connect Box to Porpoise
 
-> Maintainer setup reviewed against official documentation on 2026-11-04.
-> Provider-console registration, production approval and real-account consent remain unverified.
-
-For the Porpoise maintainer/operator. Register one Box OAuth 2.0 application for the distributed build; ordinary users
-authorize it in their browser with their own Box account. A free Box account can create the application and nothing is
-paid for. Porpoise signs in with the authorization code flow and a loopback callback on this Mac. It also sends PKCE S256
-parameters, but Box’s current [authorization](https://developer.box.com/reference/get-authorize/) and
-[token](https://developer.box.com/reference/post-oauth2-token/) references do not document their enforcement. Local
-fixtures cannot establish provider-enforced PKCE protection. No hosted callback service is needed.
-
-Box differs from Dropbox and OneDrive here: its token endpoint requires the application's **client secret** for every
-code exchange and refresh, desktop apps included
-([OAuth 2.0 without SDKs](https://developer.box.com/guides/authentication/oauth2/without-sdk/)). The secret therefore
-ships inside the app, as Google Drive's desktop client secret does. Anyone who downloads the app can read it, so it only
-identifies the application. It protects no user data: each person's access still needs their own browser sign-in and
-consent, and their tokens stay in their Keychain. Treat it like the other build keys: keep it out of the repository.
+Box requires a client ID and secret to [exchange and refresh tokens](https://developer.box.com/guides/authentication/oauth2/without-sdk/).
+A secret packaged in a public download could be copied by anyone. Porpoise uses a registration you control instead.
+Set it up once on your Mac, then authorize each Box account in the browser.
 
 ## Create and configure the application
 
@@ -42,34 +29,27 @@ Box enterprises can restrict which applications their users may authorize (Admin
 Apps Manager). Someone in such an enterprise sees an authorization error until their administrator enables Porpoise.
 That approval, and any publishing to the Box App Center, are operator or customer actions outside this repository.
 
-## Supply the client ID and secret
+## Connect on your Mac
 
-Porpoise resolves the first source that has a client ID and takes both values from that same source, so an ID is never
-paired with another application's secret:
+1. Open **Porpoise → Settings → Accounts & Servers → Show Sign-in Configuration** and choose **Box Registration…**.
+2. Enter both values from Box and save. Porpoise stores the secret in macOS Keychain.
+   Keep the secret out of shared files, screenshots and support requests.
+3. Open **Connect**, choose **Box**, sign in on Box’s website and approve access.
+4. Open **All Files** in Porpoise. Test with a sample file before moving important work.
 
-1. `PORPOISE_BOX_CLIENT_ID` and `PORPOISE_BOX_CLIENT_SECRET` in the app process environment (test instances only).
-2. **Porpoise Settings → Accounts & Servers → Sign-in configuration → Box client ID** and **Box client secret** (a person's own
-   application).
-3. `BoxClientID` and `BoxClientSecret` in the app's Info.plist.
-
-Values are trimmed. Without both values, Connect lists Box as **Unavailable in this build**. To embed them in a local build, use
-`PORPOISE_BOX_CLIENT_ID='…' PORPOISE_BOX_CLIENT_SECRET='…' scripts/make-app.sh`, or put the client ID on the first line
-and the secret on the second of the git-ignored `.box-oauth` file. For releases, set the repository Actions secrets
-`BOX_CLIENT_ID` and `BOX_CLIENT_SECRET`. `release.yml` passes them to `make-app.sh` and checks that the bundle carries
-them. If they are unset, Box is unavailable in that release.
-
-An account remembers the client ID it signed in with. Changing the configured application later doesn't break existing
-accounts until they need to sign in again.
+If the browser refuses the connection, check the redirect URI and your organization’s app policy.
+If you need to change registrations, finish pending edits and transfers and disconnect your Box accounts first.
+Removing local registration details does not delete your application at Box.
 
 ## What the engine does on the wire
 
 - Sign-in: `https://account.box.com/api/oauth2/authorize` with `response_type=code`, `state`, `redirect_uri` and a PKCE
   challenge, then `https://api.box.com/oauth2/token` with the client ID and secret. Box refresh tokens are single use:
   each refresh's new one replaces the stored one. Signing out revokes the refresh token at
-  `https://api.box.com/oauth2/revoke` (best effort) and forgets every credential and local copy here.
+  `https://api.box.com/oauth2/revoke` (best effort) and removes local account data. The separate app registration remains available.
 - Bearer tokens go only to `api.box.com` and `upload.box.com`. A download is a redirect from `/files/{id}/content` to a
   pre-authenticated `dl.boxcloud.com` URL. Porpoise reads the redirect without following it and fetches the bytes
-  without the bearer. The events long poll uses Box's realtime server URL, also without the bearer. Download URLs are
+  without the bearer. Events use a secure Box realtime endpoint without the bearer, or periodic checks through the API. Download URLs are
   kept in memory only. Chunked upload session IDs are kept in the credential store, never in journals.
 - Changes come from the user's event stream (`/events`, starting at `now`) and Box's long poll. Deleting moves items to
   Box's trash and Undo restores them; Box refuses a restore when the name is taken, so nothing is replaced.

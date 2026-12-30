@@ -24,7 +24,7 @@ enum AccountsSettingsPage {
         objc_setAssociatedObject(first, &WebDocumentsVisibility.key, follow, .OBJC_ASSOCIATION_RETAIN)
     }
 
-    static func build(_ f: FormBuilder) {
+    @MainActor static func build(_ f: FormBuilder) {
         f.section("Accounts and servers")
         f.value("Connected:") { summary(CloudAccounts.shared.accounts.count, ConnectionProfiles.shared.profiles.count) }
         // The page's main action, in the control column under the count.
@@ -42,6 +42,11 @@ enum AccountsSettingsPage {
                 }
             }
             _ = f.note("Leave a field blank to use the registration included with this build.")
+            f.value("Box:") { CloudProvider.box.descriptor.canConnectInProduction ? "Configured" : "Requires your own Box app" }
+            f.button("Box Registration…") { [weak f] in
+                guard let window = f?.view.window else { return }
+                BoxRegistrationEditor().present(on: window) { f?.refresh() }
+            }
         }
     }
 

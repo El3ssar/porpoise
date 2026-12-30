@@ -4,14 +4,14 @@ import PorpoiseServices
 extension AppDelegate {
     #if DEBUG
     @MainActor private static var effects:
-        (drive: () -> CloudBackend, dropbox: () -> CloudBackend, oneDrive: () -> CloudBackend, other: (String) -> Void)?
+        (drive: () -> CloudBackend, dropbox: () -> CloudBackend, oneDrive: () -> CloudBackend, box: () -> CloudBackend, other: (String) -> Void)?
     @MainActor static func withIsolatedLaunchEffects(
         drive: @escaping () -> CloudBackend, dropbox: @escaping () -> CloudBackend, oneDrive: @escaping () -> CloudBackend,
-        nonCloud: @escaping (String) -> Void, _ body: () -> Void
+        box: @escaping () -> CloudBackend, nonCloud: @escaping (String) -> Void, _ body: () -> Void
     ) {
         let old = effects
         defer { effects = old }
-        effects = (drive, dropbox, oneDrive, nonCloud)
+        effects = (drive, dropbox, oneDrive, box, nonCloud)
         body()
     }
     #endif
@@ -103,6 +103,9 @@ extension AppDelegate {
             if !CloudProvider.oneDrive.descriptor.canConnectInProduction {
                 OneDriveAccountStore.noteMissingRegistration()
             }
+            if !CloudProvider.box.descriptor.canConnectInProduction {
+                BoxAccountStore.noteMissingRegistration()
+            }
             CloudAccounts.shared.backend = Self.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) { provider in
                 switch provider {
                 case .googleDrive:
@@ -120,7 +123,11 @@ extension AppDelegate {
                     if let effects = Self.effects { return effects.oneDrive() }
                     #endif
                     return OneDriveCloudBackend(store: .shared)
-                case .box: preconditionFailure("Unreleased cloud service")
+                case .box:
+                    #if DEBUG
+                    if let effects = Self.effects { return effects.box() }
+                    #endif
+                    return BoxCloudBackend(store: .shared)
                 }
             }
         }

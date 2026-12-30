@@ -40,6 +40,8 @@ struct CloudSignedRange: Sendable {
     let resolve: @Sendable (_ renew: Bool) async throws -> URL
     let wait: @Sendable (TimeInterval) async throws -> Void
     let reached: @Sendable (Error?) -> Void
+    var permitsRedirect: (@Sendable (URL) -> Bool)?
+    var checkRegistration: (@Sendable () throws -> Void)?
 
     /// Preview callers buffer at most 1 MiB. Full downloads stream into the range writer.
     func read(_ range: Range<Int64>) async throws -> Data {
@@ -66,10 +68,11 @@ struct CloudSignedRange: Sendable {
             var retries = 0
             while true {
                 try Task.checkCancellation()
+                try checkRegistration?()
                 var request = URLRequest(url: link)
                 if range != nil { request.setValue("bytes=\(bounds)", forHTTPHeaderField: "Range") }
                 var remaining = requested.count
-                let response = try await http.stream(request) { bytes, head in
+                let response = try await http.stream(request, permitsRedirect: permitsRedirect) { bytes, head in
                     try Task.checkCancellation()
                     // Stop on the first buffer instead of draining a full file on every parallel connection.
                     if head.statusCode == 200, range != nil {

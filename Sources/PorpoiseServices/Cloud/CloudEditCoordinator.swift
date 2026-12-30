@@ -103,7 +103,11 @@ public final class CloudEditCoordinator {
             do {
                 for edits in [store] + (try await additional()) {
                     for id in try await edits.holdPending() {
-                        set(id) { if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged } }
+                        set(id) {
+                            if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged }
+                            // The hold may precede the editor's debounced save. Expose Send Now immediately.
+                            if $0.mark == .editing || $0.mark == .saved { $0.mark = .unsent("Account settings changed.") }
+                        }
                     }
                 }
                 completion(true)
@@ -234,7 +238,7 @@ public final class CloudEditCoordinator {
         {
             return oneDrive(client, file: file)
         }
-        if let provider = RemoteFS.provider(for: item.url) as? BoxProvider,
+        if let provider = RemoteFS.provider(for: item.url) as? BoxProvider, provider.client.eligible(),
             let file = provider.metadata(item.url), file.revision != nil, file.etag != nil, file.canDownload,
             (!checkAccount || CloudAccounts.shared.accountDenial(for: item.url) == nil)
         {

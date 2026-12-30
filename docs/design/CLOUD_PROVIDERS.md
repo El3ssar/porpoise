@@ -78,7 +78,7 @@ separate evidence; fake-server tests do not authorize real-account probing.
 `CompositeCloudBackend` composes Drive, Dropbox, OneDrive and Box account adapters. `CloudFileProvider` supplies cached
 browsing, previews and playback; `CloudTransferProvider` preserves opaque destination IDs in Activity.
 Dropbox Connect is enabled only when a nonblank app key resolves from env, Settings or Info.plist; without it
-the tile remains Coming soon. URL routing and the Settings key field remain available independently.
+sign-in is unavailable. URL routing and the Settings key field remain available independently.
 See [Dropbox setup](../dropbox/SETUP.md) for registration and the exact fixed loopback callback.
 The implementation uses the following engine capabilities:
 
@@ -140,7 +140,7 @@ Wire contracts were checked against Dropbox's primary references:
 
 `OneDriveClient`, `OneDriveAccountStore`, `OneDriveProvider` and `OneDriveCloudBackend` follow the Dropbox adapter on the
 same mechanics; `CompositeCloudBackend` composes the providers. Registration and the public client ID are in
-[OneDrive setup](../onedrive/SETUP.md). Without a client ID the tile stays Coming soon.
+[OneDrive setup](../onedrive/SETUP.md). The Settings override also works in builds without a bundled client ID.
 
 - Identity: `OneDriveLocation` is `onedrive://<account>/<item ID>?drive=<drive ID>`, each opaque ID one escaped value.
   An empty item is the drive's root; the root's real ID is learned from Graph and names the same item. Items others
@@ -159,11 +159,11 @@ same mechanics; `CompositeCloudBackend` composes the providers. Registration and
   `nextExpectedRanges`, an expired session restarted from zero. New names use `conflictBehavior=fail`; replacement and
   edit save-back send `If-Match` with the baseline revision. A lost final response stays `uncertain`.
 - Mutations: create, rename/move (PATCH, `conflictBehavior=fail`) and delete (`If-Match`) are journaled and never
-  replayed after a lost response. Copy is Graph's long-running action: the monitor URL is journaled, so an interrupted
-  copy is followed, not started twice. Deleted items go to OneDrive's recycle bin, but there is no in-app Undo;
+  replayed after a lost response. Copy is Graph's long-running action: the credential store holds the monitor URL.
+  Porpoise follows interrupted copies without starting a second copy. Deleted items go to OneDrive's recycle bin, but there is no in-app Undo;
   folders need explicit confirmation, as in Dropbox.
 - Search is Graph's `search(q=…)` (names and contents; no names-only option), scoped to a folder or the drive.
-  Shared with me is `/me/drive/sharedWithMe`; share links resolve through `/shares/u!…/driveItem`, read only, never
+  Direct share links resolve through `/shares/u!…/driveItem`, read only, never
   redeemed. Quota is the drive's `quota`.
 
 The fixture is `scripts/fake-graph-server.py`: rotated refresh tokens, paging and delta links (and a foreign-host link),
@@ -186,8 +186,8 @@ Wire contracts were checked against Microsoft's references:
 ## Box engine
 
 `BoxClient`, `BoxAccountStore`, `BoxProvider` and `BoxCloudBackend` follow the OneDrive adapter on the same mechanics;
-`CompositeCloudBackend` composes all four providers. Registration, the client ID and secret, and why a desktop build
-carries Box's client secret are in [Box setup](../box/SETUP.md). Without both values the tile stays Coming soon.
+`CompositeCloudBackend` composes all four providers. Each Mac uses its own [Box registration](../box/SETUP.md).
+The client secret stays in Keychain. Releases contain no Box application credentials.
 
 - Identity: `BoxLocation` is `box://<account>/<item ID>?type=<file|folder|web_link>`, the opaque ID one escaped segment.
   Box has no endpoint for an item of unknown type, so the type travels with the location (an item without one is looked

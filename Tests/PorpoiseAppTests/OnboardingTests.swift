@@ -289,6 +289,54 @@ import Testing
         #expect(checks == 1 && explained == 1)
     }
 
+    @Test func boxRegistrationEnablesConnectWithoutDisplayingOrPersistingTheSecretInSettings() throws {
+        _ = NSApplication.shared
+        try #require(CredentialStores.isIsolated)
+        Settings.store.removeObject(forKey: "boxClientID")
+        let currentID = UUID().uuidString
+        defer { try? BoxApplicationSecret.remove(clientID: currentID) }
+        let old = CloudAccounts.shared.backend
+        defer { CloudAccounts.shared.backend = old }
+        let box = DemoCloudBackend()
+        var installations = 0
+        CloudAccounts.shared.backend = AppDelegate.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) { provider in
+            if provider == .box { installations += 1; return box }
+            return DemoCloudBackend()
+        }
+        let picker = ConnectSheet(open: { _ in Issue.record("Unexpected navigation") })
+        defer { picker.close(nil) }
+        func tiles(_ view: NSView) -> [ConnectTile] { ((view as? ConnectTile).map { [$0] } ?? []) + view.subviews.flatMap(tiles) }
+        func boxTile() throws -> ConnectTile? {
+            picker.show(.pick)
+            return tiles(try #require(picker.window?.contentView)).first { $0.identifier?.rawValue == "tile-box" }
+        }
+        #expect(try boxTile() == nil)
+        let editor = BoxRegistrationEditor()
+        editor.client.stringValue = currentID
+        #expect(throws: CloudOAuthError.self) { try editor.apply(.alertFirstButtonReturn) { false } }
+        #expect(!CloudProvider.box.descriptor.canConnectInProduction && installations == 0)
+        editor.secret.stringValue = "synthetic"
+        try editor.apply(.alertFirstButtonReturn) { false }
+        #expect(editor.secret.stringValue.isEmpty)
+        #expect(Settings.store.object(forKey: "boxClientSecret") == nil)
+        #expect(Settings.store.string(forKey: "boxClientID") == currentID)
+        let again = BoxRegistrationEditor()
+        #expect(!again.client.isEditable && again.secret.stringValue.isEmpty)
+        again.secret.stringValue = "discard"
+        try again.apply(.alertSecondButtonReturn) { false }
+        #expect(again.secret.stringValue.isEmpty && BoxConfiguration.selected().clientSecret == "synthetic")
+        let tile = try #require(try boxTile())
+        #expect(tile.accessibilityLabel() == "Box" && tile.isAccessibilityElement())
+        try #require(tile.accessibilityPerformPress())
+        #expect(picker.page == .waiting(.box) && installations == 1 && box.isSigningIn)
+        #expect(throws: CloudConnectionError.busy) { try again.apply(.alertThirdButtonReturn) { true } }
+        #expect(CloudProvider.box.descriptor.canConnectInProduction)
+        picker.close(nil)
+        try again.apply(.alertThirdButtonReturn) { false }
+        #expect(try boxTile() == nil)
+        #expect(!CloudProvider.box.descriptor.canConnectInProduction && box.browserRequests.count == 1)
+    }
+
     @Test func oneDriveRegistrationChangesThePickerAndRoutingWithoutRestart() throws {
         _ = NSApplication.shared
         Settings.store.removeObject(forKey: "oneDriveClientID")

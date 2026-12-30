@@ -25,7 +25,11 @@ extension BoxProvider: CloudTransferProvider {
     }
     public func verifyTransfer(_ receipt: CloudTransferReceipt) throws {
         let fresh = try CloudAwait.run { try await self.fetch(receipt.url) }
-        guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh))) else {
+        let current = client.contentSource.remoteItem(fresh)
+        guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: current)),
+            expected.item.name == current.name, expected.item.parents == current.parents,
+            fresh.isFolder || (fresh.canDownload && fresh.revision?.isEmpty == false && fresh.sha1?.isEmpty == false && fresh.size != nil)
+        else {
             throw BoxError.sourceChanged
         }
     }
@@ -60,9 +64,21 @@ extension BoxProvider: CloudTransferProvider {
         var receipt = try transferReceipt(result); receipt.sourceRemoved = move; return receipt
     }
     public func recoverTransfer(_ operation: UUID, in folder: URL) throws -> CloudTransferReceipt? {
-        _ = try location(folder)
+        let parent = try folderID(folder)
         guard let record = try client.journal.load(operation) else { return nil }
-        if record.phase == "done", let result = record.result {
+        if record.phase == "done" {
+            guard let result = record.result, result.parentID == parent else { throw BoxError.uncertain }
+            switch record.kind {
+            case "upload", "replace":
+                guard record.verifiedUpload(result, parentID: parent) else { throw BoxError.uncertain }
+            case "create":
+                guard result.isFolder, record.path == parent, result.name == record.destination else { throw BoxError.uncertain }
+            case "move", "copy":
+                guard record.destination == parent + "/" + result.name, (record.kind == "move") == (record.path == result.id) else {
+                    throw BoxError.uncertain
+                }
+            default: throw BoxError.uncertain
+            }
             var receipt = try transferReceipt(result); receipt.sourceRemoved = record.kind == "move"; return receipt
         }
         if ["uncertain", "submitted", "committing"].contains(record.phase) { throw BoxError.uncertain }
@@ -82,7 +98,10 @@ extension BoxProvider: CloudTransferProvider {
         let client = client
         try CloudAwait.run {
             let file = try await self.fetch(source), current = CloudTransferSnapshot(item: client.contentSource.remoteItem(file))
-            guard !file.isFolder, snapshot.map({ $0.matches(current) }) ?? (revision == file.revision) else { throw BoxError.sourceChanged }
+            guard file.canDownload, file.revision?.isEmpty == false, file.sha1?.isEmpty == false,
+                snapshot.map({ $0.matches(current) && $0.item.name == current.item.name && $0.item.parents == current.item.parents })
+                    ?? (revision == file.revision)
+            else { throw BoxError.sourceChanged }
             _ = try await client.delete(file)
         }
     }

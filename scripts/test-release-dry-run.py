@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Rehearse the workflow's version step on a real branch with an existing tag."""
 import os
+import plistlib
+import sys
+import textwrap
 from pathlib import Path
 import re
 import subprocess
@@ -11,6 +14,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class ReleaseDryRunTests(unittest.TestCase):
+    def test_release_refuses_bundled_box_credentials(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        self.assertNotIn('secrets.BOX_CLIENT', workflow)
+        self.assertNotIn('PORPOISE_BOX_CLIENT', (ROOT / 'scripts/make-app.sh').read_text())
+        guard = workflow.split("python3 -I - <<'PYTHON'\n", 1)[1].split('\n          PYTHON', 1)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            info = Path(folder) / 'build/Porpoise.app/Contents/Info.plist'
+            info.parent.mkdir(parents=True)
+            for key in ('OneDriveClientID', 'BoxClientID', 'BoxClientSecret'):
+                info.write_bytes(plistlib.dumps({key: 'fixture'}))
+                check = subprocess.run([sys.executable, '-I', '-c', textwrap.dedent(guard)], cwd=folder, capture_output=True)
+                self.assertEqual(check.returncode == 0, key == 'OneDriveClientID')
+                if key.startswith('Box'):
+                    self.assertIn(b'Box credentials must be configured locally', check.stderr)
+
     def test_existing_version_never_leaves_selected_branch_or_calls_github(self):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
         step = workflow.split('      - name: Work out the version\n', 1)[1].split('\n      #', 1)[0]

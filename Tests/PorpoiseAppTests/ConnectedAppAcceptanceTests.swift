@@ -400,7 +400,7 @@ struct StartupReleaseAcceptanceTests {
     @Test func actualStartupNeverTouchesBlockedStores() throws {
         _ = NSApplication.shared
         Settings.store.set("fixture", forKey: "oneDriveClientID")
-        Settings.store.set("fixture", forKey: "boxClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         Settings.store.set("fixture", forKey: "dropboxAppKey")
         let old = CloudAccounts.shared.backend
         let launch = CloudEditCoordinator.shared.restoresAtLaunch
@@ -434,6 +434,10 @@ struct StartupReleaseAcceptanceTests {
             oneDrive: {
                 calls.append(.oneDrive)
                 return fakeOneDrive
+            },
+            box: {
+                Issue.record("Box has no registration")
+                return DemoCloudBackend()
             }, nonCloud: { effects.append($0) }
         ) {
             app.connectServices()
@@ -738,11 +742,12 @@ struct StartupReleaseAcceptanceTests {
         CloudProviderDescriptor.observeBlockedAccess = { effects.append($0) }
         defer { CloudProviderDescriptor.observeBlockedAccess = nil }
         try verifyAccessCounters(effects)
-        for key in ["oneDriveClientID", "boxClientID", "boxClientSecret"] { Settings.store.set("fixture", forKey: key) }
+        Settings.store.set("fixture", forKey: "oneDriveClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         Settings.store.removeObject(forKey: "dropboxAppKey")
         let configured = CloudProviderDescriptor.catalog(
             dropbox: .init(appKey: ""), oneDrive: .init(clientID: "fixture"),
-            box: .init(clientID: "fixture", clientSecret: "fixture"))
+            box: .init(clientID: "fixture", clientSecret: ""))
         let providers: [CloudProvider] = [.box, .oneDrive, .googleDrive]
         let saved = providers.map { CloudAccount(id: UUID().uuidString, provider: $0, email: "", displayName: "Fixture", canWrite: false) }
         let spy = Spy(saved)
@@ -758,7 +763,7 @@ struct StartupReleaseAcceptanceTests {
             (.oneDrive, "https://1drv.ms/f/fixture"),
             (.googleDrive, "https://drive.google.com/drive/folders/fixture"),
         ] {
-            try #require(configured.contains { $0.provider == provider && $0.available })
+            try #require(configured.contains { $0.provider == provider && $0.available == (provider != .box) })
             try #require(CloudProviderDescriptor.linkProvider(link)?.provider == provider)
             let item = try #require(accounts.accounts.first { $0.provider == provider })
             try #require(!item.canWrite)
@@ -809,7 +814,7 @@ struct StartupReleaseAcceptanceTests {
                 #expect(spy.calls == (released ? ["resolve:" + link] : []))
                 #expect(effects.value.isEmpty)
                 #expect(built == [.googleDrive, .oneDrive])
-                #expect(Settings.store.string(forKey: "boxClientSecret") == "fixture")
+                #expect(Settings.store.object(forKey: "boxClientSecret") == nil)
             }
         }
     }
@@ -823,9 +828,10 @@ struct StartupReleaseAcceptanceTests {
             calls.append(provider)
             return DemoCloudBackend()
         }
-        #expect(Set(calls) == Set([CloudProvider.googleDrive, .dropbox, .oneDrive]) && calls.count == 3)
+        #expect(Set(calls) == Set(CloudProvider.allCases) && calls.count == 4)
         #expect(Set(backend.backends.keys) == Set(calls))
         Settings.store.set("fixture", forKey: "oneDriveClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         for provider in [CloudProvider.oneDrive, .box, .googleDrive] {
             let item = CloudAccount(id: UUID().uuidString, provider: provider, email: "", displayName: "Fixture")
             let fake = DemoCloudBackend(accounts: [item])
@@ -849,7 +855,7 @@ struct ConnectSheetAcceptanceTests {
     @Test func settingsNeverTouchBlockedRegistrationOrHideDropboxSetup() throws {
         _ = NSApplication.shared
         Settings.store.removeObject(forKey: "dropboxAppKey")
-        Settings.store.set("fixture-box", forKey: "boxClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         Settings.store.set("fixture-drive", forKey: "oneDriveClientID")
         let accesses = Locked<[String]>([])
         CloudProviderDescriptor.observeBlockedAccess = { accesses.append($0) }
@@ -866,7 +872,8 @@ struct ConnectSheetAcceptanceTests {
         let row = try #require(form.stack.arrangedSubviews.first { label.isDescendant(of: $0) })
         let input = try #require(descendants(row).compactMap { $0 as? ClosureTextField }.first)
         #expect(!input.isHiddenOrHasHiddenAncestor && input.isEditable && input.isEnabled && input.stringValue.isEmpty)
-        let blocked = ["Box client ID:", "Box client secret:", "fixture-box"]
+        let blocked = ["Box client ID:", "Box client secret:"]
+        #expect(controls.compactMap { $0 as? NSButton }.contains { $0.title == "Box Registration…" && $0.action != nil })
         #expect(fields.contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == "OneDrive application (client) ID:" })
         #expect(fields.contains { $0.isEditable && $0.stringValue == "fixture-drive" })
         #expect(!fields.contains { blocked.contains($0.stringValue) })
@@ -904,27 +911,39 @@ struct ConnectSheetAcceptanceTests {
         CloudProviderDescriptor.observeBlockedAccess = { accesses.append($0) }
         defer { CloudProviderDescriptor.observeBlockedAccess = nil }
         try verifyAccessCounters(accesses)
-        for key in ["oneDriveClientID", "boxClientID", "boxClientSecret", "dropboxAppKey"] {
+        Settings.store.removeObject(forKey: "boxClientID")
+        let registration = UUID().uuidString
+        if configured { try BoxApplicationSecret.configure(clientID: registration, secret: "synthetic") }
+        defer { if configured { try? BoxApplicationSecret.remove(clientID: registration) } }
+        for key in ["oneDriveClientID", "dropboxAppKey"] {
             if configured { Settings.store.set("fixture", forKey: key) } else { Settings.store.removeObject(forKey: key) }
         }
+        _ = CloudProviderDescriptor.catalog
+        #expect(accesses.value.allSatisfy { $0 == "boxRead" || $0 == "boxSave" })
+        accesses.change { $0.removeAll() }
         let previous = CloudAccounts.shared.backend
         let demo = DemoCloudBackend()
         CloudAccounts.shared.backend = demo
         defer { CloudAccounts.shared.backend = previous }
         let sheet = ConnectSheet(open: { _ in Issue.record("Unexpected navigation") })
         defer { sheet.close(nil) }
-        let cloud: [CloudProvider] = configured ? [.googleDrive, .dropbox, .oneDrive] : [.googleDrive]
+        let cloud: [CloudProvider] = configured ? [.googleDrive, .dropbox, .oneDrive, .box] : [.googleDrive]
         let servers = ConnectSheet.ServerKind.allCases
         let tileIDs = cloud.map { "tile-" + $0.rawValue } + servers.map { "tile-" + $0.rawValue }
         let limits =
             [
                 "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive.",
-                "Box is unavailable in this build.",
                 "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
                 "Android requires adb and USB debugging on an authorized device.",
                 "S3 copies cannot preserve modification dates. Compare by content or size.",
                 "Remote files open as read-only copies unless editing is supported.",
-            ] + (configured ? [] : ["Dropbox requires an app key in Settings.", "OneDrive requires a client ID in Settings."])
+            ]
+            + (configured
+                ? []
+                : [
+                    "Dropbox requires an app key in Settings.", "OneDrive requires a client ID in Settings.",
+                    "Box requires a client ID and secret in Settings.",
+                ])
         let captions = [
             "Connect", "Add a cloud account or a server. It appears in the sidebar.", "CLOUD ACCOUNTS",
             "SERVERS", "Tip: you can also paste a server address or a share link in the location bar.",
@@ -953,7 +972,7 @@ struct ConnectSheetAcceptanceTests {
             #expect(buttons.map(\.title) == ["Privacy Policy", "Cancel"])
             #expect(labels.map(\.stringValue).sorted() == (limits + captions).sorted())
             #expect(tiles.count == tileIDs.count && tiles.compactMap { $0.identifier?.rawValue }.sorted() == tileIDs.sorted())
-            #expect(!views.contains { $0.identifier?.rawValue == "tile-box" })
+            #expect(views.contains { $0.identifier?.rawValue == "tile-box" } == configured)
             var frames = [CGRect]()
             for control in controls {
                 try requireVisible(control, inside: content)
@@ -963,7 +982,7 @@ struct ConnectSheetAcceptanceTests {
                 for text in [control.toolTip, control.accessibilityLabel(), control.accessibilityHelp()].compactMap({ $0 }) {
                     #expect(!text.contains("fixture"))
                     if (!configured && text.localizedCaseInsensitiveContains("OneDrive"))
-                        || text.range(of: #"\bbox\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+                        || (!configured && text.range(of: #"\bbox\b"#, options: [.regularExpression, .caseInsensitive]) != nil)
                     {
                         #expect(limits.contains(text))
                     }
@@ -991,7 +1010,7 @@ struct ConnectSheetAcceptanceTests {
             sheet.close(nil)
         }
         #expect(accesses.value.isEmpty && !demo.isSigningIn)
-        #expect(Settings.store.string(forKey: "boxClientSecret") == (configured ? "fixture" : nil))
+        #expect(Settings.store.object(forKey: "boxClientSecret") == nil)
     }
 }
 #endif
@@ -1844,6 +1863,19 @@ extension ConnectSheetAcceptanceTests {
 #endif
 
 #if M10_INTERFACE
+/// The synthetic child must survive from its asynchronous publication until the next
+/// collage draw. NSCache may evict it immediately. Keep only this fixture's child
+/// images, keyed by the production path, generation and size. Folder caching is real.
+private final class CollageChildCache: NSCache<NSString, NSImage>, @unchecked Sendable {
+    private let images = Locked<[String: NSImage]>([:])
+    override func setObject(_ image: NSImage, forKey key: NSString, cost: Int) {
+        images.change { $0[key as String] = image }
+    }
+    override func object(forKey key: NSString) -> NSImage? { images.value[key as String] }
+    override func removeObject(forKey key: NSString) { images.change { $0[key as String] = nil } }
+    override func removeAllObjects() { images.change { $0.removeAll() } }
+}
+
 extension ConnectSheetAcceptanceTests {
     @Test(arguments: ["folderOpen", "folderEntry", "folderChild", "folderCandidates", "folderPublish"], ["replacement", "symlink"])
     func folderCollagesValidateEachRead(_ interruption: String, _ swap: String) async throws {
@@ -1875,10 +1907,8 @@ extension ConnectSheetAcceptanceTests {
         let parentStamp = Date(timeIntervalSince1970: 1700000000)
         try FileManager.default.setAttributes([.modificationDate: parentStamp], ofItemAtPath: warm.path)
         let target = try #require(FileItem.load(inside)), cached = try #require(FileItem.load(warm))
-        let settings = Settings.shared, thumbs = Thumbnails.shared
+        let settings = Settings.shared, thumbs = Thumbnails(cache: CollageChildCache())
         let folders = settings.previewFolders, images = settings.previewImages
-        let previous = thumbs.localRenderer, barrier = thumbs.beforeMediaCheck
-        let publish = thumbs.willStoreCollage
         let published = Locked<[NSImage]>([]), warmPublished = Locked<[NSImage]>([])
         let warmReady = Locked(0), warmChildReady = Locked(0), insideChildReady = Locked(0)
         settings.previewFolders = true
@@ -1898,9 +1928,6 @@ extension ConnectSheetAcceptanceTests {
         }
         defer {
             NotificationCenter.default.removeObserver(observer)
-            thumbs.willStoreCollage = publish
-            thumbs.localRenderer = previous
-            thumbs.beforeMediaCheck = barrier
             settings.previewImages = images
             settings.previewFolders = folders
         }
@@ -1968,9 +1995,17 @@ extension ConnectSheetAcceptanceTests {
                 lost.change { $0 = true }
             } catch { Issue.record(error) }
         }
+        func exactPreview(_ folder: FileItem, size: CGFloat) async throws -> NSImage {
+            var image: NSImage?
+            try #require(
+                await poll {
+                    image = thumbs.folderPreview(for: folder, size: size)
+                    return image?.size.width == size
+                })
+            return try #require(image)
+        }
         for size: CGFloat in [128, 256] {
-            try #require(await poll { thumbs.folderPreview(for: cached, size: size)?.size.width == size })
-            let image = try #require(thumbs.folderPreview(for: cached, size: size))
+            let image = try await exactPreview(cached, size: size)
             #expect(try !freshPixels(image))
         }
         try #require(rendered.value.contains(warmPhoto.path))
@@ -2032,13 +2067,11 @@ extension ConnectSheetAcceptanceTests {
         rendered.change { $0.removeAll() }
         recovered.change { $0 = true }
         identity.change { $0 = "A" }
-        try #require(await poll { thumbs.folderPreview(for: target, size: 128) != nil })
-        let rebuilt = try #require(thumbs.folderPreview(for: target, size: 128))
+        let rebuilt = try await exactPreview(target, size: 128)
         #expect(published.value.count == 1 && published.value.first === rebuilt)
         #expect(try freshPixels(rebuilt))
         for size: CGFloat in [128, 256] {
-            try #require(await poll { thumbs.folderPreview(for: cached, size: size)?.size.width == size })
-            let current = try #require(thumbs.folderPreview(for: cached, size: size))
+            let current = try await exactPreview(cached, size: size)
             #expect(try freshPixels(current))
             #expect(warmPublished.value.contains { $0 === current })
         }

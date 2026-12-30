@@ -15,12 +15,12 @@ struct ProviderReleaseTests {
             let backend = AppDelegate.productionCloudBackend(catalog: {
                 CloudProviderDescriptor.catalog(
                     dropbox: .init(appKey: key), oneDrive: .init(clientID: "fixture"),
-                    box: .init(clientID: "fixture", clientSecret: "fixture"))
+                    box: .init(clientID: "fixture", clientSecret: key))
             }) { provider in
                 created.append(provider)
                 return DemoCloudBackend()
             }
-            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive, .oneDrive] : [.googleDrive, .dropbox, .oneDrive]
+            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive, .oneDrive] : [.googleDrive, .dropbox, .oneDrive, .box]
             #expect(Set(backend.backends.keys) == expected)
             #expect(Set(created) == expected && created.count == expected.count)
         }
@@ -66,6 +66,7 @@ struct ProviderReleaseTests {
 
     @Test func blockedReconnectDoesNotDispatch() {
         Settings.store.removeObject(forKey: "oneDriveClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         for provider in [CloudProvider.box, .oneDrive, .googleDrive] {
             let item = CloudAccount(id: UUID().uuidString, provider: provider, email: "", displayName: "Fixture", canWrite: false)
             let fake = DemoCloudBackend(accounts: [item])

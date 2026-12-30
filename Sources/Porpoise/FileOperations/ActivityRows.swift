@@ -106,9 +106,11 @@ final class EditActivityRowView: NSView {
         let match = accounts.first { candidate in
             guard candidate.provider == entry.provider else { return false }
             if UUID(uuidString: candidate.id) == entry.account { return true }
-            // Dropbox and OneDrive namespace the account UUID by provider and storage root.
+            // Box prefixes the UUID. Dropbox and OneDrive also include a storage root.
             let parts = candidate.id.split(separator: ":", maxSplits: 2)
-            guard let scheme = candidate.provider.descriptor.scheme, parts.count == 3, parts[0] == scheme else { return false }
+            guard let scheme = candidate.provider.descriptor.scheme,
+                parts.count == (candidate.provider == .box ? 2 : 3), parts[0] == scheme
+            else { return false }
             return UUID(uuidString: String(parts[1])) == entry.account
         }
         return match.map { "\(entry.provider.title) · \($0.email)" } ?? entry.provider.title

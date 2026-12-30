@@ -9,6 +9,14 @@ extension BoxClient {
             !name.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }), name.trimmingCharacters(in: .whitespaces) == name
         else { throw BoxError.invalidLocation }
     }
+    /// Never turn a missing revision or a wildcard into an unconditional write.
+    static func mutationTag(_ item: BoxItem) throws -> String {
+        guard !item.isRoot, !item.isDeleted, !item.id.isEmpty, let tag = item.etag, !tag.isEmpty,
+            !tag.contains("*"), tag.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { throw BoxError.invalidLocation }
+        return tag
+    }
+
     public func createFolder(name: String, parentID: String = BoxItem.rootID, operationID: UUID = UUID()) async throws -> BoxItem {
         try Self.validateName(name)
         let parentID = parentID.isEmpty ? BoxItem.rootID : parentID
@@ -23,7 +31,8 @@ extension BoxClient {
         let name = name ?? item.name
         try Self.validateName(name)
         let parent = parentID.isEmpty ? BoxItem.rootID : parentID
-        guard !item.isRoot, item.id != parent, let tag = item.etag else { throw BoxError.invalidLocation }
+        guard item.id != parent else { throw BoxError.invalidLocation }
+        let tag = try Self.mutationTag(item)
         return try await mutate("move", item: item.id, name: parent + "/" + name, revision: tag, operationID: operationID, expect: item.kind) {
             try self.request(
                 self.api(self.itemPath(item.id, item.kind), query: [.init(name: "fields", value: Self.fields)]), method: "PUT",
@@ -40,19 +49,25 @@ extension BoxClient {
         let name = name ?? item.name
         try Self.validateName(name)
         let parent = parentID.isEmpty ? BoxItem.rootID : parentID
-        guard !item.isRoot, item.kind != .webLink else { throw BoxError.invalidLocation }
+        guard !item.isRoot, !item.isDeleted, item.kind != .webLink, item.id != parent else { throw BoxError.invalidLocation }
+        var body: [String: Any] = ["name": name, "parent": ["id": parent]]
+        if item.kind == .file {
+            // Box accepts the specific version to copy. Never silently copy newer bytes on a concurrent edit.
+            guard let version = item.versionID, !version.isEmpty else { throw BoxError.invalidResponse }
+            body["version"] = version
+        }
         return try await mutate(
-            "copy", item: item.id, name: parent + "/" + name, revision: item.revision, operationID: operationID, expect: item.kind
+            "copy", item: item.id, name: parent + "/" + name, revision: item.revision, operationID: operationID, expect: item.kind, source: item
         ) {
             try self.request(
                 self.api(self.itemPath(item.id, item.kind) + "/copy", query: [.init(name: "fields", value: Self.fields)]), method: "POST",
-                json: ["name": name, "parent": ["id": parent]])
+                json: body)
         }
     }
     /// Moves `item` to Box's trash, conditional on the etag read (If-Match); `restore` brings it back.
     /// https://developer.box.com/reference/delete-files-id/
     public func delete(_ item: BoxItem, operationID: UUID = UUID()) async throws -> BoxItem {
-        guard !item.isRoot, let tag = item.etag else { throw BoxError.invalidResponse }
+        let tag = try Self.mutationTag(item)
         let removed = try await mutate("delete", item: item.id, revision: tag, operationID: operationID, expect: item.kind) {
             try self.request(
                 self.api(self.itemPath(item.id, item.kind), query: item.isFolder ? [.init(name: "recursive", value: "true")] : []),
@@ -79,14 +94,33 @@ extension BoxClient {
     /// item that may now exist is ours.
     private func mutate(
         _ kind: String, item: String, name: String? = nil, revision: String? = nil, operationID: UUID, expect: BoxItem.Kind,
-        request: () throws -> URLRequest
+        source: BoxItem? = nil, request: () throws -> URLRequest
     ) async throws -> BoxItem {
+        try requireRegistration()
         try journal.claim(operationID); defer { journal.release(operationID) }
+        func validate(_ result: BoxItem) throws {
+            guard result.kind == expect, !result.isRoot, !result.isDeleted else { throw BoxError.invalidResponse }
+            switch kind {
+            case "create":
+                guard result.parentID == item, result.name == name else { throw BoxError.invalidResponse }
+            case "move", "copy":
+                guard let parent = result.parentID, parent + "/" + result.name == name,
+                    kind == "move" ? result.id == item : result.id != item
+                else { throw BoxError.invalidResponse }
+                if let source, source.kind == .file {
+                    guard result.size == source.size, let hash = source.sha1, !hash.isEmpty, result.sha1 == hash else {
+                        throw BoxError.invalidResponse
+                    }
+                }
+            default:
+                guard result.id == item else { throw BoxError.invalidResponse }
+            }
+        }
         if let previous = try journal.load(operationID) {
             guard previous.kind == kind, previous.path == item, previous.destination == name, previous.revision == revision else {
                 throw BoxError.sourceChanged
             }
-            if previous.phase == "done", let result = previous.result { return result }
+            if previous.phase == "done", let result = previous.result { try validate(result); return result }
             if previous.phase == "conflict" { throw BoxError.conflict }
             throw BoxError.uncertain
         }
@@ -100,10 +134,8 @@ extension BoxClient {
                 result = metadataCache.file(item) ?? BoxItem(id: item, name: "", kind: expect)
             } else {
                 result = try JSONDecoder().decode(BoxItem.self, from: data)
-                guard result.kind == expect, ["move", "restore"].contains(kind) ? result.id == item : true, !result.isDeleted else {
-                    throw BoxError.invalidResponse
-                }
             }
+            try validate(result)
             record.result = result; record.phase = "done"; try journal.save(record)
             if kind != "delete" { metadataCache.remember([result]) }
             metadataCache.invalidate(); onFreshness?(); return result

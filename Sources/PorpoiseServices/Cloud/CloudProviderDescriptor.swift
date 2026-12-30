@@ -25,7 +25,8 @@ public struct CloudProviderDescriptor: Sendable {
         switch provider {
         case .dropbox: return "Dropbox requires an app key in Settings."
         case .oneDrive: return "OneDrive requires a client ID in Settings."
-        default: return "\(title) is unavailable in this build."
+        case .box: return "Box requires a client ID and secret in Settings."
+        case .googleDrive: return "\(title) is unavailable in this build."
         }
     }
     public func ifReleased<T>(_ factory: () -> T) -> T? {
@@ -53,7 +54,7 @@ public struct CloudProviderDescriptor: Sendable {
         case .googleDrive: return []
         case .dropbox: return [("dropboxAppKey", "Dropbox app key:")]
         case .oneDrive: return [("oneDriveClientID", "OneDrive application (client) ID:")]
-        case .box: return []
+        case .box: return []  // Registration is an atomic pair entered in a secure sheet.
         }
     }
     public func root(_ key: CloudRoot) -> Root { roots.first { $0.key == key } ?? Root(key: key, title: key.title, icon: key.icon, counted: false) }
@@ -68,19 +69,20 @@ public struct CloudProviderDescriptor: Sendable {
         let key = CatalogKey(
             store: ObjectIdentifier(Settings.store), dropbox: Settings.store.string(forKey: "dropboxAppKey"),
             oneDrive: Settings.store.string(forKey: "oneDriveClientID"), box: Settings.store.string(forKey: "boxClientID"),
-            testing: Settings.isTesting)
-        return catalogLock.withLock {
-            if let cachedCatalog, cachedCatalog.key == key { return cachedCatalog.catalog }
-            let catalog = catalog(dropbox: .selected(), oneDrive: .selected())
-            cachedCatalog = (key, catalog)
-            return catalog
-        }
+            boxRevision: BoxApplicationSecret.revision, testing: Settings.isTesting)
+        let previous = catalogLock.withLock { cachedCatalog }
+        if let previous, previous.key == key { return previous.catalog }
+        // Never hold the catalog lock during a Keychain call. Only cache availability.
+        let catalog = catalog(dropbox: .selected(), oneDrive: .selected(), box: .selected())
+        catalogLock.withLock { cachedCatalog = (key, catalog) }
+        return catalog
     }
     private struct CatalogKey: Equatable {
         var store: ObjectIdentifier
         var dropbox: String?
         var oneDrive: String?
         var box: String?
+        var boxRevision: UInt64
         var testing: Bool
     }
     private static let catalogLock = NSLock()
@@ -124,7 +126,8 @@ public struct CloudProviderDescriptor: Sendable {
             // Items shared with the person are in All Files once accepted: Box has no separate list of them.
             .init(
                 provider: .box, title: "Box", brand: "box", scheme: "box", available: box.isConfigured,
-                signInInstructions: "Sign in to Box and allow Porpoise to access your files. Then come back here. Nothing is typed into Porpoise.",
+                signInInstructions:
+                    "Sign in to Box in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files in Box.",
                 roots: [.init(key: .myDrive, title: "All Files", icon: "folder-cloud", counted: false)],
                 homeURL: URL(string: "https://app.box.com/folder/0")!, accountQuery: nil, supportsTrashUndo: true,
                 linkHosts: ["app.box.com", "box.com", "www.box.com"], storageURL: URL(string: "https://app.box.com/account")),
@@ -145,8 +148,7 @@ public struct CloudProviderDescriptor: Sendable {
 extension CloudProvider {
     var qualifiedForProduction: Bool {
         switch self {
-        case .googleDrive, .dropbox, .oneDrive: return true
-        case .box: return false
+        case .googleDrive, .dropbox, .oneDrive, .box: return true
         }
     }
     public var descriptor: CloudProviderDescriptor { CloudProviderDescriptor.catalog.first { $0.provider == self }! }
