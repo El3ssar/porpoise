@@ -64,13 +64,10 @@ public struct IndexQuery: @unchecked Sendable {
                 let numeric = unit.map { String(lower.dropLast($0.0.count)) } ?? lower
                 guard let n = Double(numeric), n >= 0, n.isFinite, n * (unit?.1 ?? 1) < Double(Int64.max) else { throw Invalid.syntax(token) }
                 let size = Int64(n * (unit?.1 ?? 1))
-                switch op {
-                case ">": minimumSize = size + 1
-                case ">=": minimumSize = size
-                case "<": maximumSize = size - 1
-                case "<=": maximumSize = size
-                default: minimumSize = size; maximumSize = size
-                }
+                // Intersect repeated constraints. Equality contributes both bounds, and a
+                // contradictory pair stays empty regardless of the order of the tokens.
+                if !op.hasPrefix("<") { minimumSize = max(minimumSize ?? .min, op == ">" ? size + 1 : size) }
+                if !op.hasPrefix(">") { maximumSize = min(maximumSize ?? .max, op == "<" ? size - 1 : size) }
             case "dm":
                 let (op, date) = Self.comparison(value)
                 let start: Date
@@ -83,13 +80,9 @@ public struct IndexQuery: @unchecked Sendable {
                     start = parsed
                 }
                 let end = calendar.date(byAdding: .day, value: 1, to: start)!.timeIntervalSince1970
-                switch op {
-                case ">": after = end
-                case ">=": after = start.timeIntervalSince1970
-                case "<": before = start.timeIntervalSince1970
-                case "<=": before = end
-                default: after = start.timeIntervalSince1970; before = end
-                }
+                // Modified dates use a half-open interval of calendar days.
+                if !op.hasPrefix("<") { after = max(after ?? -.infinity, op == ">" ? end : start.timeIntervalSince1970) }
+                if !op.hasPrefix(">") { before = min(before ?? .infinity, op == "<" ? start.timeIntervalSince1970 : end) }
             default: terms.append(Self.fold(token))  // A colon in a filename remains literal.
             }
         }

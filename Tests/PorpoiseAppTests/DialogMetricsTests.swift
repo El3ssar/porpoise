@@ -38,6 +38,41 @@ import Testing
         }
     }
 
+    @Test func onlyCurrentTemplatePreviewCanEnableCreation() async throws {
+        let scratch = try Scratch()
+        var pending: [DispatchWorkItem] = []
+        let controller = TemplateWindow(folder: scratch.url, schedulePreview: { _, item in pending.append(item) }) { _ in }
+        let content = try #require(controller.window?.contentView)
+        let views = Self.views(in: content)
+        let create = try #require(views.compactMap { $0 as? NSButton }.first { $0.keyEquivalent == "\r" })
+        let name = try #require(views.compactMap { $0 as? NSTextField }.first { $0.placeholderString == "File name or pattern" })
+        func edit(_ value: String) {
+            name.stringValue = value
+            controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: name))
+        }
+        func drainCompletions() async {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        }
+        // The first render has finished, but its main-queue completion is still pending.
+        try #require(pending.last).perform()
+        edit("../invalid")
+        await drainCompletions()
+        #expect(!create.isEnabled)
+        try #require(pending.last).perform()
+        await drainCompletions()
+        #expect(!create.isEnabled)
+        edit("valid.txt")
+        try #require(pending.last).perform()
+        await drainCompletions()
+        #expect(create.isEnabled)
+        edit("later.txt")
+        #expect(!create.isEnabled)
+        try #require(pending.last).perform()
+        controller.window?.close()
+        await drainCompletions()
+        #expect(!create.isEnabled)
+    }
+
     @Test func sheetButtonsAreRightAlignedWithTheDefaultLast() throws {
         let scratch = try Scratch()
         let template = TemplateWindow(folder: scratch.url) { _ in }

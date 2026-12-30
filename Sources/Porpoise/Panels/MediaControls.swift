@@ -148,12 +148,18 @@ final class MediaControls: NSView {
         player = nil
         knownDuration = nil
         onStateChange = nil
-        slider.doubleValue = 0
-        slider.isEnabled = false
-        slider.setAccessibilityValueDescription(nil)
+        resetPosition()
         elapsed.stringValue = "0:00"
         total.stringValue = "0:00"
         updatePlayIcon(playing: false)
+    }
+
+    private func resetPosition() {
+        dragging = false
+        slider.doubleValue = 0
+        slider.isEnabled = false
+        slider.setAccessibilityValueDescription(nil)
+        slider.toolTip = nil
     }
 
     /// The inspector includes these native controls in its explicit window focus loop.
@@ -190,7 +196,7 @@ final class MediaControls: NSView {
             slider.toolTip = "\(Self.format(now)) of \(Self.format(d)) — Arrow keys seek 5 seconds; Option-arrow seeks 30 seconds"
         } else {
             total.stringValue = "--:--"
-            slider.isEnabled = false
+            resetPosition()
         }
     }
 

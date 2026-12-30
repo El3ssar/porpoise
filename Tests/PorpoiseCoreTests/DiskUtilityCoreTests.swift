@@ -29,6 +29,14 @@ struct DiskUtilityCoreTests {
             #expect(throws: ChecksumManifest.Invalid.self) { try ChecksumManifest.parse(invalid) }
         }
     }
+    @Test func checksumSyntaxDoesNotAbsorbCombiningMarksFromFilenames() throws {
+        let digest = String(repeating: "ab", count: 32)
+        let name = "\u{301}notes.txt"
+        #expect(try ChecksumManifest.parse("SHA256 (\(name)) = \(digest)").first?.path == name)
+        #expect(try ChecksumManifest.parse("\(digest) *\(name)").first?.path == name)
+        let entries = [name, "a\\\u{301}b", "a\r\nb", "\n\u{301}"].map { ChecksumEntry(path: $0, algorithm: .sha256, digest: digest) }
+        #expect(try ChecksumManifest.parse(ChecksumManifest.export(entries)) == entries)
+    }
     @Test func usageCountsHardLinksOnlyOnceAndAggregatesParents() {
         let root = URL(fileURLWithPath: "/fixture")
         func entry(_ name: String, inode: UInt64, dir: Bool = false) -> DiskEntry {

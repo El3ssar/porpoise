@@ -22,12 +22,17 @@ final class TemplateWindow: SecondaryWindowController, NSTextFieldDelegate, NSTe
     private var binary: Data?
     private let date = Date()
 
-    init(folder: URL, done: @escaping (URL) -> Void) {
+    init(folder: URL, schedulePreview: ((TimeInterval, DispatchWorkItem) -> Void)? = nil, done: @escaping (URL) -> Void) {
         self.folder = folder; self.done = done
+        self.schedulePreview =
+            schedulePreview ?? { delay, work in
+                TemplateWindow.previewQueue.asyncAfter(deadline: .now() + delay, execute: work)
+            }
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 850, height: 650), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = "Create From Template"; window.isReleasedWhenClosed = false
         super.init(window: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(stopPreview), name: NSWindow.willCloseNotification, object: window)
         let stack = contentStack()
         let target = NSTextField(wrappingLabelWithString: "Create in: \(folder.path)"); target.maximumNumberOfLines = 2;
         stack.addArrangedSubview(target)
@@ -118,24 +123,37 @@ final class TemplateWindow: SecondaryWindowController, NSTextFieldDelegate, NSTe
     /// The folder's names, read once off the main thread (the free name is looked for among them on every key).
     private var existingNames: Set<String>?
     private var previewWork: DispatchWorkItem?
+    private var previewID: UUID?
+    private let schedulePreview: (TimeInterval, DispatchWorkItem) -> Void
     private static let previewQueue = DispatchQueue(label: "porpoise.template-preview", qos: .userInitiated)
+
+    @objc private func stopPreview(_ notification: Notification) {
+        previewWork?.cancel()
+        previewWork = nil
+        previewID = nil
+    }
 
     /// The preview follows typing a moment later, rendered off the main thread; only the last one asked shows.
     private func updatePreview() {
         previewWork?.cancel()
+        let id = UUID()
+        previewID = id
+        create.isEnabled = false
+        resolved.stringValue = ""; preview.string = ""; status.stringValue = ""
         let template = current, pattern = filename.stringValue, folder = folder, context = context, store = store
         let known = existingNames
         let work = DispatchWorkItem { [weak self] in
             let names = known ?? Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
             let result = Result { try store.preview(template, pattern: pattern, folder: folder, context: context, existing: names) }
             DispatchQueue.main.async {
-                guard let self, self.previewWork?.isCancelled == false else { return }
+                guard let self, self.previewID == id else { return }
+                self.previewWork = nil
                 self.existingNames = names
                 self.showPreview(result)
             }
         }
         previewWork = work
-        Self.previewQueue.asyncAfter(deadline: .now() + (known == nil ? 0 : Self.previewDelay), execute: work)
+        schedulePreview(known == nil ? 0 : Self.previewDelay, work)
     }
     static let previewDelay: TimeInterval = 0.12
 

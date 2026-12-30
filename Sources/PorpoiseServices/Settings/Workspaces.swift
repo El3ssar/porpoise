@@ -4,16 +4,7 @@ import PorpoiseCore
 extension Settings {
     /// Named workspaces, sorted by name.
     public var workspaces: [Workspace] {
-        get {
-            // One by one: a workspace this version can't read (a newer format) is skipped, not all of them lost.
-            guard let data = Settings.store.data(forKey: "workspaces"),
-                let raw = try? JSONSerialization.jsonObject(with: data) as? [Any]
-            else { return [] }
-            return Workspace.sorted(
-                raw.compactMap { entry in
-                    (try? JSONSerialization.data(withJSONObject: entry)).flatMap { try? JSONDecoder().decode(Workspace.self, from: $0) }
-                })
-        }
+        get { Workspace.sorted(Settings.storedEntries(forKey: "workspaces")) }
         set {
             guard let data = try? JSONEncoder().encode(Workspace.sorted(newValue)) else { return }
             Settings.store.set(data, forKey: "workspaces")

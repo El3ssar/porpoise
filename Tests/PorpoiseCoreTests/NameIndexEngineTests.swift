@@ -97,11 +97,15 @@ struct NameIndexEngineTests {
         let root = index.append(name: "/r", directory: true)
         let names = ["Résumé.txt", "Resume.txt", "RÉSUMÉ.txt", "résumé[1].txt", "日本語.txt", "e\u{301}.txt"]
         for name in names { index.append(name: name, parent: root) }
-        for pattern in ["^Résumé", "^R[éÉ]sumé", #"résumé\[1\]"#, #"\p{Han}+"#, "^e\u{301}"] {
+        for pattern in ["^Résumé", "^Resume", "^R[éÉ]sumé", #"résumé\[1\]"#, #"\p{Han}+"#, "^e\u{301}"] {
             let re = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
             let expected = names.filter { re.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
-            #expect(try index.search(IndexQuery("regex:" + pattern)).map { index.name($0) } == expected, "\(pattern)")
+            let spec = try SearchSpec("regex:" + pattern)
+            #expect(index.search(spec.query).map { index.name($0) } == expected, "\(pattern)")
+            #expect(names.filter(spec.nameMatches) == expected, "\(pattern)")
         }
+        let combined = try SearchSpec("resume regex:^Résumé")
+        #expect(names.filter(combined.nameMatches) == ["Résumé.txt", "RÉSUMÉ.txt", "résumé[1].txt"])
     }
 
     @Test func extensionsAsPathExtension() throws {
@@ -147,6 +151,32 @@ struct NameIndexEngineTests {
         #expect(c.candidates(Array("w42x".utf8)) == (0..<50).map { UInt32($0 * 100 + 42) })
         #expect(c.candidates(Array("w4".utf8)) == nil)
         #expect(Array("aaaa".utf8).withUnsafeBufferPointer { ContentIndex.trigrams($0) } == [0x61_6161])
+    }
+
+    @Test func eachPostingListMustEndAtItsOwnBoundary() throws {
+        var index = NameIndex()
+        let root = index.append(name: "/c", directory: true)
+        index.append(name: "a.txt", parent: root, content: "abc")
+        index.append(name: "b.txt", parent: root, content: "def")
+        let valid = index.encoded()
+        let restored = try NameIndex(encoded: valid)
+        #expect(restored.contentCandidates("abc", scope: "/c") == [1])
+        #expect(restored.contentCandidates("def", scope: "/c") == [2])
+
+        // The last two bytes are separate one-byte file IDs. A continuation
+        // on the first would combine the two IDs into 257 and miss a.txt.
+        try #require(valid.suffix(2).elementsEqual([1, 2]))
+        for offset in [valid.endIndex - 2, valid.endIndex - 1] {
+            var broken = valid
+            broken[offset] |= 0x80
+            #expect(throws: NameIndex.Corrupt.self) { try NameIndex(encoded: broken) }
+        }
+        // Three UInt32 offsets precede the IDs. The middle one must be 1.
+        for middle: UInt8 in [0, 2, 3] {
+            var broken = valid
+            broken[valid.endIndex - 2 - 2 * MemoryLayout<UInt32>.size] = middle
+            #expect(throws: NameIndex.Corrupt.self) { try NameIndex(encoded: broken) }
+        }
     }
 
     @Test func damagedFilesAreRefused() throws {

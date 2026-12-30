@@ -768,6 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let window = wc.window, !window.styleMask.contains(.fullScreen), let screen else { return }
         let frame = presentation?.frame.map { NSRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) } ?? window.frame
         let maximized = presentation?.maximized ?? NSScreen.screens.contains { Self.browserFramesMatch(frame, $0.visibleFrame) }
+        if maximized, let requested = wc.requestedMaximizedFrame, Self.browserFramesMatch(requested, screen.visibleFrame) { return }
         window.setFrame(Self.browserFrame(frame, maximized: maximized, on: screen.visibleFrame), display: false)
     }
 
@@ -780,7 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     static func browserIsMaximized(_ window: NSWindow) -> Bool {
-        if window.isZoomed { return true }
+        if window.isZoomed || (window.windowController as? MainWindowController)?.requestedMaximizedFrame != nil { return true }
         guard let screen = window.screen else { return false }
         let visible = screen.visibleFrame
         if browserFramesMatch(window.frame, visible) { return true }

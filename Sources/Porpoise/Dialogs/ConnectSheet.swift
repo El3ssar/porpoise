@@ -48,9 +48,18 @@ final class ConnectSheet: SecondaryWindowController {
     private(set) var page: Page = .pick
     private weak var parentWindow: NSWindow?
     private let open: (URL) -> Void
-    private var cancelSignIn: (() -> Void)?
-    /// The browser address of the sign-in in progress ("Open Again").
-    private var signInURL: URL?
+    typealias Connect =
+        @MainActor (
+            CloudProvider, @escaping (URL) -> Void, @escaping (Result<CloudAccount, CloudConnectError>) -> Void
+        ) -> () -> Void
+    private let connect: Connect
+    private let launchBrowser: @MainActor (URL) -> Void
+    private final class SignIn {
+        var cancel: (() -> Void)?
+        var url: URL?
+    }
+    private var signIn: SignIn?
+    private weak var againButton: NSButton?
 
     /// Shows the sheet on `window`; `open` navigates the window (to My Drive, or a server).
     @discardableResult
@@ -68,8 +77,10 @@ final class ConnectSheet: SecondaryWindowController {
         return s
     }
 
-    init(open: @escaping (URL) -> Void) {
+    init(open: @escaping (URL) -> Void, connect: Connect? = nil, launchBrowser: (@MainActor (URL) -> Void)? = nil) {
         self.open = open
+        self.connect = connect ?? CloudAccounts.shared.connect
+        self.launchBrowser = launchBrowser ?? Self.openBrowser
         let w =
             DesignStyle.current != nil
             ? EntryPanel(title: "Connect")
@@ -84,6 +95,7 @@ final class ConnectSheet: SecondaryWindowController {
     // MARK: Pages
 
     func show(_ p: Page) {
+        cancelCurrentSignIn()
         page = p
         let content: NSView
         switch p {
@@ -247,6 +259,8 @@ final class ConnectSheet: SecondaryWindowController {
         info.alignment = .top
         info.spacing = Tokens.Space.m
         let again = Self.linkButton("Browser didn’t open? Open Again", self, #selector(openAgain(_:)))
+        again.isEnabled = false
+        againButton = again
         let cancel = Self.button("Cancel", self, #selector(cancelWaiting(_:)))
         cancel.keyEquivalent = "\u{1b}"
         let stack = NSStackView(views: [title, info, Self.row([again, NSView(), cancel])])
@@ -398,15 +412,19 @@ final class ConnectSheet: SecondaryWindowController {
     private func startCloud(_ provider: CloudProvider) {
         guard provider.descriptor.canConnectInProduction else { show(.pick); return }
         show(.waiting(provider))
-        cancelSignIn = CloudAccounts.shared.connect(
+        let attempt = SignIn()
+        signIn = attempt
+        attempt.cancel = connect(
             provider,
-            openBrowser: { [weak self] url in
-                self?.signInURL = url
-                Self.openBrowser(url)
+            { [weak self, weak attempt] url in
+                guard let self, let attempt, self.signIn === attempt else { return }
+                attempt.url = url
+                self.againButton?.isEnabled = true
+                self.launchBrowser(url)
             },
-            done: { [weak self] result in
-                guard let self, case .waiting = self.page else { return }
-                self.cancelSignIn = nil
+            { [weak self, weak attempt] result in
+                guard let self, let attempt, self.signIn === attempt else { return }
+                self.signIn = nil
                 // Signed in in the browser: back to Porpoise, where the sheet shows the account.
                 if case .success = result { NSApp.activate() }
                 if case .failure(.alreadyConnected) = result { NSApp.activate() }
@@ -421,14 +439,17 @@ final class ConnectSheet: SecondaryWindowController {
     }
 
     @objc private func openAgain(_ sender: Any?) {
-        if let u = signInURL { Self.openBrowser(u) }
+        if let url = signIn?.url { launchBrowser(url) }
     }
 
-    @objc private func cancelWaiting(_ sender: Any?) {
-        cancelSignIn?()
-        cancelSignIn = nil
-        show(.pick)
+    private func cancelCurrentSignIn() {
+        // A provider can call back during cancellation or after another attempt has started.
+        let current = signIn
+        signIn = nil
+        current?.cancel?()
     }
+
+    @objc private func cancelWaiting(_ sender: Any?) { show(.pick) }
 
     @objc private func retry(_ sender: Any?) {
         if case .failed(let p, _) = page { startCloud(p) }
@@ -461,13 +482,10 @@ final class ConnectSheet: SecondaryWindowController {
         }
     }
 
-    @objc func close(_ sender: Any?) {
-        cancelSignIn?()
-        cancelSignIn = nil
-        finish()
-    }
+    @objc func close(_ sender: Any?) { finish() }
 
     private func finish() {
+        cancelCurrentSignIn()
         guard let sheet = window else { return }
         if let parent = sheet.sheetParent { parent.endSheet(sheet) } else { sheet.orderOut(nil) }
         if Self.current === self { Self.current = nil }

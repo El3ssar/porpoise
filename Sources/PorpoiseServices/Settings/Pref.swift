@@ -35,3 +35,17 @@ public struct Pref<Value> {
 /// Lets `Settings.resetAll()` find the keys of every `@Pref`.
 protocol PrefKey { var key: String { get } }
 extension Pref: PrefKey {}
+
+/// Keep readable siblings when one saved entry is malformed or from a newer version.
+private struct StoredEntry<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+}
+
+extension Settings {
+    static func storedEntries<Value: Decodable>(forKey key: String) -> [Value] {
+        guard let data = store.data(forKey: key), let entries = try? JSONDecoder().decode([StoredEntry<Value>].self, from: data)
+        else { return [] }
+        return entries.compactMap(\.value)
+    }
+}

@@ -80,13 +80,17 @@ public enum ChecksumManifest {
             if line.trimmingCharacters(in: .whitespaces).isEmpty || line.hasPrefix("#") { continue }
             let number = i + 1
             if let match = bsd.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
-                let parts = (1...3).map { String(line[Range(match.range(at: $0), in: line)!]) }
+                // A leading combining mark can share a grapheme with the opening delimiter.
+                // Regex offsets are UTF-16 boundaries, not necessarily Character boundaries.
+                let input = line as NSString
+                let parts = (1...3).map { input.substring(with: match.range(at: $0)) }
                 guard let algorithm = ChecksumAlgorithm(rawValue: parts[0].lowercased().replacingOccurrences(of: "-", with: "")),
                     algorithm.accepts(parts[2]), !parts[1].isEmpty
                 else { throw Invalid(line: number, reason: "invalid checksum") }
                 entries.append(ChecksumEntry(path: parts[1], algorithm: algorithm, digest: parts[2])); continue
             }
-            let escaped = line.hasPrefix("\\"), raw = escaped ? String(line.dropFirst()) : line
+            let scalars = line.unicodeScalars
+            let escaped = scalars.first == "\\", raw = scalars.dropFirst(escaped ? 1 : 0)
             guard let space = raw.firstIndex(of: " ") else { throw Invalid(line: number, reason: "expected GNU or BSD checksum record") }
             let digest = String(raw[..<space]), marker = raw.index(after: space)
             guard marker < raw.endIndex, raw[marker] == " " || raw[marker] == "*",
@@ -95,7 +99,7 @@ public enum ChecksumManifest {
             var name = String(raw[raw.index(after: marker)...])
             if escaped {
                 var decoded = "", escape = false
-                for c in name {
+                for c in name.unicodeScalars {
                     if escape {
                         switch c {
                         case "n": decoded.append("\n");
@@ -107,7 +111,7 @@ public enum ChecksumManifest {
                     } else if c == "\\" {
                         escape = true
                     } else {
-                        decoded.append(c)
+                        decoded.unicodeScalars.append(c)
                     }
                 }
                 guard !escape else { throw Invalid(line: number, reason: "incomplete filename escape") }; name = decoded
@@ -120,11 +124,15 @@ public enum ChecksumManifest {
     }
     public static func export(_ entries: [ChecksumEntry]) -> String {
         entries.map { entry in
-            let escaped = entry.path.contains("\n") || entry.path.contains("\r") || entry.path.contains("\\")
-            let path =
-                escaped
-                ? entry.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(
-                    of: "\r", with: "\\r") : entry.path
+            var path = "", escaped = false
+            for scalar in entry.path.unicodeScalars {
+                switch scalar {
+                case "\\": path += "\\\\"; escaped = true
+                case "\n": path += "\\n"; escaped = true
+                case "\r": path += "\\r"; escaped = true
+                default: path.unicodeScalars.append(scalar)
+                }
+            }
             return (escaped ? "\\" : "") + entry.digest + "  " + path
         }.joined(separator: "\n") + "\n"
     }
