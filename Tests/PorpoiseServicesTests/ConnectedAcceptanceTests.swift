@@ -44,7 +44,6 @@ struct ConnectedAcceptanceTests {
     }
 }
 
-#if M10_CONNECTED
 struct ConnectedAvailabilityTests {
     @Test(arguments: [true, false])
     func productionProvidersRequireConfiguration(configured: Bool) throws {
@@ -64,7 +63,6 @@ struct ConnectedAvailabilityTests {
         #expect(dropbox.canConnectInProduction == configured)
     }
 }
-#endif
 
 private class InterruptedPreview: RemoteProvider {
     let payload: String
@@ -111,7 +109,6 @@ extension ConnectedAcceptanceTests {
     }
 }
 
-#if M10_CONNECTED
 extension ConnectedAvailabilityTests {
     @Test(arguments: ["", "fixture"]) func productionDispatchDoesNotCallBlockedFactories(secret: String) throws {
         for entry in CloudProviderDescriptor.catalog(
@@ -128,7 +125,6 @@ extension ConnectedAvailabilityTests {
         }
     }
 }
-#endif
 
 #if M10_OUTAGES
 @MainActor @Suite(.serialized, .isolatedSettings)

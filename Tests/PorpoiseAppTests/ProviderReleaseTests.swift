@@ -1,4 +1,4 @@
-#if DEBUG && M10_CONNECTED
+#if DEBUG
 import Foundation
 import PorpoiseCore
 import PorpoiseTestSupport
@@ -24,10 +24,10 @@ struct ProviderReleaseTests {
             #expect(Set(backend.backends.keys) == expected)
             #expect(Set(created) == expected && created.count == expected.count)
         }
-        try await checkMetadata()
     }
 
-    private func checkMetadata() async throws {
+    #if M10_CONNECTED
+    @Test func checkMetadata() async throws {
         Settings.store.set("fixture", forKey: "dropboxAppKey")
         let scratch = try Scratch(), id = UUID()
         defer { RemoteFS.use(nil, for: DropboxLocation(accountID: id).url) }
@@ -63,6 +63,8 @@ struct ProviderReleaseTests {
         #expect(try await client.metadata("/folder") == folder)
         #expect(try await client.metadata(folder.id) == folder)
     }
+
+    #endif
 
     @Test func blockedReconnectDoesNotDispatch() {
         Settings.store.removeObject(forKey: "oneDriveClientID")

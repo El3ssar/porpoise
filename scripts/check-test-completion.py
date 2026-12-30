@@ -14,6 +14,12 @@ import sys
 
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 IDENTIFIER = re.compile(r'^(\w+)\.([^/]+)/(.+)$')
+# SwiftPM can write this lock diagnostic without a newline before the first host.
+# Recognize only the complete notice followed by a normal Swift Testing start.
+SWIFTPM_START = re.compile(
+    r"^Another instance of SwiftPM \(PID: [0-9]+\) is already running using '/[^'\r\n]+', "
+    r"waiting until that process has finished execution\.\.\.\s*(?:◇ )?Test run started\.$"
+)
 START = re.compile(r'^[^A-Za-z]*Test run started\.$')
 END = re.compile(r'^[^A-Za-z]*Test run with (\d+) tests? in \d+ suites? (passed|failed) after ')
 SUITE = re.compile(r'^[^A-Za-z]*Suite (.+?) (?:started\.|skipped(?::.*|\.))$')
@@ -107,7 +113,7 @@ def check(discovery, output, arguments=(), require_all=False):
             xctest_ended = False
         elif (match := XCTEST_SUITE.match(line)) and xctest_active is not None:
             xctest_active.update(xctest_targets[match[1]])
-        elif START.fullmatch(line):
+        elif START.fullmatch(line) or SWIFTPM_START.fullmatch(line):
             if active is not None:
                 raise ValueError('a test host started without the previous host printing its final summary')
             active = set()
