@@ -23,7 +23,7 @@ The installer includes background services for NTFS and ext4. To use them, enabl
 - **Find a file by name or text.** Search authorized locations, filter by type and size, or enable text indexing in **Settings → Advanced → Instant search**.
 - **Preview before changing anything.** Press **Space** to inspect a file, compare two images or review a batch rename before applying it.
 - **Connect to a server.** Browse SFTP, WebDAV and S3-compatible storage alongside local folders. Google Drive is in preview and may show an unverified-app warning. Dropbox has a connected-account limit.
-- **Bring your own cloud registration.** Development builds also support [OneDrive](docs/onedrive/SETUP.md) and [Box](docs/box/SETUP.md) through **Settings → Accounts & Servers → Show Sign-in Configuration**.
+- **Bring your own cloud registration.** The current development branch also supports [OneDrive](docs/onedrive/SETUP.md) and [Box](docs/box/SETUP.md) through **Settings → Accounts & Servers → Show Sign-in Configuration**.
 
 [Explore the user guide](docs/USER-GUIDE.md) · [Keyboard shortcuts](docs/USER-GUIDE.md#keyboard-shortcuts)
 
