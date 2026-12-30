@@ -16,12 +16,22 @@ public struct OneDriveOperation: CloudRangeDownloadRecord {
     public var proposedOffset: Int64?
     public var phase = "prepared"
     public var hasSession = false
-    /// A copy's monitor: an unauthenticated status URL, so a copy interrupted while it runs is followed, not repeated.
-    public var monitor: URL?
     public var localURL: URL?
     public var fingerprint: JobJournal.Fingerprint?
     public var downloadRanges: [CloudDownloadRange]?
     public var result: OneDriveItem?
+    /// Upload receipts can authorize a subsequent move-source deletion. Never accept size alone.
+    func verifiedUpload(_ item: OneDriveItem, driveID: String) -> Bool {
+        guard item.canDownload, !item.id.isEmpty, item.driveID == driveID, item.name == destination, item.size == total,
+            let hash, !hash.isEmpty, item.quickXorHash == hash, item.revision?.isEmpty == false
+        else { return false }
+        switch kind {
+        case "upload": return path.isEmpty ? item.parentID != nil : item.parentID == path
+        case "replace": return item.id == path
+        default: return false
+        }
+    }
+
     public init(operationID: UUID, kind: String, path: String) { self.operationID = operationID; self.kind = kind; self.path = path }
 }
 
@@ -37,6 +47,7 @@ let oneDriveChunk = 32 * 320 * 1024
 extension OneDriveClient {
     /// A pre-authenticated download URL for `item` at its revision. It's a bearer capability: kept in memory only.
     func downloadLink(_ item: OneDriveItem, renew: Bool = false) async throws -> URL {
+        try requireRegistration()
         let key = CloudDownloadLinks.Key(id: item.id, revision: item.revision, size: item.size, checksum: item.quickXorHash)
         if !renew, let cached = links.url(key) { return cached }
         struct Linked: Decodable {
@@ -49,7 +60,7 @@ extension OneDriveClient {
             throw OneDriveError.sourceChanged
         }
         guard let raw = try JSONDecoder().decode(Linked.self, from: data).url, let url = URL(string: raw),
-            url.scheme == "https" || configuration.isGraph(url), url.user == nil
+            configuration.permitsCapability(url)
         else { throw OneDriveError.invalidResponse }
         links.keep(url, for: key); return url
     }
@@ -91,8 +102,7 @@ extension OneDriveClient {
                     record.revision = revision; record.hash = hash; record.total = total; return record
                 },
                 fetch: { range, receive in
-                    guard let range else { throw OneDriveError.invalidResponse }
-                    return try await self.signedRange(item).stream(range, receive: receive)
+                    try await self.signedRange(item).stream(range, allowWholeFile: true, receive: receive)
                 },
                 verify: {
                     let fresh = try await self.metadata(item.id)
@@ -115,24 +125,32 @@ extension OneDriveClient {
         try Self.validateName(name)
         guard let fingerprint = JobJournal.Fingerprint(local), (try? local.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
         else { throw OneDriveError.invalidLocation }
-        if let replacing, replacing.revision == nil || replacing.isFolder { throw OneDriveError.invalidLocation }
+        let tag = try replacing.map { try mutationTag($0) }
+        if let replacing {
+            guard replacing.canDownload, replacing.name == name else { throw OneDriveError.invalidLocation }
+            if parentID.isEmpty && rootID == nil { _ = try await metadata("") }
+            guard replacing.parentID == (parentID.isEmpty ? rootID : parentID) else { throw OneDriveError.sourceChanged }
+        }
         try journal.claim(operationID); defer { journal.release(operationID) }
         let hash = try OneDriveContentHash.hash(local)
         let target = replacing?.id ?? parentID
         let previous = try journal.load(operationID)
         var record = previous ?? OneDriveOperation(operationID: operationID, kind: replacing == nil ? "upload" : "replace", path: target)
-        if previous == nil { record.revision = replacing?.revision; record.destination = name }
+        if previous == nil { record.revision = tag; record.destination = name }
         guard record.kind == (replacing == nil ? "upload" : "replace"), record.path == target, record.destination == name,
-            record.revision == replacing?.revision, record.fingerprint == nil || record.fingerprint == fingerprint,
+            record.revision == tag, record.fingerprint == nil || record.fingerprint == fingerprint,
             record.hash == nil || record.hash == hash
         else { throw OneDriveError.sourceChanged }
-        if record.phase == "done", let result = record.result { context.nonTransferred(record.total); return result }
+        if record.phase == "done" {
+            guard let result = record.result, record.verifiedUpload(result, driveID: driveID) else { throw OneDriveError.uncertain }
+            context.nonTransferred(record.total); return result
+        }
         if record.phase == "conflict" { throw OneDriveError.conflict }
         guard record.phase != "committing", record.phase != "uncertain" else { throw OneDriveError.uncertain }
         record.localURL = local; record.fingerprint = fingerprint; record.total = fingerprint.size; record.hash = hash
         try journal.save(record); try await context.checkpoint()
         let conflict = ["@microsoft.graph.conflictBehavior": replacing == nil ? "fail" : "replace"]
-        let precondition = replacing?.revision.map { ["If-Match": $0] } ?? [:]
+        let precondition = tag.map { ["If-Match": $0] } ?? [:]
 
         func finish(_ attempt: () async throws -> (Data, HTTPURLResponse)) async throws -> OneDriveItem {
             record.phase = "committing"; try journal.save(record)
@@ -142,8 +160,15 @@ extension OneDriveClient {
                 guard [200, 201].contains(response.statusCode) else { throw OneDriveError.invalidResponse }
                 var result = try JSONDecoder().decode(OneDriveItem.self, from: data)
                 if result.driveID == nil { result.driveID = driveID }
-                guard !result.isFolder, result.size == record.total, result.quickXorHash == nil || result.quickXorHash == hash,
-                    replacing == nil ? (result.parentID == nil || result.parentID == parentID || parentID.isEmpty) : result.id == replacing?.id
+                guard !result.id.isEmpty, result.driveID == driveID, !result.isShortcut else { throw OneDriveError.invalidResponse }
+                // Graph can omit hashes from the commit response. Read metadata once before failing closed.
+                if result.quickXorHash == nil || result.revision == nil || result.parentID == nil {
+                    let committedID = result.id
+                    result = try await metadata(committedID)
+                    guard result.id == committedID else { throw OneDriveError.invalidResponse }
+                }
+                if parentID.isEmpty && rootID == nil { _ = try await metadata("") }
+                guard record.verifiedUpload(result, driveID: driveID), result.parentID == (parentID.isEmpty ? rootID : parentID)
                 else { throw OneDriveError.invalidResponse }
                 record.result = result; record.phase = "done"; try journal.save(record)
                 if record.hasSession { try await tokens.removeSecret(operationID) }
@@ -171,17 +196,20 @@ extension OneDriveClient {
                 let (data, _) = try await send(
                     request(graph(path), method: "POST", json: ["item": conflict], headers: precondition), idempotent: false)
                 let session = try JSONDecoder().decode(Session.self, from: data)
-                guard let url = URL(string: session.uploadUrl), url.scheme == "https" || configuration.isGraph(url) else {
+                guard let url = URL(string: session.uploadUrl), configuration.permitsCapability(url) else {
                     throw OneDriveError.invalidResponse
                 }
                 try await tokens.saveSecret(session.uploadUrl, id: operationID)
                 record.hasSession = true; record.offset = 0; record.proposedOffset = nil; record.phase = "prepared"; try journal.save(record)
             }
-            guard let raw = try await tokens.secret(operationID), let session = URL(string: raw) else { throw OneDriveError.uncertain }
+            guard let raw = try await tokens.secret(operationID), let session = URL(string: raw), configuration.permitsCapability(session) else {
+                throw OneDriveError.uncertain
+            }
             if record.phase == "appending" {
                 // A chunk's answer was lost: the session says what it has.
                 struct Status: Decodable { var nextExpectedRanges: [String]? }
-                let (data, response) = try await http.response(URLRequest(url: session))
+                try requireRegistration()
+                let (data, response) = try await http.withoutRedirects.response(URLRequest(url: session))
                 if response.statusCode == 404 {
                     try await tokens.removeSecret(operationID); record.hasSession = false; continue
                 }
@@ -201,14 +229,15 @@ extension OneDriveClient {
                 let bytes = try input.read(upToCount: Int(min(Int64(oneDriveChunk), record.total - record.offset))) ?? Data()
                 guard !bytes.isEmpty else { throw OneDriveError.sourceChanged }
                 let end = record.offset + Int64(bytes.count)
+                try requireRegistration()
                 var put = URLRequest(url: session); put.httpMethod = "PUT"; put.httpBody = bytes
                 put.setValue("bytes \(record.offset)-\(end - 1)/\(record.total)", forHTTPHeaderField: "Content-Range")
                 if end == record.total {
                     guard try OneDriveContentHash.hash(local) == hash else { throw OneDriveError.sourceChanged }
-                    return try await finish { try await http.response(put) }
+                    return try await finish { try await http.withoutRedirects.response(put) }
                 }
                 record.phase = "appending"; record.proposedOffset = end; try journal.save(record)
-                let (data, response) = try await http.response(put)
+                let (data, response) = try await http.withoutRedirects.response(put)
                 if response.statusCode == 404 { break }  // the session expired: a new one, from the start
                 try Self.check(data, response)
                 guard response.statusCode == 202 else { throw OneDriveError.invalidResponse }

@@ -63,7 +63,7 @@ public final class DropboxCloudBackend: CloudBackend {
         store.setHold(id, true)
         let provider = providers.removeValue(forKey: id)
         if providers.isEmpty { quotaRefresh?.setActive(false) }
-        editing.hold(client) { [weak self] success in
+        editing.hold(client.edits) { [weak self] success in
             guard let self else { return }
             if success {
                 self.store.setHold(id, false)

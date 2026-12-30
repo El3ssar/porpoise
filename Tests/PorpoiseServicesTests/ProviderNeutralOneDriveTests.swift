@@ -30,7 +30,7 @@ import Testing
         #expect(!CloudAccounts.looksLikeLink("http://1drv.ms/f/s!AbCdEf"))
         #expect(CloudProviderDescriptor.linkProvider("https://1drv.ms/u/s!x")?.provider == .oneDrive)
         #expect(CloudProviderDescriptor.descriptor(for: url)?.provider == .oneDrive)
-        #expect(CloudProvider.oneDrive.descriptor.configurations.isEmpty && !CloudProvider.oneDrive.descriptor.canConnectInProduction)
+        #expect(CloudProvider.oneDrive.descriptor.configurations.map(\.key) == ["oneDriveClientID"])
     }
 
     @Test @MainActor func linksOpenWithTheAccountThatSeesThem() async throws {
@@ -104,18 +104,16 @@ import Testing
         #expect(notices >= 2)
     }
 
-    // What others shared lists under Shared with me and opens in its owner's drive, read with this account's sign-in.
+    // Shared links still open in the owner's drive without the retired sharedWithMe API.
     @Test @MainActor func sharedItemsOpenInTheirOwnersDrive() async throws {
         let fixture = try Fixture(); defer { fixture.cleanup() }
-        let (account, _, provider) = try await connect(fixture)
-        let shared = try #require(fixture.accounts.url(account.id, root: .sharedWithMe))
-        #expect(RemoteFS.displayName(for: shared) == "Shared with me")
-        #expect(fixture.accounts.permissions(for: shared)?.collection == .sharedWithMe)
-        let items = try await provider.refresh(shared) { _, _ in }
-        let folder = try #require(items.first { $0.name == "Shared Folder" })
-        #expect(folder.isDirectory && OneDriveLocation(url: folder.url)?.driveID == FakeGraphServer.otherDrive)
-        #expect(RemoteFS.displayName(for: folder.url) == "Shared Folder")
-        let inside = try await provider.refresh(folder.url) { _, _ in }
+        let (_, _, provider) = try await connect(fixture)
+        let link = "https://1drv.ms/f/s!shared-folder"
+        try await fixture.server.configure(["links": [link: "OTHER!folder"]])
+        guard case .folder(let folder) = try await resolve(fixture, link) else { Issue.record("Missing shared folder"); return }
+        #expect(OneDriveLocation(url: folder)?.driveID == FakeGraphServer.otherDrive)
+        #expect(RemoteFS.displayName(for: folder) == "Shared Folder")
+        let inside = try await provider.refresh(folder) { _, _ in }
         #expect(inside.map(\.name) == ["inside.txt"])
         let file = try #require(inside.first)
         let local = try await provider.preview(file.url)

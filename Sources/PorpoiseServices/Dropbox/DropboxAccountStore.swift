@@ -182,7 +182,8 @@ import PorpoiseCore
         // Drain transfers before reading their journals. A rejected preflight leaves this account usable.
         let sessions: [UUID]
         do {
-            sessions = try await Self.checkNamespaces(in: owned)
+            sessions = try await CloudDisconnect<DropboxItem, DropboxOperation>.checkNamespaces(
+                in: owned, hash: DropboxContentHash.hash, hasSession: \.hasSession)
         } catch {
             CloudTransferJournal.allow(account: key)
             throw error

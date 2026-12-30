@@ -36,12 +36,12 @@ enum AccountsSettingsPage {
         offlineSection(f)
         f.disclosure("Sign-in Configuration") {
             f.section("Sign-in configuration")
-            for configuration in CloudProvider.dropbox.descriptor.configurations {
+            for configuration in CloudProviderDescriptor.catalog.flatMap(\.configurations) {
                 f.text(configuration.label, Settings.store.string(forKey: configuration.key) ?? "") {
                     Settings.store.set($0.trimmingCharacters(in: .whitespacesAndNewlines), forKey: configuration.key)
                 }
             }
-            _ = f.note("Leave blank to use the application key included with this build.")
+            _ = f.note("Leave a field blank to use the registration included with this build.")
         }
     }
 

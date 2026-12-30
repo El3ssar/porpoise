@@ -86,7 +86,7 @@ public struct CloudEditEntry: Equatable, Sendable {
         case .saved: return "Saved to \(provider.title)"
         case .unsent(let why):
             switch explicitSaveReason {
-            case .configurationChanged: return "Dropbox settings changed. Your edits are on this Mac. Choose Send Now to upload them."
+            case .configurationChanged: return "\(provider.title) settings changed. Your edits are on this Mac. Choose Send Now to upload them."
             case .completedCopyChanged: return "This copy changed after upload. Your edits are on this Mac. Choose Send Now to upload them."
             case nil: break
             }

@@ -93,13 +93,18 @@ public final class CloudEditCoordinator {
         recoveryWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
     }
-    func hold(_ client: DropboxClient, completion: @escaping @MainActor (Bool) -> Void) {
+    func hold<E>(
+        _ store: CloudEditSessionStore<E>, additional: @escaping () async throws -> [CloudEditSessionStore<E>] = { [] },
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
         recovering += 1
         Task { @MainActor in
             defer { recovering -= 1; drainRecovery() }
             do {
-                for id in try await client.edits.holdPending() {
-                    set(id) { if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged } }
+                for edits in [store] + (try await additional()) {
+                    for id in try await edits.holdPending() {
+                        set(id) { if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged } }
+                    }
                 }
                 completion(true)
             } catch { completion(false) }

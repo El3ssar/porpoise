@@ -62,7 +62,9 @@ import Testing
         let shared = Data(
             #"{"id":"local!1","name":"Plans","remoteItem":{"id":"remote!9","folder":{"childCount":3},"parentReference":{"driveId":"b!other"}}}"#.utf8)
         let target = try JSONDecoder().decode(OneDriveItem.self, from: shared)
-        #expect(target.id == "remote!9" && target.driveID == "b!other" && target.isFolder && target.name == "Plans")
+        #expect(target.id == "local!1" && target.driveID == nil && target.name == "Plans")
+        #expect(target.isShortcut && !target.isFolder && !target.canDownload)
+        #expect(try JSONDecoder().decode(OneDriveItem.self, from: JSONEncoder().encode(target)) == target)
         let deleted = try JSONDecoder().decode(OneDriveItem.self, from: Data(#"{"id":"x!1","deleted":{"state":"deleted"}}"#.utf8))
         #expect(deleted.isDeleted && !deleted.canDownload)
         #expect(throws: (any Error).self) { try JSONDecoder().decode(OneDriveItem.self, from: Data(#"{"id":"x!1","name":"facetless"}"#.utf8)) }
@@ -73,8 +75,6 @@ import Testing
         let items = try await client.list(); #expect(items.map(\.name) == ["Folder", "hello.txt", "other.txt"])
         #expect(client.metadataCache.snapshot("")?.files.count == 3 && client.rootID == "ROOT!101")
         let nested = try await client.list("FIXTURE!folder"); #expect(nested.map(\.id) == ["FIXTURE!nested"])
-        let shared = try await client.sharedWithMe()
-        #expect(Set(shared.map(\.id)) == ["OTHER!folder", "OTHER!shared.txt"] && shared.allSatisfy { $0.driveID == FakeGraphServer.otherDrive })
         let inside = try await client.driveClient(FakeGraphServer.otherDrive).list("OTHER!folder")
         #expect(inside.map(\.name) == ["inside.txt"])
         let a = try await client.search("txt"); #expect(a.items.count == 2 && a.cursor != nil)
@@ -167,7 +167,10 @@ import Testing
         let requests = try await server.requests()
         #expect(requests.filter { $0["route"] as? String == "/monitor" }.allSatisfy { $0["auth"] as? Bool == false })
         #expect(requests.filter { $0["method"] as? String == "DELETE" }.allSatisfy { $0["ifMatch"] is String })
-        #expect(requests.filter { ["POST", "PATCH"].contains($0["method"] as? String) }.allSatisfy { $0["conflict"] as? String == "fail" })
+        for request in requests where ["POST", "PATCH"].contains(request["method"] as? String) {
+            let copy = (request["route"] as? String)?.hasSuffix("/copy") == true
+            #expect(request["conflict"] as? String == (copy ? nil : "fail"))
+        }
     }
 
     @Test func uploadSessionsLostChunkResumeConditionalSaveAndSecretRedaction() async throws {
@@ -312,7 +315,7 @@ import Testing
         let copy = try await recovered.saveAsCopy(session.id, named: "preserved-copy.txt")
         #expect(copy.state == .saved && copy.file.id != item.id)
         #expect(try await client.metadata(item.id).quickXorHash != copy.sentHash)
-        #expect(try await server.requests().contains { $0["method"] as? String == "POST" && $0["ifMatch"] as? String == saved.file.revision })
+        #expect(try await server.requests().contains { $0["method"] as? String == "POST" && $0["ifMatch"] as? String == saved.file.eTag })
     }
 
     @Test func interruptedEditUploadRetainsItsSnapshotAndThenSendsLaterChanges() async throws {

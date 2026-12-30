@@ -13,7 +13,7 @@ public struct OneDriveEditEngine: CloudEditEngine, @unchecked Sendable {
     public var unavailable: Error { OneDriveError.invalidLocation }
     public var sourceChanged: Error { OneDriveError.sourceChanged }
     private func connected() throws -> OneDriveClient { guard let client else { throw unavailable }; return client }
-    public func checkConnection() throws { if try connected().isOffline { throw OneDriveError.offline } }
+    public func checkConnection() throws { let client = try connected(); if !client.eligible() || client.isOffline { throw OneDriveError.offline } }
     public func canUseCached(after error: Error) -> Bool { (error as? OneDriveError) == .offline }
     public func identity(_ file: OneDriveItem) -> String { file.id }
     public func revision(_ file: OneDriveItem) -> String? { file.revision }

@@ -5,6 +5,14 @@ import PorpoiseCore
 /// A bearer token goes only to the Graph host; download, upload-session and copy-monitor URLs are pre-authenticated
 /// capabilities on other hosts and are sent without it.
 public final class OneDriveClient: @unchecked Sendable {
+    /// Side drives and signed links share the same registration lifetime as the primary drive.
+    private let registration: () -> Bool
+    private var retired = false
+    func eligible() -> Bool { lock.withLock { !retired } && registration() }
+    func retire() { lock.withLock { retired = true } }
+    func requireRegistration() throws {
+        guard eligible() else { throw OneDriveError.reconnect }
+    }
     public let accountID: UUID
     public let configuration: OneDriveConfiguration
     public let tokens: CloudOAuthSession
@@ -32,6 +40,12 @@ public final class OneDriveClient: @unchecked Sendable {
     }
     public var isOffline: Bool { lock.withLock { offline } }
     private var feed: OneDriveChangeFeed?
+    private var pollingGeneration = 0
+    func nextPollingGeneration() -> Int {
+        lock.withLock {
+            pollingGeneration += 1; return pollingGeneration
+        }
+    }
     private var editStore: OneDriveEditStore?
     public var changes: OneDriveChangeFeed {
         lock.withLock {
@@ -45,8 +59,10 @@ public final class OneDriveClient: @unchecked Sendable {
     }
     public init(
         accountID: UUID, configuration: OneDriveConfiguration, tokens: CloudOAuthSession, driveID: String, directory: URL,
-        http: CloudHTTPTransport = .init(), retryWait: @escaping @Sendable (TimeInterval) async throws -> Void = CloudAuthorizedClient.defaultWait
+        http: CloudHTTPTransport = .init(), eligible: @escaping () -> Bool = { true },
+        retryWait: @escaping @Sendable (TimeInterval) async throws -> Void = CloudAuthorizedClient.defaultWait
     ) {
+        registration = eligible
         self.accountID = accountID; self.configuration = configuration; self.tokens = tokens; self.driveID = driveID
         self.directory = directory; self.http = http; self.retryWait = retryWait
         let scoped = directory.appendingPathComponent(cloudObjectKey(driveID))
@@ -70,6 +86,7 @@ public final class OneDriveClient: @unchecked Sendable {
         return c.url!
     }
     func request(_ url: URL, method: String = "GET", json: Any? = nil, headers: [String: String] = [:]) throws -> URLRequest {
+        try requireRegistration()
         guard configuration.isGraph(url) else { throw OneDriveError.invalidResponse }
         var request = URLRequest(url: url); request.httpMethod = method
         if let json {
@@ -80,10 +97,11 @@ public final class OneDriveClient: @unchecked Sendable {
         return request
     }
     /// Graph's requests with the account's token.
-    var authorized: CloudAuthorizedClient {
+    private var authorized: CloudAuthorizedClient {
         CloudAuthorizedClient(
-            transport: http,
-            token: { [tokens] rejected in
+            transport: http.withoutRedirects,
+            token: { [self] rejected in
+                try requireRegistration()
                 do { return try await tokens.accessToken(rejectedToken: rejected) } catch is CloudOAuthSessionError { throw OneDriveError.reconnect }
             }, classify: { body, response, idempotent in Self.classify(body, response, idempotent: idempotent) }, wait: retryWait)
     }
@@ -112,8 +130,9 @@ public final class OneDriveClient: @unchecked Sendable {
         onReachability?(error)
     }
     func send(_ request: URLRequest, idempotent: Bool) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, configuration.isGraph(url) else { throw OneDriveError.invalidResponse }
         do {
-            let result = try await authorized.send(request, idempotent: idempotent)
+            let result = try await authorized.send(request, idempotent: idempotent, before: requireRegistration)
             reached(nil); return result
         } catch { reached(error); throw error }
     }
@@ -139,6 +158,7 @@ public final class OneDriveClient: @unchecked Sendable {
         var item: OneDriveItem = try await get(graph(itemPath(id)))
         if item.driveID == nil { item.driveID = driveID }
         guard !item.isDeleted else { throw OneDriveError.notFound }
+        guard item.driveID == driveID, id.isEmpty ? item.isRoot : item.id == id else { throw OneDriveError.invalidResponse }
         metadataCache.remember([item]); if item.isRoot { metadataCache.alias("", to: item) }
         return item
     }
@@ -159,6 +179,7 @@ public final class OneDriveClient: @unchecked Sendable {
                 let page: Page<OneDriveItem> = try await get(url)
                 for var item in page.value where !item.isDeleted {
                     if item.driveID == nil { item.driveID = driveID }
+                    guard item.driveID == driveID else { throw OneDriveError.invalidResponse }
                     files[item.id] = item
                 }
                 await onPage(Array(files.values), page.next == nil)
@@ -189,23 +210,12 @@ public final class OneDriveClient: @unchecked Sendable {
         metadataCache.remember(items.filter { $0.driveID == driveID })
         return SearchPage(items: items, cursor: page.next)
     }
-    /// Items others shared, each its remote target (in its owner's drive).
-    public func sharedWithMe() async throws -> [OneDriveItem] {
-        var items: [OneDriveItem] = []
-        try await CloudPager.each(repeated: OneDriveError.invalidResponse) { (next: String?) in
-            let page: Page<OneDriveItem> = try await get(try next.map(link) ?? graph("me/drive/sharedWithMe"))
-            items += page.value.filter { !$0.isDeleted && $0.driveID != nil }
-            return page.next
-        }
-        items = Array(Dictionary(items.map { ($0.driveID! + "/" + $0.id, $0) }, uniquingKeysWith: { a, _ in a }).values)
-        metadataCache.store(items, key: "collection:shared"); return items
-    }
     /// A client for another drive (a shared item's owner's), with the same sign-in and its own cache and journal.
     public func driveClient(_ driveID: String) -> OneDriveClient {
         guard driveID != self.driveID else { return self }
         let client = OneDriveClient(
             accountID: accountID, configuration: configuration, tokens: tokens, driveID: driveID, directory: directory, http: http,
-            retryWait: retryWait)
+            eligible: { [self] in eligible() }, retryWait: retryWait)
         client.onReachability = onReachability; client.onFreshness = onFreshness; return client
     }
     /// A 256-pixel rendition, fetched from the pre-authenticated URL Graph names, without the bearer.
@@ -216,8 +226,9 @@ public final class OneDriveClient: @unchecked Sendable {
             struct Thumbnails: Decodable { var medium: Size? }
             let page: Page<Thumbnails> = try await self.get(
                 self.graph(self.itemPath(item.id) + "/thumbnails", query: [.init(name: "select", value: "medium")]))
-            guard let raw = page.value.first?.medium?.url, let url = URL(string: raw), url.scheme == "https" || self.configuration.isGraph(url)
+            guard let raw = page.value.first?.medium?.url, let url = URL(string: raw), self.configuration.permitsCapability(url)
             else { throw OneDriveError.notFound }
+            try self.requireRegistration()
             let (data, response) = try await self.http.response(URLRequest(url: url))
             try Self.check(data, response); return data
         }

@@ -420,7 +420,7 @@ struct StartupReleaseAcceptanceTests {
         try verifyAccessCounters(attempted)
         let app = AppDelegate()
         var calls = [CloudProvider]()
-        let fakeDrive = DemoCloudBackend(), fakeDropbox = DemoCloudBackend()
+        let fakeDrive = DemoCloudBackend(), fakeDropbox = DemoCloudBackend(), fakeOneDrive = DemoCloudBackend()
         let effects = Locked<[String]>([])
         AppDelegate.withIsolatedLaunchEffects(
             drive: {
@@ -430,16 +430,21 @@ struct StartupReleaseAcceptanceTests {
             dropbox: {
                 calls.append(.dropbox)
                 return fakeDropbox
+            },
+            oneDrive: {
+                calls.append(.oneDrive)
+                return fakeOneDrive
             }, nonCloud: { effects.append($0) }
         ) {
             app.connectServices()
         }
         #expect(!effects.value.isEmpty)
-        #expect(Set(calls) == [CloudProvider.googleDrive, .dropbox] && calls.count == 2)
+        #expect(Set(calls) == [CloudProvider.googleDrive, .dropbox, .oneDrive] && calls.count == 3)
         let active = CloudAccounts.shared.backend as? CompositeCloudBackend
-        #expect(active?.backends.count == 2)
+        #expect(active?.backends.count == 3)
         #expect((active?.backends[.googleDrive] as? DemoCloudBackend) === fakeDrive)
         #expect((active?.backends[.dropbox] as? DemoCloudBackend) === fakeDropbox)
+        #expect((active?.backends[.oneDrive] as? DemoCloudBackend) === fakeOneDrive)
         #expect(attempted.value.isEmpty)
     }
 
@@ -757,7 +762,7 @@ struct StartupReleaseAcceptanceTests {
             try #require(CloudProviderDescriptor.linkProvider(link)?.provider == provider)
             let item = try #require(accounts.accounts.first { $0.provider == provider })
             try #require(!item.canWrite)
-            let released = provider == .googleDrive
+            let released = provider == .googleDrive || provider == .oneDrive
             for direct in [true, false] {
                 spy.calls.removeAll()
                 var browsers = [URL](), completions = [Bool]()
@@ -803,7 +808,7 @@ struct StartupReleaseAcceptanceTests {
                 #expect(results == (released ? [.folder(spy.target)] : [.noAccess]))
                 #expect(spy.calls == (released ? ["resolve:" + link] : []))
                 #expect(effects.value.isEmpty)
-                #expect(built == [.googleDrive])
+                #expect(built == [.googleDrive, .oneDrive])
                 #expect(Settings.store.string(forKey: "boxClientSecret") == "fixture")
             }
         }
@@ -818,8 +823,9 @@ struct StartupReleaseAcceptanceTests {
             calls.append(provider)
             return DemoCloudBackend()
         }
-        #expect(Set(calls) == Set([CloudProvider.googleDrive, .dropbox]) && calls.count == 2)
+        #expect(Set(calls) == Set([CloudProvider.googleDrive, .dropbox, .oneDrive]) && calls.count == 3)
         #expect(Set(backend.backends.keys) == Set(calls))
+        Settings.store.set("fixture", forKey: "oneDriveClientID")
         for provider in [CloudProvider.oneDrive, .box, .googleDrive] {
             let item = CloudAccount(id: UUID().uuidString, provider: provider, email: "", displayName: "Fixture")
             let fake = DemoCloudBackend(accounts: [item])
@@ -829,8 +835,8 @@ struct StartupReleaseAcceptanceTests {
             let cancel = accounts.signInAgain(item.id, openBrowser: { _ in Issue.record("Browser requested") }) {
                 if case .failure = $0 { refused = true }
             }
-            #expect(refused == (provider != .googleDrive))
-            #expect(fake.browserRequests.count == (provider == .googleDrive ? 1 : 0))
+            #expect(refused == (provider == .box))
+            #expect(fake.browserRequests.count == (provider == .box ? 0 : 1))
             cancel()
         }
     }
@@ -860,9 +866,11 @@ struct ConnectSheetAcceptanceTests {
         let row = try #require(form.stack.arrangedSubviews.first { label.isDescendant(of: $0) })
         let input = try #require(descendants(row).compactMap { $0 as? ClosureTextField }.first)
         #expect(!input.isHiddenOrHasHiddenAncestor && input.isEditable && input.isEnabled && input.stringValue.isEmpty)
-        let blocked = ["Box client ID:", "Box client secret:", "OneDrive application (client) ID:", "fixture-box", "fixture-drive"]
+        let blocked = ["Box client ID:", "Box client secret:", "fixture-box"]
+        #expect(fields.contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == "OneDrive application (client) ID:" })
+        #expect(fields.contains { $0.isEditable && $0.stringValue == "fixture-drive" })
         #expect(!fields.contains { blocked.contains($0.stringValue) })
-        #expect(fields.compactMap { $0 as? ClosureTextField }.count == 1)
+        #expect(fields.compactMap { $0 as? ClosureTextField }.count == 2)
         #expect(!CloudProvider.dropbox.descriptor.canConnectInProduction)
         // AppKit sends text changes from a field editor. A detached field has none.
         let window = NSWindow(
@@ -905,19 +913,18 @@ struct ConnectSheetAcceptanceTests {
         defer { CloudAccounts.shared.backend = previous }
         let sheet = ConnectSheet(open: { _ in Issue.record("Unexpected navigation") })
         defer { sheet.close(nil) }
-        let cloud: [CloudProvider] = configured ? [.googleDrive, .dropbox] : [.googleDrive]
+        let cloud: [CloudProvider] = configured ? [.googleDrive, .dropbox, .oneDrive] : [.googleDrive]
         let servers = ConnectSheet.ServerKind.allCases
         let tileIDs = cloud.map { "tile-" + $0.rawValue } + servers.map { "tile-" + $0.rawValue }
         let limits =
             [
                 "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive.",
                 "Box is unavailable in this build.",
-                "OneDrive is unavailable in this build.",
                 "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
                 "Android requires adb and USB debugging on an authorized device.",
                 "S3 copies cannot preserve modification dates. Compare by content or size.",
                 "Remote files open as read-only copies unless editing is supported.",
-            ] + (configured ? [] : ["Dropbox requires an app key in Settings."])
+            ] + (configured ? [] : ["Dropbox requires an app key in Settings.", "OneDrive requires a client ID in Settings."])
         let captions = [
             "Connect", "Add a cloud account or a server. It appears in the sidebar.", "CLOUD ACCOUNTS",
             "SERVERS", "Tip: you can also paste a server address or a share link in the location bar.",
@@ -928,7 +935,17 @@ struct ConnectSheetAcceptanceTests {
             let content = try #require(sheet.window?.contentView)
             content.layoutSubtreeIfNeeded()
             let views = activityDescendants(content)
-            let controls = views.compactMap { $0 as? NSControl }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            let visible = views.compactMap { $0 as? NSControl }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            let links = visible.compactMap { $0 as? NSButton }.filter { $0.title == "Privacy Policy" }
+            let privacy = try #require(links.first)
+            #expect(links.count == 1 && privacy.isEnabled && privacy.action != nil && privacy.target === sheet)
+            // AppKit can draw a borderless button with a private NSTextField. Its title
+            // necessarily overlaps its own button and isn't another picker control.
+            let controls = visible.filter { control in
+                guard let title = control as? NSTextField, title.isDescendant(of: privacy) else { return true }
+                #expect(title.stringValue == privacy.title && !title.isEditable && title.visibleRect.contains(title.bounds))
+                return false
+            }
             let tiles = controls.compactMap { $0 as? ConnectTile }
             let labels = controls.compactMap { $0 as? NSTextField }
             let buttons = controls.compactMap { $0 as? NSButton }
@@ -936,7 +953,7 @@ struct ConnectSheetAcceptanceTests {
             #expect(buttons.map(\.title) == ["Privacy Policy", "Cancel"])
             #expect(labels.map(\.stringValue).sorted() == (limits + captions).sorted())
             #expect(tiles.count == tileIDs.count && tiles.compactMap { $0.identifier?.rawValue }.sorted() == tileIDs.sorted())
-            #expect(!views.contains { ["tile-box", "tile-oneDrive"].contains($0.identifier?.rawValue ?? "") })
+            #expect(!views.contains { $0.identifier?.rawValue == "tile-box" })
             var frames = [CGRect]()
             for control in controls {
                 try requireVisible(control, inside: content)
@@ -945,7 +962,7 @@ struct ConnectSheetAcceptanceTests {
                 frames.append(rect)
                 for text in [control.toolTip, control.accessibilityLabel(), control.accessibilityHelp()].compactMap({ $0 }) {
                     #expect(!text.contains("fixture"))
-                    if text.localizedCaseInsensitiveContains("OneDrive")
+                    if (!configured && text.localizedCaseInsensitiveContains("OneDrive"))
                         || text.range(of: #"\bbox\b"#, options: [.regularExpression, .caseInsensitive]) != nil
                     {
                         #expect(limits.contains(text))

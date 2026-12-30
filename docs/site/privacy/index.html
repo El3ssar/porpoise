@@ -49,7 +49,7 @@
     <p>Updated <time datetime="2026-12-30">30 December 2026</time></p>
     <p class="lead">Porpoise is a free, open-source file manager that runs on your Mac. We operate no app server. We don’t collect your files, Google account data or usage information.</p>
     <p>This policy covers the app, connected services and this website. The app has no analytics, tracking, advertising or automatic crash reporting.</p>
-    <nav class="jump" aria-label="Privacy topics"><a href="#google">Google Drive</a><a href="#dropbox">Dropbox</a><a href="#storage">Storage</a><a href="#remove">Remove data</a><a href="#contact">Contact</a></nav>
+    <nav class="jump" aria-label="Privacy topics"><a href="#google">Google Drive</a><a href="#dropbox">Dropbox</a><a href="#onedrive">OneDrive</a><a href="#storage">Storage</a><a href="#remove">Remove data</a><a href="#contact">Contact</a></nav>
 
     <h2 id="google">Google account permissions</h2>
     <p>Connecting Google Drive is optional. When you choose to connect, Google handles sign-in and asks you to authorize access.</p>
@@ -71,6 +71,10 @@
     <p>If you connect Dropbox, your Mac signs in through Dropbox and communicates directly with its API. Porpoise uses your name, email and account ID to identify your account and reads your storage usage to show free space.</p>
     <p>Full Dropbox access lets you browse existing folders, search, preview, download, upload, rename, move and delete files. Porpoise reads sharing information to list shared items and open Dropbox links. It can check for changes while you’re connected.</p>
     <p>To disconnect, remove the account in <strong>Go › Accounts &amp; Servers…</strong>. Porpoise removes its local account data and attempts to revoke access. Your files in Dropbox and copies you saved elsewhere remain. You can also <a href="https://help.dropbox.com/integrations/third-party-apps">disconnect Porpoise on Dropbox</a>.</p>
+
+    <h2 id="onedrive">OneDrive</h2>
+    <p>Microsoft handles sign-in. Porpoise uses your Microsoft profile to identify your account and connects directly to Microsoft Graph to browse, search, download, upload, edit and delete files in your OneDrive. Opening a OneDrive sharing link sends that link to Microsoft.</p>
+    <p>Offline access keeps you signed in between launches. Removing the account in <strong>Go › Accounts &amp; Servers…</strong> clears the local connection. It does not revoke consent at Microsoft or delete files in OneDrive.</p>
 
     <h2 id="storage">What stays on your Mac</h2>
     <ul>

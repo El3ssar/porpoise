@@ -115,9 +115,22 @@ enum CloudStagedDownload {
         case .binary(let total, let connections, let ranges):
             guard total >= 0 else { throw CloudTransferError.invalidResponse }
             if ranges || record.downloadRanges != nil {
-                record = try await CloudRangeDownload.run(
-                    total: total, partial: partial, record: record, context: context,
-                    maximumConnections: connections, save: { try journal.save($0) }, fetch: { range, receive in try await fetch(range, receive) })
+                do {
+                    record = try await CloudRangeDownload.run(
+                        total: total, partial: partial, record: record, context: context,
+                        maximumConnections: connections, save: { try journal.save($0) }, fetch: { range, receive in try await fetch(range, receive) })
+                } catch is CloudSignedRange.IgnoredRange where checksum != nil {
+                    // Range workers have joined and saved their last checkpoint. A 200 response cannot
+                    // fill a slice. Retry once from zero under the same claim and full verification.
+                    try await context.checkpoint()
+                    guard let expected = record.fingerprint, let latest = try journal.load(operationID)?.fingerprint,
+                        expected.inode == latest.inode, JobJournal.Fingerprint(partial) == latest
+                    else { throw CloudTransferError.sourceChanged }
+                    record.downloadRanges = nil; record.offset = 0; record.fingerprint = latest
+                    try journal.save(record)
+                    record = try await serial(
+                        total: total, partial: partial, record: record, journal: journal, context: context, wholeFile: true, fetch: fetch)
+                }
             } else {
                 record = try await serial(total: total, partial: partial, record: record, journal: journal, context: context, fetch: fetch)
             }
@@ -125,14 +138,8 @@ enum CloudStagedDownload {
             let bytes = try await load()
             // The path could have been replaced while awaiting the export. Never truncate a substitute.
             guard let expected = record.fingerprint else { throw CloudTransferError.sourceChanged }
-            let fd = Darwin.open(partial.path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let output = try openPartial(partial, expected: expected)
             defer { try? output.close() }
-            var info = stat()
-            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-                info.st_ino == expected.inode, JobJournal.Fingerprint(partial) == expected
-            else { throw CloudTransferError.sourceChanged }
             try output.truncate(atOffset: 0); try output.write(contentsOf: bytes); try output.synchronize()
             // A failed remote revision check must leave an identifiable, unverified partial for cleanup.
             guard let staged = JobJournal.Fingerprint(partial), staged.inode == expected.inode, staged.size == Int64(bytes.count)
@@ -147,14 +154,27 @@ enum CloudStagedDownload {
         finish(&record, file); try journal.save(record); context.progress(record.offset, record.offset)
         return (partial, file)
     }
+
+    private static func openPartial(_ partial: URL, expected: JobJournal.Fingerprint) throws -> FileHandle {
+        let fd = Darwin.open(partial.path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+            info.st_ino == expected.inode, JobJournal.Fingerprint(partial) == expected
+        else {
+            close(fd); throw CloudTransferError.sourceChanged
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
     private static func serial<J: CloudStagedDownloadJournal>(
-        total: Int64, partial: URL, record: J.Record, journal: J, context: CloudTransferContext, fetch: @escaping Fetch
+        total: Int64, partial: URL, record: J.Record, journal: J, context: CloudTransferContext, wholeFile: Bool = false, fetch: @escaping Fetch
     ) async throws -> J.Record {
         var record = record
-        let output = try FileHandle(forWritingTo: partial); defer { try? output.close() }
-        guard (JobJournal.Fingerprint(partial)?.size ?? -1) >= record.offset else { throw CloudTransferError.sourceChanged }
+        guard let expected = record.fingerprint, expected.size >= record.offset else { throw CloudTransferError.sourceChanged }
+        let output = try openPartial(partial, expected: expected); defer { try? output.close() }
         try output.truncate(atOffset: UInt64(record.offset)); try output.seek(toOffset: UInt64(record.offset))
-        let start = record.offset, ranged = total >= 8 << 20 || record.offset > 0
+        let start = record.offset, ranged = !wholeFile && (total >= 8 << 20 || record.offset > 0)
         var received = start, buffered = Data(), checkpointAt = Date(), progressAt = Date.distantPast
         context.nonTransferred(start)
         context.progress(received, total)

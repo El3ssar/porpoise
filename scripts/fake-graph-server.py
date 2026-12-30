@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 refresh = s.refresh
             if denied:
                 return self.reply({'error': 'invalid_grant'}, 400)
-            return self.reply({'token_type': 'Bearer', 'scope': 'Files.ReadWrite.All User.Read', 'expires_in': 3599,
+            return self.reply({'token_type': 'Bearer', 'scope': 'Files.ReadWrite User.Read', 'expires_in': 3599,
                                'access_token': f'fixture-access-{uuid.uuid4().hex}', 'refresh_token': refresh})
         if s.latency_ms:
             time.sleep(s.latency_ms / 1000)
@@ -242,7 +242,11 @@ class Handler(BaseHTTPRequestHandler):
                 return {'error': {'code': 'unauthenticated'}}, 401, {}, False
             data = s.contents[item['id']]
             matched = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers.get('Range', ''))
-            if not matched:
+            if s.config.get('ignoreRange') or not matched:
+                if not matched and s.config.pop('corruptWholeDownload', False) and data:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+                if not matched and s.config.pop('changeDuringDownload', False):
+                    s.add({'id': item['id'], 'drive': item['drive'], 'parent': item['parent'], 'name': item['name'], 'text': 'changed meanwhile'})
                 return data, 200, {}, True
             start, end = map(int, matched.groups())
             if end >= len(data) or start > end:
@@ -262,6 +266,12 @@ class Handler(BaseHTTPRequestHandler):
             job = s.monitors.get(token)
             if not job:
                 return self.fail(404, 'itemNotFound')
+            if s.config.pop('loseMonitor', False):
+                return self.fail(503, 'serviceNotAvailable')
+            if status := s.config.pop('terminalMonitor', None):
+                return {'status': status}, 200, {}, False
+            if incorrect := s.config.pop('wrongCopyID', None):
+                return {'status': 'completed', 'resourceId': incorrect}, 200, {}, False
             job['polls'] += 1
             if job['polls'] < 2:
                 return {'status': 'inProgress', 'percentageComplete': 50}, 202, {}, False
@@ -308,7 +318,10 @@ class Handler(BaseHTTPRequestHandler):
         if s.child(session['parent'], session['name']):
             return self.fail(409, 'nameAlreadyExists')
         made = s.add({'drive': session['drive'], 'parent': session['parent'], 'name': session['name'], 'data': data})
-        return s.json(made), 201, {}, False
+        result = s.json(made)
+        if s.config.pop('omitCommitHash', False):
+            result['file'].pop('hashes', None)
+        return result, 201, {}, False
 
     def page(self, items, repeat=None):
         s = self.server
@@ -435,6 +448,8 @@ class Handler(BaseHTTPRequestHandler):
             s.sessions[token] = session
             return ok({'uploadUrl': f'{self.base}/upload/{token}', 'expirationDateTime': '2030-01-01T00:00:00Z', 'nextExpectedRanges': ['0-']})
         if rest == '' and method == 'PATCH':
+            if self.headers.get('If-Match') != item['eTag']:
+                return self.fail(412, 'resourceModified')
             target = s.items.get(body.get('parentReference', {}).get('id', item['parent'])) if body.get('parentReference') else s.items.get(item['parent'])
             if not target or not target['folder']:
                 return self.fail(400, 'invalidRequest')
@@ -448,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
                 return 'drop'
             return ok(s.json(moved))
         if rest == '/copy' and method == 'POST':
+            if '@microsoft.graph.conflictBehavior' in query:  # Unsupported by OneDrive Consumer.
+                return self.fail(400, 'invalidRequest')
             parent = s.items.get(body['parentReference']['id'])
             if not parent:
                 return self.fail(404, 'itemNotFound')
@@ -487,7 +504,9 @@ class Server(ThreadingHTTPServer):
     def json(self, item):
         value = {'id': item['id'], 'name': item['name'], 'eTag': item['eTag'], 'cTag': item['cTag'],
                  'lastModifiedDateTime': '2026-01-01T00:00:00Z', 'parentReference': {'driveId': item['drive'], 'id': item['parent']}}
-        if item.get('root'):
+        if item.get('remoteTarget'):
+            value['remoteItem'] = self.json(self.items[item['remoteTarget']])
+        elif item.get('root'):
             value['root'] = {}; value['folder'] = {'childCount': 0}; value['parentReference'] = {'driveId': item['drive']}
         elif item['folder']:
             value['folder'] = {'childCount': sum(1 for i in self.items.values() if i['parent'] == item['id'])}
@@ -496,6 +515,8 @@ class Server(ThreadingHTTPServer):
             data = self.contents[item['id']]
             value['size'] = len(data)
             value['file'] = {'mimeType': 'text/plain' if item['name'].endswith('.txt') else 'application/octet-stream', 'hashes': {'quickXorHash': self.hashes[item['id']]}}
+            if self.config.get('omitHashes'):
+                value['file'].pop('hashes')
         return value
 
     def add(self, value):
@@ -506,6 +527,8 @@ class Server(ThreadingHTTPServer):
         folder = value.get('folder', existing['folder'] if existing else False)
         item = {'id': identifier, 'name': value.get('name', existing['name'] if existing else identifier), 'drive': drive, 'parent': parent,
                 'folder': folder, 'root': value.get('root', False)}
+        if value.get('remoteTarget'):
+            item['remoteTarget'] = value['remoteTarget']
         changed_content = not folder and not value.get('keepTags')
         if not folder:
             data = value.get('data')

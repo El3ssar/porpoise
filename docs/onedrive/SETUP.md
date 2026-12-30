@@ -1,6 +1,6 @@
 # Register OneDrive for a Porpoise build
 
-> Maintainer setup checked against official documentation and local fixtures on 2026-11-04.
+> Maintainer setup checked against official documentation and local fixtures on 2026-12-30.
 > Provider-console registration, production approval and real-account consent remain unverified.
 
 For the Porpoise maintainer/operator. Register one Microsoft Entra application for the distributed build; ordinary users
@@ -62,10 +62,13 @@ service is needed.
    |---|---|
    | `offline_access` | A refresh token, so the account stays signed in |
    | `User.Read` | The person's identity (same-account checks) |
-   | `Files.ReadWrite.All` | Browse, search, download, upload, edit save-back, and items others shared |
+   | `Files.ReadWrite` | Browse, search, transfer and edit files in the signed-in user’s drive |
 
-   This list matches `OneDriveConfiguration.scopes`. `Files.ReadWrite.All` (not `Files.ReadWrite`) is what reaches
-   shared items and share links. No application permissions and no admin-only permissions are requested.
+   These delegated scopes match `OneDriveConfiguration.scopes`. Porpoise does not need application permissions.
+   Microsoft lists `Files.ReadWrite` for [uploads](https://learn.microsoft.com/graph/api/driveitem-createuploadsession?view=graph-rest-1.0)
+   and [opening individual share links](https://learn.microsoft.com/graph/api/shares-get?view=graph-rest-1.0).
+   Access to shared items depends on the permissions granted by their owners and organization.
+   The sidebar omits the former Shared with me collection because Microsoft [retired its API](https://learn.microsoft.com/graph/api/drive-sharedwithme?view=graph-rest-1.0).
 5. Do not create a client secret or certificate. Copy only the **Application (client) ID** from Overview.
 
 Work or school accounts in organizations that restrict user consent see "Need admin approval" until an administrator
@@ -80,7 +83,7 @@ Porpoise resolves the first nonblank value in this order:
 2. **Porpoise Settings → Accounts & Servers → Sign-in configuration → OneDrive application (client) ID**.
 3. `OneDriveClientID` in the app's Info.plist.
 
-Values are trimmed. Without a resolved ID, Connect lists OneDrive as **Unavailable in this build**. To embed the ID in a local build,
+Values are trimmed. Without a resolved ID, Connect explains that OneDrive needs a client ID in Settings. To embed the ID in a local build,
 use `PORPOISE_ONEDRIVE_CLIENT_ID='…' scripts/make-app.sh` or the git-ignored `.onedrive-client-id` file. For releases,
 set the repository Actions secret `ONEDRIVE_CLIENT_ID`; `release.yml` passes it as `PORPOISE_ONEDRIVE_CLIENT_ID` and
 checks that the bundle carries it. It is the public application ID, never a secret value. An unset secret leaves
@@ -94,7 +97,7 @@ OneDrive unavailable in that release.
   person out of every device), so none is sent.
 - Bearer tokens go to `graph.microsoft.com` only, including Graph's own paging and delta links (a link on another host
   is refused). Download URLs (`@microsoft.graph.downloadUrl`), upload-session URLs, copy monitors and thumbnail URLs are
-  pre-authenticated and are requested without the bearer. Download URLs are kept in memory only; upload-session URLs
+  pre-authenticated and are requested without the bearer. Download URLs are kept in memory only; upload-session and copy-monitor URLs
   are kept in the credential store, never in journals.
 
 ## Validation boundary

@@ -135,22 +135,21 @@ final class ConnectSheet: SecondaryWindowController {
         let sub = Self.secondary("Add a cloud account or a server. It appears in the sidebar.")
         if designed { sub.font = Tokens.font(.body) }
         // Only what can be added now gets a tile; the rest are named on one quiet line under them.
+        let catalog = CloudProviderDescriptor.catalog
         let cloud = NSStackView(
-            views: CloudProvider.allCases.filter { $0.descriptor.canConnectInProduction }.map { p in
+            views: catalog.filter(\.canConnectInProduction).map { descriptor in
+                let provider = descriptor.provider
                 let t = ConnectTile(
-                    title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.descriptor.canConnectInProduction, horizontal: designed)
-                t.identifier = NSUserInterfaceItemIdentifier("tile-" + p.rawValue)
-                t.onClick = { [weak self] in self?.startCloud(p) }
+                    title: descriptor.title, image: BrandMarks.image(descriptor.brand, size: 30), available: true, horizontal: designed)
+                t.identifier = NSUserInterfaceItemIdentifier("tile-" + provider.rawValue)
+                t.onClick = { [weak self] in self?.startCloud(provider) }
                 return t
             })
         cloud.spacing = ConnectTile.spacing
-        var limits = [
-            "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive.",
-            "Box is unavailable in this build.", "OneDrive is unavailable in this build.",
-        ]
-        if !CloudProvider.dropbox.descriptor.canConnectInProduction {
-            limits.append("Dropbox requires an app key in Settings.")
-        }
+        let limits =
+            [
+                "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive."
+            ] + catalog.compactMap(\.connectionLimit)
         let cloudLimits = limits.map(Self.secondary)
         let serverLimits = [
             "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
@@ -175,6 +174,8 @@ final class ConnectSheet: SecondaryWindowController {
         let stack = NSStackView()
         stack.orientation = .vertical
         let accountHeading = Self.row([Self.caption("CLOUD ACCOUNTS"), Self.linkButton("Privacy Policy", self, #selector(openPrivacyPolicy))])
+        // The caption and borderless link draw beyond their AppKit alignment rectangles.
+        accountHeading.edgeInsets = NSEdgeInsets(top: 0, left: Tokens.Space.xxs, bottom: 0, right: Tokens.Space.xs)
         for v in [title, sub, accountHeading, cloud] as [NSView] { stack.addArrangedSubview(v) }
         for label in cloudLimits { stack.addArrangedSubview(label) }
         stack.addArrangedSubview(Self.caption("SERVERS"))

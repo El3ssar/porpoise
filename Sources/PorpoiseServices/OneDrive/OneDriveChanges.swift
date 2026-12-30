@@ -63,6 +63,7 @@ private func oneDriveChangePage(_ client: OneDriveClient, cursor: String) async 
             // Ordered: a deleted folder's descendants may not be listed (OneDrive for Business); they go with it.
             for var entry in page.value {
                 if entry.driveID == nil { entry.driveID = client.driveID }
+                guard entry.driveID == client.driveID else { throw OneDriveError.invalidResponse }
                 if entry.isDeleted {
                     if children == nil { children = oneDriveChildren(current.values) }
                     var gone = [entry.id]
@@ -84,7 +85,7 @@ private func oneDriveChangePage(_ client: OneDriveClient, cursor: String) async 
             let root = client.rootID
             let actualRemoved = client.metadataCache.apply(
                 changed, removed: Array(removed), belongs: { key, file in client.belongs(key, file, root: root) },
-                retainExisting: { $0 == "collection:shared" }, since: since)
+                since: since)
             client.emit(CloudChangeBatch(changed: changed.map { client.contentSource.remoteItem($0) }, removed: actualRemoved))
         })
 }

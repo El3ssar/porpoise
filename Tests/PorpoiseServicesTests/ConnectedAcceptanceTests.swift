@@ -52,11 +52,12 @@ struct ConnectedAvailabilityTests {
         let entries = CloudProviderDescriptor.catalog(
             dropbox: .init(appKey: marker), oneDrive: .init(clientID: marker),
             box: .init(clientID: marker, clientSecret: marker))
-        for service in [CloudProvider.box, .oneDrive] {
-            let item = try #require(entries.first { $0.provider == service })
-            #expect(!item.canConnectInProduction)
-            #expect(item.connectionLimit?.isEmpty == false)
-        }
+        let box = try #require(entries.first { $0.provider == .box })
+        #expect(!box.canConnectInProduction)
+        #expect(box.connectionLimit?.isEmpty == false)
+        let oneDrive = try #require(entries.first { $0.provider == .oneDrive })
+        #expect(oneDrive.canConnectInProduction == configured)
+        #expect((oneDrive.connectionLimit == nil) == configured)
         let drive = try #require(entries.first { $0.provider == .googleDrive })
         let dropbox = try #require(entries.first { $0.provider == .dropbox })
         #expect(drive.canConnectInProduction && drive.connectionLimit == nil)
@@ -121,7 +122,7 @@ extension ConnectedAvailabilityTests {
             let result = entry.ifReleased {
                 calls += 1; return 42
             }
-            let allowed = entry.provider == .googleDrive || entry.provider == .dropbox
+            let allowed = entry.provider == .googleDrive || entry.provider == .dropbox || entry.provider == .oneDrive
             #expect(calls == (allowed ? 1 : 0))
             #expect(result == (allowed ? 42 : nil))
         }

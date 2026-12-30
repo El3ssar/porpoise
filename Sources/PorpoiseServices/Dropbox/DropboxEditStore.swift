@@ -96,15 +96,6 @@ extension DropboxEditEngine {
 }
 
 extension CloudEditSessionStore where Engine == DropboxEditEngine {
-    func holdPending() throws -> [UUID] {
-        let edits = pending()
-        for var edit in edits where edit.explicitSaveReason == nil {
-            edit.explicitSaveReason = .configurationChanged
-            try update(edit)
-        }
-        return edits.map(\.id)
-    }
-
     func checkCopy(_ id: UUID) throws {
         guard let edit = sessions[id], !saving.contains(id) else { throw CloudJournalError.busy }
         try engine.checkConnection()

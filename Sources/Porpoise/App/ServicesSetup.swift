@@ -3,14 +3,15 @@ import PorpoiseServices
 
 extension AppDelegate {
     #if DEBUG
-    @MainActor private static var effects: (drive: () -> CloudBackend, dropbox: () -> CloudBackend, other: (String) -> Void)?
+    @MainActor private static var effects:
+        (drive: () -> CloudBackend, dropbox: () -> CloudBackend, oneDrive: () -> CloudBackend, other: (String) -> Void)?
     @MainActor static func withIsolatedLaunchEffects(
-        drive: @escaping () -> CloudBackend, dropbox: @escaping () -> CloudBackend,
+        drive: @escaping () -> CloudBackend, dropbox: @escaping () -> CloudBackend, oneDrive: @escaping () -> CloudBackend,
         nonCloud: @escaping (String) -> Void, _ body: () -> Void
     ) {
         let old = effects
         defer { effects = old }
-        effects = (drive, dropbox, nonCloud)
+        effects = (drive, dropbox, oneDrive, nonCloud)
         body()
     }
     #endif
@@ -99,6 +100,9 @@ extension AppDelegate {
             if !CloudProvider.dropbox.descriptor.canConnectInProduction {
                 DropboxAccountStore.noteMissingRegistration()
             }
+            if !CloudProvider.oneDrive.descriptor.canConnectInProduction {
+                OneDriveAccountStore.noteMissingRegistration()
+            }
             CloudAccounts.shared.backend = Self.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) { provider in
                 switch provider {
                 case .googleDrive:
@@ -111,7 +115,12 @@ extension AppDelegate {
                     if let effects = Self.effects { return effects.dropbox() }
                     #endif
                     return DropboxCloudBackend(store: .shared)
-                default: preconditionFailure("Unreleased cloud service")
+                case .oneDrive:
+                    #if DEBUG
+                    if let effects = Self.effects { return effects.oneDrive() }
+                    #endif
+                    return OneDriveCloudBackend(store: .shared)
+                case .box: preconditionFailure("Unreleased cloud service")
                 }
             }
         }

@@ -20,7 +20,7 @@ struct ProviderReleaseTests {
                 created.append(provider)
                 return DemoCloudBackend()
             }
-            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive] : [.googleDrive, .dropbox]
+            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive, .oneDrive] : [.googleDrive, .dropbox, .oneDrive]
             #expect(Set(backend.backends.keys) == expected)
             #expect(Set(created) == expected && created.count == expected.count)
         }
@@ -65,6 +65,7 @@ struct ProviderReleaseTests {
     }
 
     @Test func blockedReconnectDoesNotDispatch() {
+        Settings.store.removeObject(forKey: "oneDriveClientID")
         for provider in [CloudProvider.box, .oneDrive, .googleDrive] {
             let item = CloudAccount(id: UUID().uuidString, provider: provider, email: "", displayName: "Fixture", canWrite: false)
             let fake = DemoCloudBackend(accounts: [item])

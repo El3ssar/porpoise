@@ -49,10 +49,16 @@ struct CloudSignedRange: Sendable {
         return output
     }
 
-    func stream(_ range: Range<Int64>, receive: CloudRangeDownload.Receive) async throws -> HTTPURLResponse {
-        guard let total, !range.isEmpty, range.lowerBound >= 0, range.upperBound <= total else { throw invalidResponse }
-        let bounds = "\(range.lowerBound)-\(range.upperBound - 1)"
-        let expected = "bytes \(bounds)/\(total)"
+    /// Only a staged download with a checksum can retry from zero when a host ignores Range.
+    /// Previews and providers with strict range contracts still reject a whole-file reply.
+    struct IgnoredRange: Error {}
+    func stream(_ range: Range<Int64>?, allowWholeFile: Bool = false, receive: CloudRangeDownload.Receive) async throws -> HTTPURLResponse {
+        guard let total, total > 0, range != nil || allowWholeFile else { throw invalidResponse }
+        let requested = range ?? 0..<total
+        guard !requested.isEmpty, requested.lowerBound >= 0, requested.upperBound <= total else { throw invalidResponse }
+        let bounds = "\(requested.lowerBound)-\(requested.upperBound - 1)"
+        let expected = range == nil ? nil : "bytes \(bounds)/\(total)"
+        let success = range == nil ? 200 : 206
         do {
             try Task.checkCancellation()
             var link = try await resolve(false)
@@ -61,11 +67,19 @@ struct CloudSignedRange: Sendable {
             while true {
                 try Task.checkCancellation()
                 var request = URLRequest(url: link)
-                request.setValue("bytes=\(bounds)", forHTTPHeaderField: "Range")
-                var remaining = range.count
+                if range != nil { request.setValue("bytes=\(bounds)", forHTTPHeaderField: "Range") }
+                var remaining = requested.count
                 let response = try await http.stream(request) { bytes, head in
                     try Task.checkCancellation()
-                    guard head.statusCode == 206 else { return }
+                    // Stop on the first buffer instead of draining a full file on every parallel connection.
+                    if head.statusCode == 200, range != nil {
+                        guard allowWholeFile, head.value(forHTTPHeaderField: "Content-Range") == nil else { throw invalidResponse }
+                        throw IgnoredRange()
+                    }
+                    guard head.statusCode == success else {
+                        if head.statusCode == 206 { throw invalidResponse }
+                        return
+                    }
                     guard head.value(forHTTPHeaderField: "Content-Range") == expected, bytes.count <= remaining else {
                         throw invalidResponse
                     }
@@ -74,13 +88,13 @@ struct CloudSignedRange: Sendable {
                 }
                 try Task.checkCancellation()
                 let status = response.statusCode
-                if status == 206 {
+                if status == success {
                     guard remaining == 0 else { throw invalidResponse }
                     reached(nil)
                     return response
                 }
                 // A consumer may already have written bytes. Never replay a partial response.
-                guard remaining == range.count, status != 200 else { throw invalidResponse }
+                guard remaining == requested.count, status != 200, status != 206 else { throw invalidResponse }
                 if !renewed, [401, 403, 404, 410].contains(status) {
                     renewed = true
                     link = try await resolve(true)
@@ -90,6 +104,8 @@ struct CloudSignedRange: Sendable {
                 try await wait(CloudAuthorizedClient.delay(response, attempt: retries))
                 retries += 1
             }
+        } catch let ignored as IgnoredRange {
+            throw ignored
         } catch {
             reached(error)
             throw error

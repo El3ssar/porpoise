@@ -22,7 +22,11 @@ public struct CloudProviderDescriptor: Sendable {
     }
     public var connectionLimit: String? {
         if canConnectInProduction { return nil }
-        return provider == .dropbox ? "Dropbox requires an app key in Settings." : "\(title) is unavailable in this build."
+        switch provider {
+        case .dropbox: return "Dropbox requires an app key in Settings."
+        case .oneDrive: return "OneDrive requires a client ID in Settings."
+        default: return "\(title) is unavailable in this build."
+        }
     }
     public func ifReleased<T>(_ factory: () -> T) -> T? {
         guard canConnectInProduction else { return nil }
@@ -48,7 +52,8 @@ public struct CloudProviderDescriptor: Sendable {
         switch provider {
         case .googleDrive: return []
         case .dropbox: return [("dropboxAppKey", "Dropbox app key:")]
-        case .oneDrive, .box: return []
+        case .oneDrive: return [("oneDriveClientID", "OneDrive application (client) ID:")]
+        case .box: return []
         }
     }
     public func root(_ key: CloudRoot) -> Root { roots.first { $0.key == key } ?? Root(key: key, title: key.title, icon: key.icon, counted: false) }
@@ -112,14 +117,10 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .oneDrive, title: "OneDrive", brand: "onedrive", scheme: "onedrive", available: oneDrive.isConfigured,
                 signInInstructions:
-                    "Sign in to Microsoft and allow Porpoise to access your OneDrive files. Then come back here. Nothing is typed into Porpoise.",
-                roots: [
-                    .init(key: .myDrive, title: "My files", icon: "folder-cloud", counted: false),
-                    .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),
-                ],
+                    "Sign in to Microsoft in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files in your OneDrive.",
+                roots: [.init(key: .myDrive, title: "My files", icon: "folder-cloud", counted: false)],
                 homeURL: URL(string: "https://onedrive.live.com")!, accountQuery: nil, supportsTrashUndo: false,
-                linkHosts: ["1drv.ms", "onedrive.live.com"], storageURL: URL(string: "https://onedrive.live.com/?v=managestorage"),
-                sharedListPath: "/collection:shared"),
+                linkHosts: ["1drv.ms", "onedrive.live.com"], storageURL: URL(string: "https://onedrive.live.com/?v=managestorage")),
             // Items shared with the person are in All Files once accepted: Box has no separate list of them.
             .init(
                 provider: .box, title: "Box", brand: "box", scheme: "box", available: box.isConfigured,
@@ -144,8 +145,8 @@ public struct CloudProviderDescriptor: Sendable {
 extension CloudProvider {
     var qualifiedForProduction: Bool {
         switch self {
-        case .googleDrive, .dropbox: return true
-        case .box, .oneDrive: return false
+        case .googleDrive, .dropbox, .oneDrive: return true
+        case .box: return false
         }
     }
     public var descriptor: CloudProviderDescriptor { CloudProviderDescriptor.catalog.first { $0.provider == self }! }

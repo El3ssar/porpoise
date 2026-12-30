@@ -102,19 +102,24 @@ final class EditActivityRowView: NSView {
         bounds.fill()
     }
 
+    static func accountLabel(for entry: CloudEditEntry, in accounts: [CloudAccount]) -> String {
+        let match = accounts.first { candidate in
+            guard candidate.provider == entry.provider else { return false }
+            if UUID(uuidString: candidate.id) == entry.account { return true }
+            // Dropbox and OneDrive namespace the account UUID by provider and storage root.
+            let parts = candidate.id.split(separator: ":", maxSplits: 2)
+            guard let scheme = candidate.provider.descriptor.scheme, parts.count == 3, parts[0] == scheme else { return false }
+            return UUID(uuidString: String(parts[1])) == entry.account
+        }
+        return match.map { "\(entry.provider.title) · \($0.email)" } ?? entry.provider.title
+    }
+
     func update(_ e: CloudEditEntry) {
         if entry?.id != e.id { icon.image = NSWorkspace.shared.icon(forFile: e.localURL.path) }
         entry = e
         title.attributedStringValue = ActivityRowStyle.title(e.title)
         title.toolTip = e.title
-        let match = CloudAccounts.shared.accounts.first { candidate in
-            guard candidate.provider == e.provider else { return false }
-            if UUID(uuidString: candidate.id) == e.account { return true }
-            let parts = candidate.id.split(separator: ":", maxSplits: 2)
-            return e.provider == .dropbox && parts.count == 3 && parts[0] == "dropbox"
-                && UUID(uuidString: String(parts[1])) == e.account
-        }
-        account.stringValue = match.map { "\(e.provider.title) · \($0.email)" } ?? e.provider.title
+        account.stringValue = Self.accountLabel(for: e, in: CloudAccounts.shared.accounts)
         detail.stringValue = e.detail
         detail.textColor = e.mark.needsAttention ? Theme.transferDanger : e.mark == .saved ? Theme.transferPositive : Theme.viewTextInactive
         let tint: NSColor = e.mark.needsAttention ? Theme.transferDanger : e.mark == .saved ? Theme.transferPositive : Theme.activeText

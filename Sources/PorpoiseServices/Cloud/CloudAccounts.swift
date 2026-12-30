@@ -363,7 +363,10 @@ public final class CloudAccounts {
         }
     }
 
-    public func url(_ id: String, root: CloudRoot) -> URL? { backend?.url(id, root: root) }
+    public func url(_ id: String, root: CloudRoot) -> URL? {
+        guard account(id)?.provider.descriptor.roots.contains(where: { $0.key == root }) != false else { return nil }
+        return backend?.url(id, root: root)
+    }
 
     public func info(for url: URL) -> CloudItemInfo? { backend?.info(for: url) }
 

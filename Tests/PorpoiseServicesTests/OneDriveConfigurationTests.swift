@@ -35,6 +35,8 @@ struct OneDriveConfigurationTests {
             let descriptor = try #require(
                 CloudProviderDescriptor.catalog(dropbox: .init(appKey: ""), oneDrive: .init(clientID: id)).first { $0.provider == .oneDrive })
             #expect(descriptor.available == (id == "configured-id"))
+            #expect(descriptor.canConnectInProduction == descriptor.available)
+            #expect((descriptor.connectionLimit == nil) == descriptor.available)
         }
         let remote = OneDriveLocation(accountID: UUID()).url
         #expect(PlacesModel.isCloud(remote) && CloudProviderDescriptor.descriptor(for: remote)?.provider == .oneDrive)
@@ -63,6 +65,27 @@ struct OneDriveConfigurationTests {
         #expect(CloudProvider.oneDrive.isAvailable)
         Settings.store.removeObject(forKey: "oneDriveClientID")
         #expect(CloudProvider.oneDrive.isAvailable == external)
+    }
+
+    @Test func recoveryRejectsAnIncompleteUploadReceipt() async throws {
+        let server = try FakeGraphServer(), client = try server.client()
+        let provider = OneDriveProvider(client: client)
+        let root = OneDriveLocation(accountID: client.accountID).url
+        let file = try await client.metadata("FIXTURE!hello")
+        let operation = UUID()
+        var record = OneDriveOperation(operationID: operation, kind: "upload", path: "")
+        record.phase = "done"
+        record.destination = file.name
+        record.total = try #require(file.size)
+        record.result = file
+        try client.journal.save(record)
+        await #expect(throws: OneDriveError.uncertain) {
+            try await offThePool { try provider.recoverTransfer(operation, in: root) }
+        }
+        record.hash = file.quickXorHash
+        try client.journal.save(record)
+        let recovered = try await offThePool { try provider.recoverTransfer(operation, in: root) }
+        #expect(recovered?.snapshot?.item.ref.item == file.id)
     }
 
     @Test func cloudNamesUseProviderMetadataAndServiceFallbacks() async throws {
@@ -141,7 +164,9 @@ struct OneDriveConfigurationTests {
         #expect(throws: OneDriveError.invalidLocation) { try provider.location(DropboxLocation(accountID: client.accountID).url) }
         let shared = OneDriveLocation(accountID: client.accountID, itemID: "collection:shared", driveID: FakeGraphServer.drive).url
         #expect(throws: OneDriveError.invalidLocation) { try provider.folderID(shared) }
-        #expect(provider.displayName(for: shared) == "Shared with me")
+        #expect(provider.cachedListing(shared) == nil)
+        await #expect(throws: OneDriveError.invalidLocation) { try await provider.refresh(shared) }
+        #expect(try await server.requests().allSatisfy { ($0["route"] as? String) != "/v1.0/me/drive/sharedWithMe" })
         await provider.prefetch([uploaded.url]); #expect(provider.cachedListing(uploaded.url) != nil)
         let image = try await provider.preview(hello.url, thumbnail: true)
         #expect(try Data(contentsOf: image) == Data("fixture-thumbnail".utf8))
