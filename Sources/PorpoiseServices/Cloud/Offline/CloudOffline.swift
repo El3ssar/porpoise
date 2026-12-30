@@ -347,6 +347,15 @@ public final class CloudOffline: CloudOfflineService, @unchecked Sendable {
             } catch { done(error) }
         }
     }
+    /// Include team and shared namespaces even when no backend was registered to resolve their owner.
+    @MainActor func dropboxSourceIDs(account: UUID) -> [String] {
+        let prefix = "dropbox:" + account.uuidString.lowercased() + ":"
+        return sources.keys.filter { $0.hasPrefix(prefix) }
+    }
+    @MainActor func oneDriveSourceIDs(account: UUID) -> [String] {
+        let prefix = "onedrive:" + account.uuidString.lowercased() + ":"
+        return sources.keys.filter { $0.hasPrefix(prefix) }
+    }
     public func wipe(account: String, done: @escaping (Error?) -> Void = { _ in }) {
         var removed: [(CloudOfflineStore?, CloudPinKeeper?)] = []
         for id in sourceIDs(account) {

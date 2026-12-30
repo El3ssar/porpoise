@@ -110,8 +110,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
     /// A window showing `layout` (a restored session's window): its tabs are the only ones it ever has, so nothing
     /// else is listed or shown first. Nil when the layout can't be applied (no tabs, a newer format).
     convenience init?(layout: WindowLayout, on screen: NSScreen? = nil) {
-        guard layout.normalized != nil else { return nil }
-        self.init(window: Self.browserWindow(presentation: layout.normalized, on: screen))
+        guard let presentation = layout.normalized else { return nil }
+        self.init(window: Self.browserWindow(presentation: presentation, on: screen))
         setUpWindow(restoringFrame: screen == nil)
         applyLayout(layout, frame: screen == nil)
         if screen == nil, window?.frame.origin == .zero { window?.center() }
@@ -453,13 +453,41 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, ViewCont
 
     // MARK: - Window
 
+    // Stage Manager may reserve a strip only when AppKit first orders the window on screen.
+    // Remember that exact adjustment, never infer maximization from an arbitrary tall window.
+    private var adjustedMaximization: (requested: NSRect, shown: NSRect)?
+
+    override func showWindow(_ sender: Any?) {
+        let requested: NSRect? = window.flatMap { $0.isVisible ? nil : $0.frame }
+        super.showWindow(sender)
+        guard let requested, let window, let visible = window.screen?.visibleFrame,
+            AppDelegate.browserFramesMatch(requested, visible)
+        else { return }
+        let shown = window.frame
+        guard shown != requested, visible.contains(shown), shown.height == visible.height,
+            shown.width > visible.width * 0.75, shown.minX == visible.minX || shown.maxX == visible.maxX
+        else { return }
+        adjustedMaximization = (requested, shown)
+    }
+
+    var requestedMaximizedFrame: NSRect? {
+        guard let fit = adjustedMaximization, let window, window.frame == fit.shown,
+            let visible = window.screen?.visibleFrame, AppDelegate.browserFramesMatch(fit.requested, visible)
+        else { return nil }
+        return fit.requested
+    }
+
     func windowDidResize(_ notification: Notification) {
+        if requestedMaximizedFrame == nil { adjustedMaximization = nil }
         (window as? DolphinWindow)?.positionTrafficLights()
         alignNavigators()
         AppDelegate.shared.sessionChanged()
     }
 
-    func windowDidMove(_ notification: Notification) { AppDelegate.shared.sessionChanged() }
+    func windowDidMove(_ notification: Notification) {
+        if requestedMaximizedFrame == nil { adjustedMaximization = nil }
+        AppDelegate.shared.sessionChanged()
+    }
 
     func windowDidEnterFullScreen(_ notification: Notification) { layoutRoot() }
     func windowDidExitFullScreen(_ notification: Notification) { layoutRoot() }

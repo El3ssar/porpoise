@@ -99,19 +99,28 @@ public enum BatchRenameService {
         let checked = BatchRename.plan(
             current.entries, names: plan.rows.map { .success($0.proposedName) }, existing: current.existing, caseSensitive: current.caseSensitive)
         guard checked.canApply else { throw BatchRenameError.invalid(checked.rows.compactMap(\.problem).joined(separator: "\n")) }
-        var completed: [RenameMove] = []
+        // Follow each original through its temporary name. Rollback must not move an
+        // unrelated replacement into the original path, even if that path is empty.
+        var identities = snapshot.identities
+        var completed: [(step: RenameMove, identity: BatchRenameIdentity)] = []
         do {
             for step in checked.steps {
-                if let expected = snapshot.identities[step.from.path], try BatchRenameIdentity(step.from) != expected {
+                guard let expected = identities.removeValue(forKey: step.from.path), try BatchRenameIdentity(step.from) == expected else {
                     throw BatchRenameError.invalid("A source item changed during the batch: \(step.from.path)")
                 }
                 try move(step.from, step.to)
-                completed.append(step)
+                completed.append((step, expected))
+                identities[step.to.path] = expected
             }
         } catch {
             var recovery: [String] = []
-            for step in completed.reversed() {
-                do { try moveExclusively(step.to, step.from) } catch {
+            for (step, expected) in completed.reversed() {
+                do {
+                    guard try BatchRenameIdentity(step.to) == expected else {
+                        throw BatchRenameError.invalid("The item at this path was replaced.")
+                    }
+                    try moveExclusively(step.to, step.from)
+                } catch {
                     recovery.append("\(step.to.path) → \(step.from.path): \(error.localizedDescription)")
                 }
             }
@@ -122,7 +131,7 @@ public enum BatchRenameService {
             }
             throw error
         }
-        return BatchRenameResult(urls: checked.rows.map(\.target), undo: completed.isEmpty ? nil : .batchRenamed(completed))
+        return BatchRenameResult(urls: checked.rows.map(\.target), undo: completed.isEmpty ? nil : .batchRenamed(checked.steps))
     }
 
     private static func moveExclusively(_ from: URL, _ to: URL) throws {

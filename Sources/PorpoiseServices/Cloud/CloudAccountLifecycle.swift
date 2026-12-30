@@ -138,11 +138,12 @@ struct CloudAccountRecords<Account: Codable> {
     let clientField: String
 
     func load() -> [Record] {
-        guard let data = defaults.data(forKey: key), let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        guard let data = defaults.data(forKey: key), let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
             return []
         }
         return raw.compactMap { entry in
-            guard let client = entry[clientField] as? String, let object = entry["account"],
+            guard let entry = entry as? [String: Any], let client = entry[clientField] as? String,
+                let object = entry["account"] as? [String: Any],
                 let bytes = try? JSONSerialization.data(withJSONObject: object), let account = try? JSONDecoder().decode(Account.self, from: bytes)
             else { return nil }
             return Record(account: account, clientID: client)

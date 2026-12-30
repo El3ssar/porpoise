@@ -24,7 +24,7 @@ enum AccountsSettingsPage {
         objc_setAssociatedObject(first, &WebDocumentsVisibility.key, follow, .OBJC_ASSOCIATION_RETAIN)
     }
 
-    static func build(_ f: FormBuilder) {
+    @MainActor static func build(_ f: FormBuilder) {
         f.section("Accounts and servers")
         f.value("Connected:") { summary(CloudAccounts.shared.accounts.count, ConnectionProfiles.shared.profiles.count) }
         // The page's main action, in the control column under the count.
@@ -36,12 +36,17 @@ enum AccountsSettingsPage {
         offlineSection(f)
         f.disclosure("Sign-in Configuration") {
             f.section("Sign-in configuration")
-            for configuration in CloudProvider.dropbox.descriptor.configurations {
+            for configuration in CloudProviderDescriptor.catalog.flatMap(\.configurations) {
                 f.text(configuration.label, Settings.store.string(forKey: configuration.key) ?? "") {
                     Settings.store.set($0.trimmingCharacters(in: .whitespacesAndNewlines), forKey: configuration.key)
                 }
             }
-            _ = f.note("Leave blank to use the application key included with this build.")
+            _ = f.note("Leave a field blank to use the registration included with this build.")
+            f.value("Box:") { CloudProvider.box.descriptor.canConnectInProduction ? "Configured" : "Requires your own Box app" }
+            f.button("Box Registration…") { [weak f] in
+                guard let window = f?.view.window else { return }
+                BoxRegistrationEditor().present(on: window) { f?.refresh() }
+            }
         }
     }
 

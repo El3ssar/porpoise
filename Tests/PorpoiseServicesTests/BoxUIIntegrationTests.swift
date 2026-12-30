@@ -12,6 +12,7 @@ import Testing
     let defaults: UserDefaults
     let suite = "porpoise-box-ui-" + UUID().uuidString
     let store: BoxAccountStore
+    let editing = CloudEditing()
     let backend: BoxCloudBackend
     let composite: CompositeCloudBackend
     let accounts = CloudAccounts()
@@ -20,7 +21,7 @@ import Testing
         server = try FakeBoxServer(); defaults = UserDefaults(suiteName: suite)!
         store = BoxAccountStore(
             defaults: defaults, credentials: MemoryCredentials(), configuration: server.config, directory: server.directory, http: http)
-        backend = BoxCloudBackend(store: store)
+        backend = BoxCloudBackend(store: store, editing: editing)
         let drive = DemoCloudBackend(); drive.links["not a link"] = .notALink
         composite = CompositeCloudBackend([.box: backend, .googleDrive: drive]); accounts.backend = composite
         accounts.operations = FileOperationsController()
@@ -43,16 +44,87 @@ import Testing
 
 @Suite(.serialized, .isolatedSettings) struct BoxUIIntegrationTests {
 
-    @Test @MainActor func configuredAccountStillRefusesProductionAuthorization() async throws {
+    @Test @MainActor func configuredAccountCanAuthorizeAndReconnectThroughProductionRouting() async throws {
+        let fixture = try BoxUIFixture()
+        defer { fixture.cleanup() }
+        fixture.accounts.backend = CompositeCloudBackend(production: { [.box: fixture.backend] })
+        let account: CloudAccount = try await awaitCallback { callback in
+            _ = fixture.accounts.connect(.box, openBrowser: openInFakeBrowser) { callback.resume(with: $0.mapError { $0 as Error }) }
+        }
+        let first = try #require(fixture.store.accounts.first)
+        let original = try #require(fixture.store.client(for: first.id))
+        let result: Result<Void, CloudConnectError> = try await awaitCallback { callback in
+            _ = fixture.accounts.signInAgain(account.id, openBrowser: openInFakeBrowser) { callback.resume(returning: $0) }
+        }
+        try result.get()
+        #expect(fixture.accounts.accounts.map(\.id) == [account.id])
+        #expect(fixture.store.client(for: first.id) !== original)
+    }
+
+    @Test @MainActor func registrationChangePausesSavedAccountUntilTheOriginalClientReturns() async throws {
+        let scratch = try Scratch(), defaults = MemoryDefaults()
+        let account = BoxAccount(
+            id: UUID(), userID: "box-user", email: "fixture@example.invalid", displayName: "Fixture")
+        let records = CloudAccountRecords<BoxAccount>(defaults: defaults, key: "boxAccounts", clientField: "clientID")
+        try records.save([.init(account: account, clientID: "original")])
+        defaults.set("other", forKey: "boxClientID")
+        let store = BoxAccountStore(
+            defaults: defaults, credentials: MemoryCredentials(), directory: scratch.url,
+            http: .init(send: { _ in throw URLError(.notConnectedToInternet) }))
+        let backend = BoxCloudBackend(store: store)
+        let root = try #require(backend.accounts.first.map { backend.url($0.id, root: .myDrive) })
+        defer { backend.setActive(false); RemoteFS.registerCloud(nil, for: root) }
+        let client = try #require(store.client(for: account.id))
+        #expect(!client.eligible())
+        #expect(backend.accounts.first?.status == .signInNeeded)
+        #expect(RemoteFS.provider(for: root) == nil)
+        defaults.removeObject(forKey: "boxClientID")
+        try BoxApplicationSecret.configure(clientID: "original", secret: "fixture-secret", defaults: defaults)
+        await expectEventually { RemoteFS.provider(for: root) is BoxProvider }
+        #expect(client.eligible())
+        defaults.removeObject(forKey: "boxClientID")
+        #expect(!client.eligible())
+        await expectEventually { RemoteFS.provider(for: root) == nil }
+        #expect(backend.accounts.count == 1)
+        #expect(records.load().first?.clientID == "original")
+    }
+
+    @Test @MainActor func registrationHoldProtectsUnsentBoxEditsAcrossReinstallation() async throws {
         let fixture = try BoxUIFixture()
         defer { fixture.cleanup() }
         let account = try await fixture.connect()
-        try #require(fixture.accounts.accounts.contains { $0.id == account.id })
-        var refused = 0
-        let browser: (URL) -> Void = { _ in Issue.record("Unexpected authorization") }
-        _ = fixture.accounts.connect(.box, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
-        _ = fixture.accounts.signInAgain(account.id, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
-        #expect(refused == 2)
+        let (root, provider) = try fixture.root(account)
+        let client = provider.client
+        let item = try #require(try await provider.refresh(root).first { $0.name == "hello.txt" })
+        let file = try #require(provider.metadata(item.url))
+        fixture.editing.saveDelay = 60
+        let opened: Bool = try await awaitCallback { continuation in
+            fixture.editing.open(item, using: { _ in }) { continuation.resume(returning: $0) }
+        }
+        try #require(opened)
+        let edit = try #require(fixture.editing.entries.first)
+        let data = Data("a local edit".utf8)
+        try data.write(to: edit.localURL)
+        fixture.store.setHold(client.accountID, true)
+        fixture.store.onChange?()
+        #expect(RemoteFS.provider(for: root) == nil)
+        await expectEventually { RemoteFS.provider(for: root) is BoxProvider }
+        #expect(!fixture.store.needsHold(client.accountID))
+        #expect(await client.edits.session(edit.id)?.explicitSaveReason == .configurationChanged)
+        await #expect(throws: BoxError.invalidLocation) { try await client.edits.saveSession(edit.id, automatic: true) }
+        #expect(try Data(contentsOf: edit.localURL) == data)
+        #expect(try await client.metadata(file.id).sha1 == file.sha1)
+        #expect(fixture.editing.entries.first?.detail.contains("Send Now") == true)
+        let failure: Error? = try await awaitCallback { callback in
+            fixture.backend.remove(account.id) { callback.resume(returning: $0) }
+        }
+        #expect(failure as? CloudConnectionError == .unsentEdits)
+        #expect(fixture.backend.permissions(for: root)?.canAddChildren == true)
+        #expect(try Data(contentsOf: edit.localURL) == data)
+        fixture.editing.save(edit.id)
+        await expectEventually { fixture.editing.entries.first?.mark == .saved }
+        #expect(await client.edits.session(edit.id)?.explicitSaveReason == nil)
+        #expect(try await client.metadata(file.id).sha1 == BoxContentHash.hash(edit.localURL))
     }
 
     @Test @MainActor func aLateQuotaFromTheReplacedClientCannotPublish() async throws {
@@ -105,6 +177,10 @@ import Testing
         }
         defer { gate.resume(); removing.cancel() }
         await expectEventually { gate.cancelled.isSet }
+        fixture.backend.setActive(true)
+        fixture.backend.checkForChanges(account.id)
+        #expect(fixture.backend.content(for: account.id) == nil)
+        #expect(fixture.backend.permissions(for: root) == nil)
         #expect(!finished.isSet && fixture.backend.accounts.count == 1)
         #expect(RemoteFS.provider(for: root) === provider)
         #expect(FileManager.default.fileExists(atPath: marker.path))

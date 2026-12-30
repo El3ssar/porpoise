@@ -1,8 +1,7 @@
 import Foundation
 import PorpoiseCore
 
-/// Cloud storage services Porpoise can connect to. Only Google Drive works so far; the others are shown on the
-/// Connect sheet as coming later.
+/// Cloud providers known to Porpoise. Each descriptor determines whether this build can connect.
 public enum CloudProvider: String, Codable, CaseIterable, Sendable {
     case googleDrive, dropbox, oneDrive, box
 
@@ -203,6 +202,10 @@ public final class CloudAccounts {
 
     public var backend: CloudBackend? {
         didSet {
+            if oldValue !== backend {
+                avatars.removeAll()
+                avatarRequests.removeAll()
+            }
             backend?.onChange = { [weak self] in self?.backendChanged() }
             backendChanged()
         }
@@ -301,23 +304,23 @@ public final class CloudAccounts {
     // MARK: Avatars
 
     private var avatars: [String: Data] = [:]
-    private var avatarRequests: Set<String> = []
+    private var avatarRequests: [String: UUID] = [:]
 
     /// The account's picture, once fetched (nil until then, or when there is none).
     public func avatar(_ id: String) -> Data? {
+        guard let backend, account(id) != nil else { return nil }
         if let d = avatars[id] { return d }
-        if avatarRequests.insert(id).inserted, let backend {
-            var answered = false
+        if avatarRequests[id] == nil {
+            let request = UUID()
+            avatarRequests[id] = request
             backend.avatar(id) { [weak self] data in
-                answered = true
-                guard let self, let data else { return }
+                guard let self, self.avatarRequests[id] == request, self.account(id) != nil, let data else { return }
                 self.avatars[id] = data
                 // A cached picture answers at once, while the sidebar is being built: show it in the next pass.
                 DispatchQueue.main.async { self.publish() }
             }
-            if answered { return avatars[id] }
         }
-        return nil
+        return avatars[id]
     }
 
     // MARK: Actions
@@ -349,16 +352,21 @@ public final class CloudAccounts {
     public func remove(_ id: String, done: @escaping (Error?) -> Void) {
         guard let backend else { done(nil); return }
         backend.remove(id) { [weak self] error in
-            var p = self?.prefs ?? [:]
-            p[id] = nil
-            self?.prefs = p
-            self?.avatars[id] = nil
-            self?.avatarRequests.remove(id)
+            // An error may mean either pending edits blocked removal or remote revocation
+            // failed after local sign-out. Only the latter should forget local choices.
+            if let self, self.backend === backend, self.account(id) == nil {
+                self.avatars[id] = nil
+                self.avatarRequests[id] = nil
+                self.prefs[id] = nil
+            }
             done(error)
         }
     }
 
-    public func url(_ id: String, root: CloudRoot) -> URL? { backend?.url(id, root: root) }
+    public func url(_ id: String, root: CloudRoot) -> URL? {
+        guard account(id)?.provider.descriptor.roots.contains(where: { $0.key == root }) != false else { return nil }
+        return backend?.url(id, root: root)
+    }
 
     public func info(for url: URL) -> CloudItemInfo? { backend?.info(for: url) }
 
@@ -402,7 +410,8 @@ public final class CloudAccounts {
 
     private func backendChanged() {
         let live = Set(accounts.map(\.id))
-        avatarRequests = avatarRequests.intersection(live)
+        avatarRequests = avatarRequests.filter { live.contains($0.key) }
+        avatars = avatars.filter { live.contains($0.key) }
         publish()
     }
 

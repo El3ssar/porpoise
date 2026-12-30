@@ -121,11 +121,7 @@ public struct NameIndex: @unchecked Sendable {
         parents.append(parent)
         if foldedIDs.isEmpty {
             foldedStarts.append(UInt32(folded.count))
-            if let fname {
-                folded.append(contentsOf: fname)
-            } else {
-                folded.append(contentsOf: name)
-            }
+            (fname ?? name).withUnsafeBufferPointer { folded.append(contentsOf: $0) }
             folded.append(0)
             if count == sampleAt { considerSharing() }
         } else {
@@ -149,7 +145,6 @@ public struct NameIndex: @unchecked Sendable {
         return id
     }
 
-    @inline(__always)
     private mutating func appendShared(_ value: [UInt8]) {
         // Defer expansion accounting until a decoded snapshot is mutated.
         if slots.isEmpty { countExpandedBytes() }

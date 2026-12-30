@@ -55,9 +55,14 @@ public struct DriveOAuthTransaction: Sendable {
         do { pkce = try CloudPKCE(clientID: configuration.clientID, redirectURL: redirectURL) } catch { throw driveOAuthError(error) }
     }
     static func base64URL(_ data: Data) -> String { CloudPKCE.base64URL(data) }
+    static let driveScope = "https://www.googleapis.com/auth/drive"
+    static func grantsDrive(_ scope: String?) -> Bool {
+        scope?.split(separator: " ").contains(Substring(driveScope)) == true
+    }
+
     public var authorizationURL: URL {
         var parameters = [
-            URLQueryItem(name: "scope", value: "openid email profile https://www.googleapis.com/auth/drive"),
+            URLQueryItem(name: "scope", value: "openid email profile \(Self.driveScope)"),
             URLQueryItem(name: "access_type", value: "offline"), URLQueryItem(name: "prompt", value: "consent"),
         ]
         if let loginHint { parameters.append(URLQueryItem(name: "login_hint", value: loginHint)) }
@@ -93,6 +98,15 @@ public actor DriveTokenManager {
             return try await Self.request(values, configuration: configuration, http: http)
         }
     }
+    private init(configuration: DriveOAuthConfiguration, http: DriveHTTP, session: CloudOAuthSession) {
+        self.configuration = configuration; self.http = http; self.session = session
+    }
+    func replacingBrowserGrant(_ token: DriveTokenResponse) async throws -> DriveTokenManager {
+        do {
+            let replacement = try await session.replacingBrowserGrant(token)
+            return DriveTokenManager(configuration: configuration, http: http, session: replacement)
+        } catch { throw driveOAuthError(error) }
+    }
     func accept(_ token: DriveTokenResponse) async throws {
         do { try await session.accept(token) } catch { throw driveOAuthError(error) }
     }
@@ -101,7 +115,7 @@ public actor DriveTokenManager {
     }
     public func requireWriteScope() async throws {
         _ = try await accessToken()
-        guard await session.grantedScope?.split(separator: " ").contains("https://www.googleapis.com/auth/drive") == true else {
+        guard DriveOAuthTransaction.grantsDrive(await session.grantedScope) else {
             throw DriveError.needsWriteAccess
         }
     }

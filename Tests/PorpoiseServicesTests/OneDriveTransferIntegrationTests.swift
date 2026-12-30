@@ -107,7 +107,7 @@ import Testing
         #expect(replaced.errors.isEmpty, "\(replaced.errors)")
         let result = try await f.onedrive.metadata(old.id)
         #expect(result.revision != old.revision && result.quickXorHash == hello.quickXorHash)
-        #expect(try await f.graph.requests().contains { $0["method"] as? String == "POST" && $0["ifMatch"] as? String == old.revision })
+        #expect(try await f.graph.requests().contains { $0["method"] as? String == "POST" && $0["ifMatch"] as? String == old.eTag })
         let record = try #require(try f.provider.transferJournal(source).all().first { $0.batchID == replaced.cloudBatchID })
         #expect(record.phase == .done && record.childOperationID != record.downloadOperationID && record.receipt?.snapshot?.item.ref.item == old.id)
         let before = try await f.graph.requests().filter { $0["route"] as? String == "/download" }.count
@@ -117,6 +117,15 @@ import Testing
         #expect(after == before)
         let skippedRecord = try #require(try f.provider.transferJournal(source).all().first { $0.batchID == skipped.cloudBatchID })
         #expect(skippedRecord.phase == .done && skippedRecord.skipped && skippedRecord.skippedIdentical)
+    }
+
+    @Test func moveRetainsLocalSourceWhenOneDriveProvidesNoChecksum() async throws {
+        let f = try Fixture()
+        let source = try f.scratch.file("unverified.txt", "keep this file")
+        try await f.graph.configure(["omitHashes": true])
+        let job = await f.run(.move, source, f.root)
+        #expect(!job.errors.isEmpty)
+        #expect(try Data(contentsOf: source) == Data("keep this file".utf8))
     }
 
     @Test func sameAccountMovesAndCopiesStayInOneDrive() async throws {

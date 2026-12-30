@@ -41,16 +41,97 @@ import Testing
 
 @Suite(.serialized, .isolatedSettings) struct OneDriveUIIntegrationTests {
 
-    @Test @MainActor func configuredAccountStillRefusesProductionAuthorization() async throws {
+    @Test @MainActor func configuredAccountCanAuthorizeAndReconnectThroughProductionRouting() async throws {
+        let fixture = try OneDriveUIFixture()
+        defer { fixture.cleanup() }
+        fixture.accounts.backend = CompositeCloudBackend(production: { [.oneDrive: fixture.backend] })
+        let account: CloudAccount = try await awaitCallback { callback in
+            _ = fixture.accounts.connect(.oneDrive, openBrowser: openInFakeBrowser) { callback.resume(with: $0.mapError { $0 as Error }) }
+        }
+        let first = try #require(fixture.store.accounts.first)
+        let original = try #require(fixture.store.client(for: first.id))
+        let result: Result<Void, CloudConnectError> = try await awaitCallback { callback in
+            _ = fixture.accounts.signInAgain(account.id, openBrowser: openInFakeBrowser) { callback.resume(returning: $0) }
+        }
+        try result.get()
+        #expect(fixture.accounts.accounts.map(\.id) == [account.id])
+        #expect(fixture.store.client(for: first.id) !== original)
+    }
+
+    @Test @MainActor func registrationChangePausesSavedAccountUntilTheOriginalClientReturns() async throws {
+        let scratch = try Scratch(), defaults = MemoryDefaults()
+        let account = OneDriveAccount(
+            id: UUID(), userID: "graph-user", email: "fixture@example.invalid", displayName: "Fixture", driveID: "primary", driveType: "personal")
+        let records = CloudAccountRecords<OneDriveAccount>(defaults: defaults, key: "oneDriveAccounts", clientField: "clientID")
+        try records.save([.init(account: account, clientID: "original")])
+        defaults.set("other", forKey: "oneDriveClientID")
+        let store = OneDriveAccountStore(
+            defaults: defaults, credentials: MemoryCredentials(), directory: scratch.url,
+            http: .init(send: { _ in throw URLError(.notConnectedToInternet) }))
+        let backend = OneDriveCloudBackend(store: store)
+        let root = try #require(backend.accounts.first.map { backend.url($0.id, root: .myDrive) })
+        defer { backend.setActive(false); RemoteFS.registerCloud(nil, for: root) }
+        let client = try #require(store.client(for: account.id))
+        #expect(!client.eligible())
+        #expect(backend.accounts.first?.status == .signInNeeded)
+        #expect(RemoteFS.provider(for: root) == nil)
+        defaults.set("original", forKey: "oneDriveClientID")
+        await expectEventually { RemoteFS.provider(for: root) is OneDriveProvider }
+        #expect(client.eligible())
+        defaults.removeObject(forKey: "oneDriveClientID")
+        #expect(!client.eligible())
+        await expectEventually { RemoteFS.provider(for: root) == nil }
+        #expect(backend.accounts.count == 1)
+        #expect(records.load().first?.clientID == "original")
+    }
+
+    @Test @MainActor func aSharedEditCanBeRecoveredWithoutReopeningTheLink() async throws {
         let fixture = try OneDriveUIFixture()
         defer { fixture.cleanup() }
         let account = try await fixture.connect()
-        try #require(fixture.accounts.accounts.contains { $0.id == account.id })
-        var refused = 0
-        let browser: (URL) -> Void = { _ in Issue.record("Unexpected authorization") }
-        _ = fixture.accounts.connect(.oneDrive, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
-        _ = fixture.accounts.signInAgain(account.id, openBrowser: browser) { if case .failure = $0 { refused += 1 } }
-        #expect(refused == 2)
+        let root = try #require(fixture.accounts.url(account.id, root: .myDrive))
+        let provider = try #require(RemoteFS.provider(for: root) as? OneDriveProvider)
+        let shared = provider.drive(FakeGraphServer.otherDrive)
+        let session = try await shared.edits.begin(shared.metadata("OTHER!inside"))
+        try Data("unsent".utf8).write(to: session.localURL)
+        let reopened = OneDriveProvider(client: provider.client)
+        let clients = try await reopened.sharedEditClients()
+        #expect(clients.map(\.driveID) == [FakeGraphServer.otherDrive])
+        let recovered = try #require(clients.first)
+        #expect(try await recovered.edits.holdPending() == [session.id])
+        #expect(await recovered.edits.session(session.id)?.explicitSaveReason == .configurationChanged)
+        await #expect(throws: OneDriveError.invalidLocation) { try await recovered.edits.saveSession(session.id, automatic: true) }
+        #expect(try Data(contentsOf: session.localURL) == Data("unsent".utf8))
+    }
+
+    @Test @MainActor func aShortcutCannotMutateTheOwnersItem() async throws {
+        let fixture = try OneDriveUIFixture()
+        defer { fixture.cleanup() }
+        let account = try await fixture.connect()
+        let root = try #require(fixture.accounts.url(account.id, root: .myDrive))
+        let provider = try #require(RemoteFS.provider(for: root) as? OneDriveProvider)
+        try await fixture.server.configure(["files": [["id": "FIXTURE!alias", "name": "local shortcut", "remoteTarget": "OTHER!shared.txt"]]])
+        let rows = try await provider.refresh(root)
+        let shortcut = try #require(rows.first { $0.name == "local shortcut" })
+        #expect(OneDriveLocation(url: shortcut.url)?.itemID == "FIXTURE!alias")
+        #expect(OneDriveLocation(url: shortcut.url)?.driveID == FakeGraphServer.drive)
+        #expect(provider.metadata(shortcut.url)?.isShortcut == true)
+        let permissions = try #require(fixture.backend.permissions(for: shortcut.url))
+        #expect(!permissions.canRename && !permissions.canTrash && !permissions.canMove && !permissions.canCopy)
+        let before = try await fixture.server.requests().count
+        let result: Result<FileItem, Error> = try await awaitCallback { callback in
+            fixture.backend.rename(shortcut.url, to: "changed.txt") { callback.resume(returning: $0) }
+        }
+        if case .success = result { Issue.record("A shortcut cannot be renamed as its target") }
+        let error: Error? = try await awaitCallback { callback in
+            fixture.backend.trash([shortcut.url]) { removed, error in
+                #expect(removed.isEmpty)
+                callback.resume(returning: error)
+            }
+        }
+        #expect(error != nil)
+        let requests = try await fixture.server.requests().dropFirst(before)
+        #expect(requests.allSatisfy { $0["method"] as? String == "GET" && ($0["route"] as? String)?.contains("OTHER!") == false })
     }
 
     @Test @MainActor func aLateQuotaFromTheReplacedClientCannotPublish() async throws {
@@ -190,8 +271,8 @@ import Testing
         let fixture = try OneDriveUIFixture(); defer { fixture.cleanup() }
         let account = try await fixture.connect()
         #expect(account.provider == .oneDrive && fixture.accounts.accounts.count == 1)
-        #expect(fixture.accounts.availableRows(account.id) == [.myDrive, .sharedWithMe])
-        #expect(fixture.accounts.sections().first?.entries.map(\.title) == ["My files", "Shared with me"])
+        #expect(fixture.accounts.availableRows(account.id) == [.myDrive])
+        #expect(fixture.accounts.sections().first?.entries.map(\.title) == ["My files"])
         #expect(fixture.accounts.sections().first?.brand == "onedrive")
         #expect(fixture.accounts.rootTitle(.myDrive, for: account.id) == "My files")
         let root = try #require(fixture.accounts.url(account.id, root: .myDrive))
@@ -208,7 +289,7 @@ import Testing
             CloudProvider.googleDrive.descriptor.webLink(URL(string: "https://drive.google.com/drive/my-drive")!, email: account.email).query?
                 .contains("authuser=") == true)
         #expect(CloudProvider.googleDrive.descriptor.root(.myDrive).title == "My Drive")
-        fixture.accounts.setShows(.sharedWithMe, for: account.id, false)
+        fixture.accounts.setShows(.sharedWithMe, for: account.id, true)
         #expect(fixture.accounts.sections()[0].entries.count == 1)
         #expect(fixture.composite.info(for: root) == nil)
         #expect(fixture.composite.content(for: "absent") == nil)
@@ -227,9 +308,7 @@ import Testing
         #expect(model.items == rows && !model.isLoading)
         #expect(model.rows.contains { $0.depth == 1 })
         let file = try #require(rows.first { !$0.isDirectory }); model.selection = [file.url]
-        let shared = try #require(fixture.accounts.url(account.id, root: .sharedWithMe))
-        #expect(try await provider.refresh(shared).contains { $0.name == "Shared Folder" })
-        #expect(fixture.composite.permissions(for: shared)?.canAddChildren == false)
+        #expect(fixture.accounts.url(account.id, root: .sharedWithMe) == nil)
         let page: CloudSearchPage = try await awaitCallback { continuation in
             _ = fixture.composite.search("txt", in: root, everywhere: true, contents: true, pageToken: nil) { continuation.resume(with: $0) }
         }

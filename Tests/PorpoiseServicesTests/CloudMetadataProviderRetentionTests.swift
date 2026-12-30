@@ -241,16 +241,14 @@ import Testing
         let foreign = provider.drive(FakeGraphServer.otherDrive)
 
         foreign.metadataCache.setRetentionLimits(.init(files: 0, listings: 0, bytes: 0))
-        let root = OneDriveLocation(accountID: client.accountID, itemID: "collection:shared").url
+        let root = OneDriveLocation(accountID: client.accountID, itemID: "OTHER!folder", driveID: FakeGraphServer.otherDrive).url
         let source = CloudSource(location: root, provider: provider)
         source.retainMetadata(for: [root])
         let rows = try await provider.refresh(root)
-        await foreign.metadataCache.settleRetention()
-        #expect(foreign.metadataCache.files.isEmpty)
-        // Typed collection snapshot reseeds foreign records even when pruning beat the main-thread delivery.
-        source.retainMetadata(for: [root])
+        #expect(!rows.isEmpty)
         await foreign.metadataCache.settleRetention()
         #expect(rows.allSatisfy { provider.metadata($0.url) != nil })
+        #expect(rows.allSatisfy { client.metadataCache.file($0.url.lastPathComponent) == nil })
         let unrelated = provider.drive("unrelated-drive")
         #expect(unrelated.metadataCache.file("OTHER!folder") == nil)
         source.retainMetadata(for: [])

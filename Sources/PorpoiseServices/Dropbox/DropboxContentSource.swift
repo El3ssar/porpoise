@@ -73,8 +73,10 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
         else { throw CloudContentError.changed }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.appendingPathExtension("dropbox-operation"), item: item)
-        if try await CloudStagedDownload.reuseVerified(item, partial: partial, refresh: { self.remoteItem(try await client.metadata(fresh.id)) }) {
-            try sidecar.remove(); progress(item.size ?? 0, item.size); return
+        if try await CloudStagedDownload.reuseVerified(
+            item, sidecar: sidecar, changed: CloudContentError.changed, refresh: { self.remoteItem(try await client.metadata(fresh.id)) })
+        {
+            progress(item.size ?? 0, item.size); return
         }
         let operation = try sidecar.operation()
         let staging: URL
@@ -92,11 +94,9 @@ public final class DropboxContentSource: CloudContentSource, @unchecked Sendable
             }
             throw error
         }
-        let fm = FileManager.default
-        if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
-        // Moved, not copied: a verified .part left in the journal's Downloads kept every offline copy's bytes twice.
-        do { try fm.moveItem(at: staging, to: partial) } catch { try cloudClone(staging, to: partial); try fm.removeItem(at: staging) }
-        try sidecar.remove()
+        try CloudStagedDownload.publish(
+            staging, operation: operation, sidecar: sidecar, journal: client.journal, changed: CloudContentError.changed
+        ) { $0.kind == "download" && $0.path == item.ref.item }
     }
     public func discardPartial(at partial: URL) async throws {
         let sidecar = CloudOperationSidecar(partial: partial, account: accountID, legacy: partial.appendingPathExtension("dropbox-operation"))

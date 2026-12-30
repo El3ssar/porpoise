@@ -15,6 +15,22 @@ import Testing
     private func url(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
     private func pane(_ p: String) -> PaneLayout { PaneLayout(url: p.contains(":") ? URL(string: p)! : url(p)) }
 
+    /// Ask an independent native window how AppKit places a full-size request on this display.
+    /// With Stage Manager, the visible frame can still include the strip reserved on first show.
+    private func shownMaximizedFrame(on screen: NSScreen) -> NSRect {
+        let visible = screen.visibleFrame
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        let content = NSWindow.contentRect(forFrameRect: visible, styleMask: style)
+            .offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+        let reference = NSWindow(contentRect: content, styleMask: style, backing: .buffered, defer: false, screen: screen)
+        reference.isReleasedWhenClosed = false
+        reference.tabbingMode = .disallowed
+        defer { reference.close() }
+        #expect(AppDelegate.browserFramesMatch(reference.frame, visible))
+        reference.orderFront(nil)
+        return reference.frame
+    }
+
     @Test func aChosenDisplaySetsTheWindowFrameBeforeSetupAndFirstShow() throws {
         let scratch = try Scratch()
         let source = try #require(NSScreen.screens.first)
@@ -28,9 +44,15 @@ import Testing
             let window = try #require(wc.window)
             #expect(window.frameAutosaveName.isEmpty && !wc.shouldCascadeWindows)
             #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            let before = wc.captureLayout().frame
             wc.showWindow(nil)
-            #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            #expect(AppDelegate.browserFramesMatch(window.frame, shownMaximizedFrame(on: screen)))
             #expect(AppDelegate.browserIsMaximized(window))
+            #expect(wc.captureLayout().frame == before)
+            let normal = screen.visibleFrame.insetBy(dx: 60, dy: 60)
+            window.setFrame(normal, display: false)
+            #expect(!AppDelegate.browserIsMaximized(window))
+            #expect(wc.requestedMaximizedFrame == nil)
         }
     }
 
@@ -68,7 +90,9 @@ import Testing
         #expect(reopened.tabs.count == 1 && reopened.tab.isSplit == split)
         #expect(reopened.view.url.path == expectedFolder.path)
         #expect(reopened.showInformation && !reopened.showPlaces)
-        #expect(reopened.window?.frame == reopened.window?.screen?.visibleFrame)
+        let reopenedWindow = try #require(reopened.window)
+        let reopenedScreen = try #require(reopenedWindow.screen)
+        #expect(reopenedWindow.frame == shownMaximizedFrame(on: reopenedScreen))
         #expect(Settings.shared.splitViewOnStartup == !split)
         // The same presentation is used by every ordinary new window.
         app.newWindow(at: home)
@@ -110,7 +134,7 @@ import Testing
         let opened = try #require(app.windows.last), window = try #require(opened.window)
         #expect(app.windows.count == 1 && opened.tabs.count == 1 && opened.tab.isSplit == split)
         #expect(opened.view.url.path == requested.path && opened.showInformation && !opened.showPlaces)
-        #expect(AppDelegate.browserFramesMatch(window.frame, target.visibleFrame))
+        #expect(AppDelegate.browserFramesMatch(window.frame, shownMaximizedFrame(on: target)))
         #expect(AppDelegate.shared.firstShown.last?.frame == opened.captureLayout().frame)
         #expect(Settings.shared.splitViewOnStartup == !split)
         if route == .reveal {
@@ -158,7 +182,7 @@ import Testing
         if route == .reveal { app.reveal([file]) } else { app.application(NSApp, open: [requested]) }
         #expect(app.windows.count == 1 && app.windows.first === original && original.tabs.count == 2)
         #expect(!original.tab.isSplit && original.view.url.path == requested.path)
-        #expect(AppDelegate.browserFramesMatch(try #require(original.window).frame, target.visibleFrame))
+        #expect(AppDelegate.browserFramesMatch(try #require(original.window).frame, shownMaximizedFrame(on: target)))
         if route == .reveal {
             try #require(await eventually { !original.view.model.isLoading && original.view.model.selection == [file] })
         }
@@ -195,7 +219,7 @@ import Testing
         Settings.store.set(SessionState(windows: [saved]).stored, forKey: SessionState.key)
         for screen in NSScreen.screens {
             let opened = try #require(app.newWindow(urls: [scratch.url], on: screen)), window = try #require(opened.window)
-            #expect(AppDelegate.browserFramesMatch(window.frame, screen.visibleFrame))
+            #expect(AppDelegate.browserFramesMatch(window.frame, shownMaximizedFrame(on: screen)))
             #expect(app.firstShown.last?.frame == opened.captureLayout().frame)
             #expect(window.frameAutosaveName.isEmpty && !opened.shouldCascadeWindows)
             window.close()
@@ -334,6 +358,25 @@ import Testing
         #expect(SessionState.missingMessage(["Work"]) == "“Work” is no longer available, so it wasn't reopened.")
         #expect(SessionState.missingMessage(missing)?.hasPrefix("3 folders") == true && SessionState.missingMessage([]) == nil)
         #expect(SessionState.exists(URL(string: "ftp://example.com/")!) && !SessionState.exists(url("/nonexistent/\(UUID())")))
+    }
+
+    @Test(arguments: [false, true]) func missingPrimaryKeepsTheSurvivingSplitAndTabSelection(activeRight: Bool) throws {
+        var right = pane("sftp://offline.example/work/")
+        right.scroll = [10, 250]
+        right.filterBarShown = true
+        let tabs = [
+            TabLayout(primary: pane("/tmp/first")),
+            TabLayout(primary: pane("/gone/left"), secondary: pane("/gone/right")),
+            TabLayout(primary: pane("/gone/disk"), secondary: right, activeIsSecondary: activeRight, splitFraction: 0.4, title: "Work", linked: true),
+            TabLayout(primary: pane("/tmp/last")),
+        ]
+        let session = SessionState(windows: [WindowLayout(tabs: tabs, activeTab: 2), WindowLayout(tabs: tabs, activeTab: 3)])
+        let (kept, missing) = session.available(exists: { !$0.path.hasPrefix("/gone/") }, screens: [])
+        #expect(missing == ["left", "right", "disk", "left", "right", "disk"])
+        #expect(kept.windows.map(\.activeTab) == [1, 2])
+        for window in kept.windows {
+            #expect(window.tabs == [tabs[0], TabLayout(primary: right, title: "Work"), tabs[3]])
+        }
     }
 
     enum FramePosition: CaseIterable { case original, inside, offEdge }

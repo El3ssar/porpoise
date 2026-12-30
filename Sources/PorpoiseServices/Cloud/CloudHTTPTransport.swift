@@ -55,7 +55,13 @@ public struct CloudHTTPTransport: Sendable {
         try Task.checkCancellation(); return try await sendFile(request, file)
     }
     public func stream(_ request: URLRequest, consume: (Data, HTTPURLResponse) async throws -> Void) async throws -> HTTPURLResponse {
-        if network { return try await HTTPFileStream.receive(request, consume: consume) }
+        try await stream(request, permitsRedirect: nil, consume: consume)
+    }
+    func stream(
+        _ request: URLRequest, permitsRedirect: (@Sendable (URL) -> Bool)?,
+        consume: (Data, HTTPURLResponse) async throws -> Void
+    ) async throws -> HTTPURLResponse {
+        if network { return try await HTTPFileStream.receive(request, permitsRedirect: permitsRedirect, consume: consume) }
         let (data, response) = try await self.response(request)
         try await consume(data, response); return response
     }

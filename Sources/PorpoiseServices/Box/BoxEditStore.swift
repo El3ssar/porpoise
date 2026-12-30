@@ -12,7 +12,7 @@ public struct BoxEditEngine: CloudEditEngine, @unchecked Sendable {
     }
     public var unavailable: Error { BoxError.invalidLocation }
     public var sourceChanged: Error { BoxError.sourceChanged }
-    private func connected() throws -> BoxClient { guard let client else { throw unavailable }; return client }
+    private func connected() throws -> BoxClient { guard let client else { throw unavailable }; try client.requireRegistration(); return client }
     public func checkConnection() throws { if try connected().isOffline { throw BoxError.offline } }
     public func canUseCached(after error: Error) -> Bool { (error as? BoxError) == .offline }
     public func identity(_ file: BoxItem) -> String { file.id }
@@ -27,7 +27,7 @@ public struct BoxEditEngine: CloudEditEngine, @unchecked Sendable {
     public func prepare(_ file: BoxItem, id: UUID, directory: URL, context: CloudTransferContext) async throws -> (BoxItem, URL) {
         let client = try connected()
         let file = try await client.metadata(file.id, kind: .file)
-        guard file.revision != nil, file.parentID != nil, file.canDownload else { throw unavailable }
+        try await validate(file)
         return try await CloudStagedDownload.consume(
             journal: client.journal,
             download: {
@@ -42,7 +42,9 @@ public struct BoxEditEngine: CloudEditEngine, @unchecked Sendable {
     }
     public func validate(_ file: BoxItem) async throws {
         _ = try connected()
-        guard file.parentID != nil, file.revision != nil else { throw unavailable }
+        guard file.canDownload, file.parentID?.isEmpty == false, file.etag?.isEmpty == false, file.revision?.isEmpty == false else {
+            throw unavailable
+        }
     }
     /// `copyPath` is the copy's name, in the file's own folder.
     public func publish(_ local: URL, file: BoxItem, operation: UUID, copyPath: String?, context: CloudTransferContext) async throws

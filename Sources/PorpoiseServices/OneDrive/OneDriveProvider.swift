@@ -8,10 +8,12 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
     public var openingOperations = FileOperationsController.shared
     private let lock = NSLock()
     private var drives: [String: OneDriveClient] = [:]
-    private var active = true
+
     public init(client: OneDriveClient) { self.client = client }
     public func location(_ url: URL) throws -> OneDriveLocation {
-        guard let location = OneDriveLocation(url: url), location.accountID == client.accountID else { throw OneDriveError.invalidLocation }
+        guard let location = OneDriveLocation(url: url), location.accountID == client.accountID, !location.itemID.hasPrefix("collection:") else {
+            throw OneDriveError.invalidLocation
+        }
         return location
     }
     /// The client of the drive `url` is in: the account's own, or a shared item's owner's.
@@ -24,14 +26,45 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
             return scoped
         }
     }
+    /// Reopen only drives with edits. A drive ID is accepted only from a record in that drive’s
+    /// hashed directory, within this account. No Graph calls or listing of remote shared items.
+    func sharedEditClients() async throws -> [OneDriveClient] {
+        let fm = FileManager.default
+        func children(_ url: URL) throws -> [URL] {
+            do {
+                guard try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeDirectory else {
+                    throw CloudJournalError.invalidRecord
+                }
+                return try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            } catch  where CloudMetadataOwnership.missing(error) { return [] }
+        }
+        let home = cloudObjectKey(client.driveID)
+        var clients: [OneDriveClient] = []
+        for dir in try children(client.directory) where dir.lastPathComponent.count == home.count && dir.lastPathComponent != home {
+            guard try fm.attributesOfItem(atPath: dir.path)[.type] as? FileAttributeType == .typeDirectory else {
+                throw CloudJournalError.invalidRecord
+            }
+            for path in try children(dir.appendingPathComponent("Edits")) where path.pathExtension == "json" {
+                guard try fm.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeRegular else {
+                    throw CloudJournalError.invalidRecord
+                }
+                let session = try JSONDecoder().decode(OneDriveEditStore.Session.self, from: Data(contentsOf: path))
+                guard let id = session.file.driveID, !id.isEmpty, cloudObjectKey(id) == dir.lastPathComponent else {
+                    throw CloudJournalError.invalidRecord
+                }
+                clients.append(drive(id))
+                break
+            }
+        }
+        return clients
+    }
     public func setActive(_ active: Bool) {
         // Only the account's own drive has a feed: others' drives are read when shown (their delta isn't ours to follow).
-        lock.withLock { self.active = active }
-        Task { if active { await client.changes.start() } else { await client.changes.stop() } }
+        let generation = client.nextPollingGeneration()
+        Task { await client.changes.setPolling(active, generation: generation, interval: client.configuration.pollInterval) }
     }
     public func stopFeeds() async {
-        lock.withLock { active = false }
-        await client.changes.stop()
+        await client.changes.setPolling(false, generation: client.nextPollingGeneration(), interval: client.configuration.pollInterval)
     }
     public func checkForChanges() async throws { try await client.changes.check() }
     public func item(_ file: OneDriveItem, client: OneDriveClient? = nil) -> FileItem {
@@ -40,7 +73,7 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
             url: OneDriveLocation(accountID: client.accountID, itemID: file.isRoot ? "" : file.id, driveID: file.driveID ?? client.driveID).url,
             name: file.name, isDirectory: file.isFolder || file.isRoot, size: file.size ?? 0,
             modificationDate: file.modified.flatMap { FileFormat.iso8601($0) },
-            contentType: file.isFolder ? "public.folder" : nil, isWritable: true)
+            contentType: file.isFolder ? "public.folder" : nil, isWritable: !file.isShortcut)
     }
     /// One item, however it's named: no drive is the account's own, and the root's real ID is the root.
     public func sameItem(_ lhs: URL, _ rhs: URL) -> Bool {
@@ -55,24 +88,18 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
         guard let location = try? location(url), let scoped = try? scoped(url) else { return nil }
         return scoped.metadataCache.file(location.itemID)
     }
-    /// The folder ID an operation names ("" is the drive's root); the shared collection is not a folder.
+    /// The root has an empty item ID. Obsolete collection URLs are rejected by location(_:).
     public func folderID(_ folder: URL) throws -> String {
-        let location = try location(folder)
-        guard !location.itemID.hasPrefix("collection:") else { throw OneDriveError.invalidLocation }
-        return location.itemID
+        guard metadata(folder)?.isShortcut != true else { throw OneDriveError.invalidLocation }
+        return try location(folder).itemID
     }
     public func cachedListing(_ folder: URL) -> [FileItem]? {
         guard let location = try? location(folder), let scoped = try? scoped(folder) else { return nil }
         return scoped.metadataCache.snapshot(location.itemID)?.files.map { item($0, client: scoped) }
     }
     public func refresh(_ folder: URL, onPage: @escaping @Sendable ([FileItem], Bool) async -> Void) async throws -> [FileItem] {
-        let location = try location(folder); let scoped = try scoped(folder)
-        if location.itemID == "collection:shared" {
-            let files = try await scoped.sharedWithMe()
-            for (driveID, shared) in Dictionary(grouping: files, by: \.driveID) { drive(driveID).metadataCache.remember(shared) }
-            let result = files.map { item($0, client: scoped) }; await onPage(result, true); return result
-        }
-        return try await scoped.list(location.itemID) { files, done in await onPage(files.map { self.item($0, client: scoped) }, done) }.map {
+        let id = try folderID(folder); let scoped = try scoped(folder)
+        return try await scoped.list(id) { files, done in await onPage(files.map { self.item($0, client: scoped) }, done) }.map {
             item($0, client: scoped)
         }
     }
@@ -83,7 +110,6 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
         guard let location = try? location(url) else { return nil }
         switch location.itemID {
         case "" where location.driveID == nil || location.driveID == client.driveID: return descriptor.root(.myDrive).title
-        case "collection:shared": return descriptor.root(.sharedWithMe).title
         default: return metadata(url)?.name
         }
     }
@@ -97,6 +123,7 @@ public final class OneDriveProvider: CloudFileProvider, @unchecked Sendable {
         let location = try location(remote); let scoped = try scoped(remote)
         let file: OneDriveItem
         if let cached = metadata(remote) { file = cached } else { file = try await scoped.metadata(location.itemID) }
+        guard !file.isShortcut else { throw OneDriveError.invalidLocation }
         if thumbnail { return try await scoped.thumbnail(file) }
         return try await scoped.open(file, operations: openingOperations)
     }

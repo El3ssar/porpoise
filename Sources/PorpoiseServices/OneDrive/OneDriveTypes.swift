@@ -40,6 +40,8 @@ public struct OneDriveItem: CloudMetadataItem, Equatable {
     public var isDeleted = false
     /// A OneNote notebook or similar package: browsable on the web, not a downloadable file.
     public var isPackage = false
+    /// A remoteItem represents a shortcut. Keep its local identity, never the owner's target.
+    public var isShortcut = false
     public init(
         id: String, name: String, folder: Bool = false, driveID: String? = nil, parentID: String? = nil, eTag: String? = nil,
         cTag: String? = nil, size: Int64? = nil, quickXorHash: String? = nil
@@ -49,7 +51,7 @@ public struct OneDriveItem: CloudMetadataItem, Equatable {
     }
     /// The content revision: the cTag changes with the bytes only (a rename keeps it); the eTag where there's none.
     public var revision: String? { cTag ?? eTag }
-    public var canDownload: Bool { !isFolder && !isPackage && !isDeleted }
+    public var canDownload: Bool { !isFolder && !isPackage && !isDeleted && !isShortcut }
 
     private enum Keys: String, CodingKey {
         case id, name, eTag, cTag, size, file, folder, root, deleted, package, remoteItem, parentReference, lastModifiedDateTime
@@ -60,10 +62,23 @@ public struct OneDriveItem: CloudMetadataItem, Equatable {
     private struct Empty: Codable {}
     public init(from decoder: Decoder) throws {
         let outer = try decoder.container(keyedBy: Keys.self)
-        // A shared item (sharedWithMe, a shortcut in My files) names its target in remoteItem: that is what opens.
-        let c = outer.contains(.remoteItem) ? try outer.nestedContainer(keyedBy: Keys.self, forKey: .remoteItem) : outer
+        if outer.contains(.remoteItem) {
+            let target = try outer.nestedContainer(keyedBy: Keys.self, forKey: .remoteItem)
+            id = try outer.decode(String.self, forKey: .id)
+            name = try outer.decodeIfPresent(String.self, forKey: .name) ?? target.decodeIfPresent(String.self, forKey: .name) ?? ""
+            isDeleted = outer.contains(.deleted)
+            guard !id.isEmpty, isDeleted || !name.isEmpty else { throw OneDriveError.invalidResponse }
+            isShortcut = true
+            isFolder = false
+            if let parent = try? outer.nestedContainer(keyedBy: ParentKeys.self, forKey: .parentReference) {
+                driveID = try parent.decodeIfPresent(String.self, forKey: .driveId)
+                parentID = try parent.decodeIfPresent(String.self, forKey: .id)
+            }
+            return
+        }
+        let c = outer
         id = try c.decode(String.self, forKey: .id)
-        name = try outer.decodeIfPresent(String.self, forKey: .name) ?? c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         guard !id.isEmpty else { throw OneDriveError.invalidResponse }
         eTag = try c.decodeIfPresent(String.self, forKey: .eTag); cTag = try c.decodeIfPresent(String.self, forKey: .cTag)
         size = try c.decodeIfPresent(Int64.self, forKey: .size)
@@ -78,11 +93,7 @@ public struct OneDriveItem: CloudMetadataItem, Equatable {
         }
         if let parent = try? c.nestedContainer(keyedBy: ParentKeys.self, forKey: .parentReference) {
             driveID = try parent.decodeIfPresent(String.self, forKey: .driveId)
-        }
-        // Membership is where the entry appears (a shortcut lives in this folder), identity is the target's.
-        if let parent = try? outer.nestedContainer(keyedBy: ParentKeys.self, forKey: .parentReference) {
             parentID = try parent.decodeIfPresent(String.self, forKey: .id)
-            if driveID == nil { driveID = try parent.decodeIfPresent(String.self, forKey: .driveId) }
         }
         // A deleted entry carries neither a file nor a folder facet; it is only ever removed.
         guard isDeleted || isRoot || isFolder || isPackage || c.contains(.file) else { throw OneDriveError.invalidResponse }
@@ -97,7 +108,8 @@ public struct OneDriveItem: CloudMetadataItem, Equatable {
         if isRoot { try c.encode(Empty(), forKey: .root) }
         if isDeleted { try c.encode(Empty(), forKey: .deleted) }
         if isPackage { try c.encode(Empty(), forKey: .package) }
-        if !isFolder, !isPackage, !isRoot, !isDeleted {
+        if isShortcut { try c.encode(Empty(), forKey: .remoteItem) }
+        if !isShortcut, !isFolder, !isPackage, !isRoot, !isDeleted {
             var file = c.nestedContainer(keyedBy: FileKeys.self, forKey: .file)
             try file.encodeIfPresent(mimeType, forKey: .mimeType)
             var hashes = file.nestedContainer(keyedBy: HashKeys.self, forKey: .hashes)

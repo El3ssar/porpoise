@@ -41,10 +41,6 @@ on:
         required: false
       ONEDRIVE_CLIENT_ID:
         required: false
-      BOX_CLIENT_ID:
-        required: false
-      BOX_CLIENT_SECRET:
-        required: false
 
 permissions:
   contents: write
@@ -181,7 +177,7 @@ jobs:
           # shellcheck disable=SC2086
           security list-keychains -d user -s "$KC" $OTHERS
           rm -f "$RUNNER_TEMP/id.p12"
-          security find-identity -p codesigning "$KC" | grep -q "Porpoise Signing" || { echo "::error::No 'Porpoise Signing' identity in the secret"; exit 1; }
+          security find-identity -p codesigning "$KC" | grep "Porpoise Signing" >/dev/null || { echo "::error::No 'Porpoise Signing' identity in the secret"; exit 1; }
 
       - name: Build the app and disk image
         env:
@@ -191,11 +187,8 @@ jobs:
           PORPOISE_RELEASE: '1'
           # Google Drive's OAuth desktop client (not confidential for installed apps, but kept out of the repo).
           PORPOISE_DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
-          # OneDrive's public Entra application (client) ID; unset leaves OneDrive unavailable.
+          # Without a shared OneDrive client ID, users can supply their own in Settings.
           PORPOISE_ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
-          # Box's OAuth 2.0 application (its secret only identifies the app in a desktop build); unset leaves Box unavailable.
-          PORPOISE_BOX_CLIENT_ID: ${{ secrets.BOX_CLIENT_ID }}
-          PORPOISE_BOX_CLIENT_SECRET: ${{ secrets.BOX_CLIENT_SECRET }}
           PORPOISE_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
           PORPOISE_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
         run: |
@@ -204,9 +197,14 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :GoogleDriveClientID' build/Porpoise.app/Contents/Info.plist >/dev/null
           if [ -n "$PORPOISE_DROPBOX_APP_KEY" ]; then /usr/libexec/PlistBuddy -c 'Print :DropboxAppKey' build/Porpoise.app/Contents/Info.plist >/dev/null; fi
           if [ -n "$PORPOISE_ONEDRIVE_CLIENT_ID" ]; then /usr/libexec/PlistBuddy -c 'Print :OneDriveClientID' build/Porpoise.app/Contents/Info.plist >/dev/null; fi
-          if [ -n "$PORPOISE_BOX_CLIENT_ID" ]; then /usr/libexec/PlistBuddy -c 'Print :BoxClientSecret' build/Porpoise.app/Contents/Info.plist >/dev/null; fi
+          python3 -I - <<'PYTHON'
+          import plistlib
+          with open('build/Porpoise.app/Contents/Info.plist', 'rb') as metadata:
+              if {'BoxClientID', 'BoxClientSecret'} & plistlib.load(metadata).keys():
+                  raise SystemExit('::error::Box credentials must be configured locally')
+          PYTHON
           codesign --verify --deep --strict build/Porpoise.app
-          codesign -dvv build/Porpoise.app 2>&1 | grep -q "Authority=Porpoise Signing" || { echo "::error::App is not signed with Porpoise Signing"; exit 1; }
+          codesign -dvv build/Porpoise.app 2>&1 | grep "Authority=Porpoise Signing" >/dev/null || { echo "::error::App is not signed with Porpoise Signing"; exit 1; }
 
       - name: Build and verify the offline drive installer
         env:

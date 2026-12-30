@@ -1,11 +1,11 @@
 import AppKit
 import PorpoiseCore
-import PorpoiseServices
 import PorpoiseServicesTestSupport
 import PorpoiseTestSupport
 import Testing
 
 @testable import Porpoise
+@testable import PorpoiseServices
 
 /// The Accounts & Servers window's servers, over an in-memory profile store and Keychain stand-in (no cloud accounts).
 @Suite(.serialized, .isolatedSettings) struct AccountsServersWindowTests {
@@ -22,6 +22,21 @@ import Testing
         -> AccountsServersWindow
     {
         AccountsServersWindow(profiles: profiles, credentials: credentials, sshConfig: { Self.config }, open: opened)
+    }
+
+    @Test @MainActor func oneDriveEditNamesTheRightAccountAcrossProvidersAndDrives() throws {
+        let id = UUID()
+        let root = "onedrive:" + id.uuidString.lowercased() + ":drive"
+        let accounts = [
+            CloudAccount(id: id.uuidString, provider: .googleDrive, email: "other@example.test", displayName: "Other"),
+            CloudAccount(id: "onedrive:\(UUID().uuidString):drive", provider: .oneDrive, email: "another@example.test", displayName: "Another"),
+            CloudAccount(id: root, provider: .oneDrive, email: "sample@example.test", displayName: "Sample"),
+        ]
+        let entry = CloudEditEntry(
+            id: UUID(), account: id, fileID: "example", name: "example.txt", localURL: URL(fileURLWithPath: "/sample.txt"),
+            mark: .editing, location: OneDriveLocation(accountID: id, itemID: "example", driveID: "drive").url, provider: .oneDrive)
+        #expect(EditActivityRowView.accountLabel(for: entry, in: accounts) == "OneDrive · sample@example.test")
+        #expect(EditActivityRowView.accountLabel(for: entry, in: Array(accounts.dropLast())) == "OneDrive")
     }
 
     @Test @MainActor func anEmptyListSaysWhatToDoNextInTheThemesColors() throws {

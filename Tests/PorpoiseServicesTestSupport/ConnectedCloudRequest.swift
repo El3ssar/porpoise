@@ -2,10 +2,10 @@
 import Foundation
 import PorpoiseServices
 
-enum ConnectedCloudRequest {
+package enum ConnectedCloudRequest {
     private static let fileFields =
         "id,name,mimeType,driveId,resourceKey,size,parents,headRevisionId,version,md5Checksum,appProperties,modifiedTime,thumbnailLink,hasThumbnail,webViewLink,owners(displayName,emailAddress,photoLink),shared,capabilities(canDownload,canListChildren,canEdit,canRename,canTrash,canUntrash,canAddChildren,canMoveItemWithinDrive,canMoveItemOutOfDrive,canCopy),shortcutDetails,exportLinks,trashed,permissions(id,type,role,displayName,emailAddress,photoLink),sharingUser(displayName,emailAddress,photoLink),lastModifyingUser(displayName,emailAddress,photoLink),sharedWithMeTime"
-    static func fixtureMarker(_ provider: CloudProvider, _ account: UUID) -> String {
+    package static func fixtureMarker(_ provider: CloudProvider, _ account: UUID) -> String {
         "offline-" + provider.rawValue + "-" + account.uuidString
     }
     private static func matchesAccount(_ request: URLRequest, provider: CloudProvider, account: UUID, expectedNamespace: String? = nil) -> Bool {
@@ -29,7 +29,7 @@ enum ConnectedCloudRequest {
         return true
     }
 
-    static func preview(_ request: URLRequest, provider: CloudProvider, account: UUID, item: String, revision: String, size: Int) -> Bool? {
+    package static func preview(_ request: URLRequest, provider: CloudProvider, account: UUID, item: String, revision: String, size: Int) -> Bool? {
         guard matchesAccount(request, provider: provider, account: account), let url = request.url,
             let c = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return nil }
@@ -67,7 +67,8 @@ enum ConnectedCloudRequest {
         }
     }
 
-    static func lists(_ request: URLRequest, provider: CloudProvider, account: UUID, folder: String, expectedNamespace: String? = nil) -> Bool {
+    package static func lists(_ request: URLRequest, provider: CloudProvider, account: UUID, folder: String, expectedNamespace: String? = nil) -> Bool
+    {
         guard matchesAccount(request, provider: provider, account: account, expectedNamespace: expectedNamespace), let url = request.url,
             let c = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return false }

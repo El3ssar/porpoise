@@ -245,9 +245,12 @@ struct ConnectedInterfaceTests {
         sheet.show(.pick)
         let views = descendants(try #require(sheet.window?.contentView))
         let labels = views.compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }
-        for provider in [CloudProvider.box, .oneDrive] {
-            #expect(labels.contains { $0.stringValue == provider.title + " is unavailable in this build." })
-            #expect(!views.contains { $0.identifier?.rawValue == "tile-" + provider.rawValue })
+        #expect(labels.contains { $0.stringValue.contains("read, create, edit and delete files across your Drive") })
+        #expect(views.compactMap { $0 as? NSButton }.contains { $0.title == "Privacy Policy" && $0.action != nil })
+        for descriptor in CloudProviderDescriptor.catalog {
+            guard let limit = descriptor.connectionLimit else { continue }
+            #expect(labels.contains { $0.stringValue == limit })
+            #expect(!views.contains { $0.identifier?.rawValue == "tile-" + descriptor.provider.rawValue })
         }
     }
 

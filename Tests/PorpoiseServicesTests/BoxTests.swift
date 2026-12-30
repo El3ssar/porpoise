@@ -457,11 +457,11 @@ import Testing
         // Retry-After: 0 is honored: each pause is 0 s plus jitter, not the 1, 2, 4, 8 s backoff.
         #expect(waits.value.count == 4 && waits.value.allSatisfy { (0...0.06).contains($0) })
         func status(_ code: Int) -> HTTPURLResponse { HTTPURLResponse(url: server.base, statusCode: code, httpVersion: nil, headerFields: nil)! }
-        for code in [429, 503] {
-            if case .retry = BoxClient.classify(Data(), status(code), idempotent: false) {} else { Issue.record("\(code)") }
+        if case .retry = BoxClient.classify(Data(), status(429), idempotent: false) {} else { Issue.record("429") }
+        for code in [500, 503] {
+            if case .fail = BoxClient.classify(Data(), status(code), idempotent: false) {} else { Issue.record("\(code) change") }
+            if case .retry = BoxClient.classify(Data(), status(code), idempotent: true) {} else { Issue.record("\(code) read") }
         }
-        if case .fail = BoxClient.classify(Data(), status(500), idempotent: false) {} else { Issue.record("500 change") }
-        if case .retry = BoxClient.classify(Data(), status(500), idempotent: true) {} else { Issue.record("500 read") }
         #expect(throws: BoxError.conflict) {
             try BoxClient.check(Data(#"{"type":"error","status":409,"code":"item_name_in_use"}"#.utf8), status(409))
         }
@@ -609,7 +609,10 @@ import Testing
         #expect(catalog(.init(clientID: "id", clientSecret: "secret"))?.available == true)
         #expect(catalog(.init(clientID: "id", clientSecret: " "))?.available == false)
         #expect(catalog(.init(clientID: "id", clientSecret: "s"))?.scheme == "box")
-        #expect(CloudProvider.box.descriptor.configurations.isEmpty && !CloudProvider.box.descriptor.canConnectInProduction)
+        #expect(catalog(.init(clientID: "id", clientSecret: "secret"))?.canConnectInProduction == true)
+        #expect(catalog(.init(clientID: "id", clientSecret: ""))?.canConnectInProduction == false)
+        #expect(catalog(.init(clientID: "", clientSecret: "secret"))?.canConnectInProduction == false)
+        #expect(CloudProvider.box.descriptor.configurations.isEmpty)  // No plain-text secret setting.
     }
 }
 

@@ -300,8 +300,11 @@ struct FilenameScaleTests {
         #expect(Array(restored.name(lastSpelling).utf8) == Array("Re\u{301}sume\u{301}.txt".utf8))
         #expect(try restored.search(IndexQuery("resume ext:txt")) == [Int(first), Int(second), lastSpelling])
         let exact = try SearchSpec("resume regex:^Résumé")
-        // The unindexed route retains its existing folded-name regex behavior.
-        #expect(try SearchSpec("regex:cafe").nameMatches("Café"))
+        // Literal terms fold accents. Both regex paths inspect the original spelling.
+        #expect(try SearchSpec("cafe").nameMatches("Café"))
+        #expect(try !SearchSpec("regex:cafe").nameMatches("Café"))
+        #expect(exact.nameMatches(restored.name(Int(first))))
+        #expect(!exact.nameMatches(restored.name(Int(second))))
         #expect(restored.search(exact.query) == [Int(first)])
         #expect(try restored.search(IndexQuery("regex:^Résumé")) == [Int(first)])
         #expect(try restored.search(IndexQuery("regex:^[a-z&&[^a-q]]esume")) == [Int(second), Int(second) + 1])
@@ -562,6 +565,7 @@ private struct FlatIndex: ScaleBuilder {
         case .name(let needle):
             let (p, n) = cols.name(i)
             return n >= needle.count && memmem(p, n, needle.baseAddress!, needle.count) != nil
+        case .suffix: preconditionFailure("The reference scanner always builds extension lists")
         case .ext(let exts):
             // As NSString.pathExtension: after the last dot, unless the dot starts the name; folders have none.
             if cols.flags[i] & Flag.directory != 0 { return false }

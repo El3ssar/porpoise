@@ -24,11 +24,11 @@ public enum CloudRangeDownload {
         guard total >= 0 else { throw CloudTransferError.invalidResponse }
         if total == 0 {
             guard record.offset == 0, record.downloadRanges?.isEmpty != false else { throw CloudTransferError.sourceChanged }
-            let output = try FileHandle(forWritingTo: partial)
+            let output = try CloudStagedDownload.openPartial(partial, expected: record.fingerprint)
             defer { try? output.close() }
             try output.truncate(atOffset: 0); try output.synchronize()
             var record = record
-            record.downloadRanges = []; record.fingerprint = JobJournal.Fingerprint(partial)
+            record.downloadRanges = []; record.fingerprint = try CloudStagedDownload.checkedFingerprint(partial, fd: output.fileDescriptor)
             try save(record); context.progress(0, 0)
             return record
         }
@@ -110,9 +110,9 @@ private final class CloudRangeWriter<Record: CloudRangeDownloadRecord>: @uncheck
         guard end == total, ranges.count <= 8, record.offset == ranges.reduce(0, { $0 + ($1.offset - $1.start) }) else {
             throw CloudTransferError.invalidResponse
         }
-        output = try FileHandle(forWritingTo: partial)
+        output = try CloudStagedDownload.openPartial(partial, expected: record.fingerprint)
         try output.truncate(atOffset: UInt64(total)); try output.synchronize()
-        record.fingerprint = JobJournal.Fingerprint(partial)
+        record.fingerprint = try CloudStagedDownload.checkedFingerprint(partial, fd: output.fileDescriptor)
         try save(record)
         self.record = record
         received = ranges.map(\.offset); checkpointAt = ranges.map { _ in Date() }
@@ -141,14 +141,14 @@ private final class CloudRangeWriter<Record: CloudRangeDownloadRecord>: @uncheck
         try output.synchronize()
         record.downloadRanges![index].offset = offset
         record.offset = record.downloadRanges!.reduce(0) { $0 + ($1.offset - $1.start) }
-        record.fingerprint = JobJournal.Fingerprint(partial)
+        record.fingerprint = try CloudStagedDownload.checkedFingerprint(partial, fd: output.fileDescriptor)
         try save(record); checkpointAt[index] = Date()
     }
 
     func preserve() throws {
         try lock.withLock {
             try output.synchronize()
-            record.fingerprint = JobJournal.Fingerprint(partial)
+            record.fingerprint = try CloudStagedDownload.checkedFingerprint(partial, fd: output.fileDescriptor)
             try save(record)
         }
     }

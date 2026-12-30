@@ -60,13 +60,6 @@ extension OneDriveProvider: CloudMetadataRetainingProvider {
         for folder in folders {
             guard let location = try? location(folder), let scoped = try? scoped(folder) else { continue }
             owners.add(scoped.metadataCache, items: [location.itemID], listings: [location.itemID])
-            // Shared collection rows name another drive's canonical records. The complete collection retains
-            // typed metadata even if that drive pruned before this main-thread ownership refresh arrived.
-            if location.itemID == "collection:shared", let snapshot = scoped.metadataCache.snapshot(location.itemID) {
-                for (driveID, files) in Dictionary(grouping: snapshot.files, by: \.driveID) {
-                    owners.add(drive(driveID).metadataCache, items: Set(files.map(\.id)), files: files)
-                }
-            }
         }
         return owners.leases()
     }

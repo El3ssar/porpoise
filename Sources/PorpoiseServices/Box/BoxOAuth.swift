@@ -1,10 +1,7 @@
 import Foundation
 import PorpoiseCore
 
-/// A Box OAuth 2.0 application. Box's token endpoint requires the application's client secret even for a desktop app
-/// (https://developer.box.com/guides/authentication/oauth2/without-sdk/), so, like Google's desktop client, the build
-/// carries one; it can't stay secret in an app anyone can download, and only identifies the application. PKCE is sent
-/// as well. Loopback redirects may use any port (https://developer.box.com/guides/authentication/oauth2/oauth2-setup/).
+/// Box requires a local application registration. No distributed secret or hosted token exchange.
 public struct BoxConfiguration: Sendable {
     public var clientID: String
     public var clientSecret: String
@@ -34,20 +31,22 @@ public struct BoxConfiguration: Sendable {
     /// The first source with a client ID gives both values, so an ID is never paired with another application's secret.
     public static func selected(
         defaults: UserDefaults = Settings.store, environment: [String: String] = ProcessInfo.processInfo.environment,
-        bundle: Bundle = .main, testing: Bool = Settings.isTesting
+        bundle _: Bundle = .main, testing: Bool = Settings.isTesting
     ) -> Self {
         func nonempty(_ value: String?) -> String? {
             let value = value?.trimmingCharacters(in: .whitespacesAndNewlines)
             return value?.isEmpty == false ? value : nil
         }
-        let sources: [(String?, String?)] = [
-            // The environment is for test instances only; the settings are the user's own app (Settings › Accounts).
-            testing ? (TestEnvironment.boxClientID.value(in: environment), TestEnvironment.boxClientSecret.value(in: environment)) : (nil, nil),
-            (defaults.string(forKey: "boxClientID"), try? BoxApplicationSecret.read(defaults: defaults)),
-            (bundle.object(forInfoDictionaryKey: "BoxClientID") as? String, bundle.object(forInfoDictionaryKey: "BoxClientSecret") as? String),
-        ]
-        guard let source = sources.first(where: { nonempty($0.0) != nil }) else { return Self(clientID: "", clientSecret: "") }
-        return Self(clientID: nonempty(source.0) ?? "", clientSecret: nonempty(source.1) ?? "")
+        if testing, let client = nonempty(TestEnvironment.boxClientID.value(in: environment)) {
+            return Self(clientID: client, clientSecret: nonempty(TestEnvironment.boxClientSecret.value(in: environment)) ?? "")
+        }
+        guard let pair = try? BoxApplicationSecret.registration(defaults: defaults) else {
+            return Self(clientID: "", clientSecret: "")
+        }
+        return Self(clientID: pair.clientID, clientSecret: nonempty(pair.secret) ?? "")
+    }
+    func matches(_ other: Self) -> Bool {
+        isConfigured && other.clientID == clientID && other.clientSecret == clientSecret
     }
     /// True when `url` is the API or upload host itself: only there does a bearer token go.
     func isAPI(_ url: URL) -> Bool {
@@ -82,8 +81,17 @@ public enum BoxTokens {
         configuration: BoxConfiguration, accountID: UUID, credentials: any CloudCredentialStore = CredentialStores.cloud(providerID: "box"),
         http: CloudHTTPTransport = .init()
     ) -> CloudOAuthSession {
-        CloudOAuthSession(clientID: configuration.clientID, accountID: accountID, credentials: credentials) { refresh in
-            try await request(
+        session(clientID: configuration.clientID, accountID: accountID, credentials: credentials, http: http) { configuration }
+    }
+    /// Read the current secret on refresh, including after a same-client rotation in Settings.
+    static func session(
+        clientID: String, accountID: UUID, credentials: any CloudCredentialStore, http: CloudHTTPTransport,
+        current: @escaping @Sendable () -> BoxConfiguration
+    ) -> CloudOAuthSession {
+        CloudOAuthSession(clientID: clientID, accountID: accountID, credentials: credentials) { refresh in
+            let configuration = current()
+            guard configuration.isConfigured, configuration.clientID == clientID else { throw BoxError.reconnect }
+            return try await request(
                 [
                     "client_id": configuration.clientID, "client_secret": configuration.clientSecret, "refresh_token": refresh,
                     "grant_type": "refresh_token",
@@ -91,16 +99,29 @@ public enum BoxTokens {
         }
     }
     static func request(_ values: [String: String], configuration: BoxConfiguration, http: CloudHTTPTransport) async throws -> CloudOAuthToken {
-        let (data, response) = try await http.postForm(configuration.tokenURL, values)
+        let (data, response) = try await http.withoutRedirects.postForm(configuration.tokenURL, values)
         // invalid_grant (revoked, expired, already used) and an unknown client are both "sign in again".
         guard response.statusCode != 400, response.statusCode != 401 else { throw CloudOAuthSession.refreshRejection(data) }
         try BoxClient.check(data, response)
-        return try JSONDecoder().decode(CloudOAuthToken.self, from: data)
+        let token = try JSONDecoder().decode(CloudOAuthToken.self, from: data)
+        guard token.token_type.lowercased() == "bearer", token.expires_in > 0, !token.access_token.isEmpty,
+            token.access_token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { throw BoxError.invalidResponse }
+        // A downscoped grant cannot serve an account. Box refresh tokens are single-use.
+        struct Restrictions: Decodable {
+            struct Resource: Decodable {}
+            var restricted_to: [Resource]?
+        }
+        let restrictions = try JSONDecoder().decode(Restrictions.self, from: data)
+        guard restrictions.restricted_to?.isEmpty != false, let next = token.refresh_token,
+            !next.isEmpty, next.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, values["refresh_token"] != next
+        else { throw BoxError.reconnect }
+        return token
     }
     /// Ends the sign-in at Box. A failure leaves it to lapse unused (60 days); nothing is kept here either way.
     /// https://developer.box.com/reference/post-oauth2-revoke/
     static func revoke(_ token: String, configuration: BoxConfiguration, http: CloudHTTPTransport) async {
-        _ = try? await http.postForm(
+        _ = try? await http.withoutRedirects.postForm(
             configuration.revokeURL, ["client_id": configuration.clientID, "client_secret": configuration.clientSecret, "token": token])
     }
 }

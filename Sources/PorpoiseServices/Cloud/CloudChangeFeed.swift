@@ -113,7 +113,7 @@ public actor CloudChangeFeed {
     }
     private func signInRequired() { wantsPolling = false; task = nil }
     /// Synchronous client facades submit generations so a delayed start cannot overtake a newer stop.
-    func setPolling(_ active: Bool, generation: Int, interval: TimeInterval) async {
+    func setPolling(_ active: Bool, generation: Int, interval: TimeInterval? = nil) async {
         guard generation >= pollingGeneration else { return }
         pollingGeneration = generation; self.interval = interval
         if active { start() } else { await stop() }

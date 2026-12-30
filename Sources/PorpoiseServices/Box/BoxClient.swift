@@ -5,6 +5,13 @@ import PorpoiseCore
 /// A bearer token goes only to the API and upload hosts; download URLs (dl.boxcloud.com) and the events realtime server
 /// are capabilities on other hosts and are requested without it, and redirects from the API are never followed with it.
 public final class BoxClient: @unchecked Sendable {
+    private let registration: () -> Bool
+    private var retired = false
+    func eligible() -> Bool { lock.withLock { !retired } && registration() }
+    func retire() { lock.withLock { retired = true } }
+    func requireRegistration() throws {
+        guard eligible() else { throw BoxError.reconnect }
+    }
     public let accountID: UUID
     public let configuration: BoxConfiguration
     public let tokens: CloudOAuthSession
@@ -33,6 +40,12 @@ public final class BoxClient: @unchecked Sendable {
     }
     public var isOffline: Bool { lock.withLock { offline } }
     private var feed: BoxChangeFeed?
+    private var pollingGeneration = 0
+    func nextPollingGeneration() -> Int {
+        lock.withLock {
+            pollingGeneration += 1; return pollingGeneration
+        }
+    }
     private var editStore: BoxEditStore?
     public var changes: BoxChangeFeed {
         lock.withLock {
@@ -46,8 +59,10 @@ public final class BoxClient: @unchecked Sendable {
     }
     public init(
         accountID: UUID, configuration: BoxConfiguration, tokens: CloudOAuthSession, directory: URL, http: CloudHTTPTransport = .init(),
+        eligible: @escaping () -> Bool = { true },
         retryWait: @escaping @Sendable (TimeInterval) async throws -> Void = CloudAuthorizedClient.defaultWait
     ) {
+        registration = eligible
         self.accountID = accountID; self.configuration = configuration; self.tokens = tokens
         self.directory = directory; self.http = http; self.retryWait = retryWait
         let scoped = directory.appendingPathComponent("Account")
@@ -74,6 +89,7 @@ public final class BoxClient: @unchecked Sendable {
         return c.url!
     }
     func request(_ url: URL, method: String = "GET", json: Any? = nil, headers: [String: String] = [:]) throws -> URLRequest {
+        try requireRegistration()
         guard configuration.isAPI(url) else { throw BoxError.invalidResponse }
         var request = URLRequest(url: url); request.httpMethod = method
         if let json {
@@ -84,7 +100,7 @@ public final class BoxClient: @unchecked Sendable {
         return request
     }
     /// Box's requests with the account's token.
-    var authorized: CloudAuthorizedClient { authorized(http) }
+    var authorized: CloudAuthorizedClient { authorized(http.withoutRedirects) }
     /// Requests whose redirect is the answer (a download or thumbnail location), never followed with the bearer.
     var unredirected: CloudAuthorizedClient {
         authorized(http.withoutRedirects) { body, response, idempotent in
@@ -94,16 +110,17 @@ public final class BoxClient: @unchecked Sendable {
     private func authorized(_ transport: CloudHTTPTransport, classify: CloudAuthorizedClient.Classify? = nil) -> CloudAuthorizedClient {
         CloudAuthorizedClient(
             transport: transport,
-            token: { [tokens] rejected in
+            token: { [self] rejected in
+                try requireRegistration()
                 do { return try await tokens.accessToken(rejectedToken: rejected) } catch is CloudOAuthSessionError { throw BoxError.reconnect }
             }, classify: classify ?? { body, response, idempotent in Self.classify(body, response, idempotent: idempotent) }, wait: retryWait)
     }
-    /// Rate limited (429) and unavailable (503) are sent again; another server error only for reads.
+    /// A rate-limit rejection is safe to retry. A server error may follow a committed mutation.
     /// https://developer.box.com/guides/api-calls/permissions-and-errors/rate-limits/
     static func classify(_ body: Data, _ response: HTTPURLResponse, idempotent: Bool) -> CloudHTTPOutcome {
         let error: Error
         do { try check(body, response); return .done } catch let failure { error = failure }
-        if [429, 503].contains(response.statusCode) || (idempotent && (500...599).contains(response.statusCode)) { return .retry(error) }
+        if response.statusCode == 429 || (idempotent && (500...599).contains(response.statusCode)) { return .retry(error) }
         return .fail(error)
     }
     /// Box's error resource: `{"type": "error", "status": …, "code": …}`.
@@ -124,8 +141,9 @@ public final class BoxClient: @unchecked Sendable {
         onReachability?(error)
     }
     func send(_ request: URLRequest, idempotent: Bool, client: CloudAuthorizedClient? = nil) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, configuration.isAPI(url) else { throw BoxError.invalidResponse }
         do {
-            let result = try await (client ?? authorized).send(request, idempotent: idempotent)
+            let result = try await (client ?? authorized).send(request, idempotent: idempotent, before: requireRegistration)
             reached(nil); return result
         } catch { reached(error); throw error }
     }

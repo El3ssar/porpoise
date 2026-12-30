@@ -24,6 +24,18 @@ def run_output(suite, count, result='passed'):
 class CompletionTests(unittest.TestCase):
     discovery = 'CoreTests.Math/one()\nCoreTests.Math/two()\nAppTests.Buttons/click()\n'
 
+    def test_swiftpm_lock_notice_joined_to_host_start(self):
+        notice = ("Another instance of SwiftPM (PID: 123) is already running using '/tmp/example path/.build', "
+                  "waiting until that process has finished execution...")
+        output = run_output('Math', 2) + run_output('Buttons', 1)
+        self.assertEqual(completion.check(self.discovery, notice + output), (3, 2, 2))
+        for prefix in ('bogus ', 'unexpected ' + notice, notice[:-1], notice + 'more '):
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                completion.check(self.discovery, prefix + output)
+        for incomplete in ('◇ Test run started.', run_output('Math', 2, 'failed'), run_output('Math', 3)):
+            with self.subTest(incomplete=incomplete), self.assertRaises(ValueError):
+                completion.check(self.discovery, notice + incomplete)
+
     def test_consolidated_host(self):
         output = run_output('Math', 3).replace('◇ Suite Math started.', '◇ Suite Math started.\n◇ Suite Buttons started.')
         self.assertEqual(completion.check(self.discovery, output), (3, 2, 1))

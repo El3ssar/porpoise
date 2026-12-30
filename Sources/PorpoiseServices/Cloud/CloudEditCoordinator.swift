@@ -93,13 +93,22 @@ public final class CloudEditCoordinator {
         recoveryWaiters.removeAll()
         for waiter in waiters { waiter.resume() }
     }
-    func hold(_ client: DropboxClient, completion: @escaping @MainActor (Bool) -> Void) {
+    func hold<E>(
+        _ store: CloudEditSessionStore<E>, additional: @escaping () async throws -> [CloudEditSessionStore<E>] = { [] },
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
         recovering += 1
         Task { @MainActor in
             defer { recovering -= 1; drainRecovery() }
             do {
-                for id in try await client.edits.holdPending() {
-                    set(id) { if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged } }
+                for edits in [store] + (try await additional()) {
+                    for id in try await edits.holdPending() {
+                        set(id) {
+                            if $0.explicitSaveReason == nil { $0.explicitSaveReason = .configurationChanged }
+                            // The hold may precede the editor's debounced save. Expose Send Now immediately.
+                            if $0.mark == .editing || $0.mark == .saved { $0.mark = .unsent("Account settings changed.") }
+                        }
+                    }
                 }
                 completion(true)
             } catch { completion(false) }
@@ -229,7 +238,7 @@ public final class CloudEditCoordinator {
         {
             return oneDrive(client, file: file)
         }
-        if let provider = RemoteFS.provider(for: item.url) as? BoxProvider,
+        if let provider = RemoteFS.provider(for: item.url) as? BoxProvider, provider.client.eligible(),
             let file = provider.metadata(item.url), file.revision != nil, file.etag != nil, file.canDownload,
             (!checkAccount || CloudAccounts.shared.accountDenial(for: item.url) == nil)
         {

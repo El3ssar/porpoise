@@ -103,6 +103,67 @@ import Testing
         #expect(missing == nil)
     }
 
+    @Test func aLatePictureCannotRecreateTheCacheAfterSignOut() async throws {
+        let scratch = try Scratch()
+        let photo = URL(string: "https://photo.example.invalid/profile")!
+        let fixture = try FakeDriveServer.writeFixture(
+            in: scratch,
+            ["profile": ["sub": "avatar", "email": "avatar@example.invalid", "picture": photo.absoluteString], "files": [], "drives": []])
+        let server = try FakeDriveServer(fixture: fixture)
+        let pending = Locked<Callback<Void>?>(nil)
+        let http = DriveHTTP { request in
+            guard request.url == photo else { return try await DriveHTTP().response(request) }
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            try await awaitCallback { callback in pending.change { $0 = callback } }
+            return (Data([7]), HTTPURLResponse(url: photo, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let store = DriveAccountStore(
+            defaults: MemoryDefaults(), credentials: MemoryCredentials(), http: http, configuration: server.config,
+            baseURL: server.base.appendingPathComponent("drive/v3/"), automaticPolling: false)
+        let b = DriveCloudBackend(store: store, avatarFolder: scratch.url, automaticQuota: false)
+        let account = try await store.connect(openBrowser: browser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let id = DriveCloudBackend.key(account.id)
+        var responses: [Data?] = []
+        b.avatar(id) { responses.append($0) }
+        await expectEventually { pending.value != nil }
+        let error: Error? = try await awaitCallback { c in b.remove(id) { c.resume(returning: $0) } }
+        #expect(error == nil)
+        pending.value?.resume()
+        await expectEventually { responses.count == 1 }
+        #expect(responses == [nil])
+        #expect(!FileManager.default.fileExists(atPath: scratch.url.appendingPathComponent(id + ".img").path))
+    }
+
+    @Test func rejectedSignOutKeepsChoicesAndPictureUntilRemovalSucceeds() async throws {
+        let server = try FakeDriveServer(fixture: Self.fixture)
+        let scratch = try Scratch()
+        let (b, store) = backend(server, scratch: scratch)
+        let account = try await store.connect(openBrowser: browser)
+        defer { RemoteFS.unregisterDrive(accountID: account.id) }
+        let client = try #require(store.client(for: account.id))
+        let id = DriveCloudBackend.key(account.id)
+        let picture = try scratch.file("avatars/\(id).img", "picture")
+        let model = CloudAccounts()
+        model.backend = b
+        model.setLabel(id, "Home")
+        model.setShows(.sharedWithMe, for: id, false)
+        func remove() async throws {
+            let error: Error? = try await awaitCallback { c in model.remove(id) { c.resume(returning: $0) } }
+            if let error { throw error }
+        }
+        _ = try await checkCloudCopyDisconnect(root: client.metadataCache.directory.appendingPathComponent("Opened Copies"), disconnect: remove)
+        #expect(model.label(id) == "Home")
+        #expect(!model.shows(.sharedWithMe, for: id))
+        #expect(model.avatar(id) == Data("picture".utf8))
+        #expect(FileManager.default.fileExists(atPath: picture.path))
+        try await remove()
+        #expect(model.label(id).isEmpty)
+        #expect(model.shows(.sharedWithMe, for: id))
+        #expect(model.avatar(id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: picture.path))
+    }
+
     @Test func cancellingTheSignInLeavesNothing() async throws {
         let server = try FakeDriveServer(fixture: Self.fixture)
         let scratch = try Scratch()

@@ -74,7 +74,11 @@ public final class DriveContentSource: CloudContentSource, @unchecked Sendable {
     public func discardPartial(at partial: URL) async throws {
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.deletingLastPathComponent().appendingPathComponent(".operation"))
-        guard let operation = try sidecar.existing(), let client else { return }
+        try await discard(sidecar, expected: nil)
+    }
+
+    private func discard(_ sidecar: CloudOperationSidecar, expected: UUID?) async throws {
+        guard let operation = try sidecar.existing(), expected == nil || expected == operation, let client else { return }
         if let record = try client.mutationJournal.load(operation) {
             guard record.accountID == client.accountID, record.kind == "download" else { throw DriveMutationError.sourceChanged }
             if record.phase == .done {
@@ -89,7 +93,7 @@ public final class DriveContentSource: CloudContentSource, @unchecked Sendable {
                 try await client.cancelTransfer(operation)
             }
         }
-        try? sidecar.remove()
+        try sidecar.remove(expected: operation)
     }
     public func holdsCopy(_ ref: CloudItemRef) async -> Bool {
         guard let client else { return false }
@@ -110,41 +114,45 @@ public final class DriveContentSource: CloudContentSource, @unchecked Sendable {
         let fresh: DriveFile
         if let cached = client.metadataCache.file(item.ref.item) { fresh = cached } else { fresh = try await client.file(item.ref.item) }
         guard remoteItem(fresh).revision == item.revision else { throw CloudContentError.changed }
+        // A queued request retains its requested format even if the global setting changes.
+        let requestedPreset: DriveExportPreset
+        if fresh.isGoogleDocument {
+            guard let format = item.export,
+                let match = DriveExportPreset.allCases.first(where: { $0.format(for: fresh.mimeType)?.fileExtension == format })
+            else { throw CloudContentError.unsupported }
+            requestedPreset = match
+        } else {
+            guard item.export == nil else { throw CloudContentError.changed }
+            requestedPreset = preset
+        }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.deletingLastPathComponent().appendingPathComponent(".operation"), item: item)
-        let fm = FileManager.default
-        if try await CloudStagedDownload.reuseVerified(item, partial: partial, refresh: { self.remoteItem(try await client.file(fresh.id)) }) {
-            if let operation = try sidecar.existing() { try CloudStagedDownload.discard(operation, journal: client.mutationJournal) }
-            try? sidecar.remove(); progress(item.size ?? 0, item.size); return
+        if try await CloudStagedDownload.reuseVerified(
+            item, sidecar: sidecar, changed: CloudContentError.changed, refresh: { self.remoteItem(try await client.file(fresh.id)) })
+        {
+            progress(item.size ?? 0, item.size); return
         }
         let operation = try sidecar.operation()
+        let staged: (url: URL, name: String, file: DriveFile)
         do {
-            let staged = try await client.downloadToStaging(
-                fresh, preset: preset, operationID: operation,
+            staged = try await client.downloadToStaging(
+                fresh, preset: requestedPreset, operationID: operation,
                 context: .init(checkpoint: checkpoint, progress: { bytes, total in progress(bytes, total) }))
-            guard remoteItem(staged.file).revision == item.revision else {
-                try? fm.removeItem(at: staged.url)
-                throw CloudContentError.changed
-            }
-            if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
-            // The staging engine has already fsynced and authenticated these bytes.
-            do { try fm.moveItem(at: staged.url, to: partial) } catch { try cloudClone(staged.url, to: partial); try fm.removeItem(at: staged.url) }
-            try CloudStagedDownload.discard(operation, journal: client.mutationJournal)
-            try? sidecar.remove()
+            guard remoteItem(staged.file).revision == item.revision else { throw CloudContentError.changed }
         } catch {
-            if (error as? DriveMutationError) == .sourceChanged || (error as? CloudContentError) == .changed
-                || (error as? CloudContentError) == .checksum
-            {
-                try? sidecar.remove(); try? await client.cancelTransfer(operation)
-                throw CloudContentError.changed
-            }
             if !(error is CancellationError),
                 !CloudStagedDownload.canResume(operation, journal: client.mutationJournal, total: item.size, after: error)
             {
-                try? await discardPartial(at: partial)
+                try? await discard(sidecar, expected: operation)
+            }
+            if (error as? DriveMutationError) == .sourceChanged || (error as? CloudContentError) == .checksum {
+                throw CloudContentError.changed
             }
             throw error
         }
+        try CloudStagedDownload.publish(
+            staged.url, operation: operation, sidecar: sidecar, journal: client.mutationJournal, changed: CloudContentError.changed
+        ) { $0.kind == "download" && $0.sourceID == staged.file.id && $0.accountID == client.accountID }
     }
 }
 

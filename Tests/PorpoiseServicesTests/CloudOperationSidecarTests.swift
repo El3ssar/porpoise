@@ -77,3 +77,21 @@ struct CloudOperationSidecarTests {
         #expect(try Data(contentsOf: legacy) == Data("broken record".utf8))
     }
 }
+
+extension CloudOperationSidecarTests {
+    @Test func conflictingLegacyOwnerOrDirectoryIsNeverDeleted() throws {
+        let scratch = try Scratch()
+        let partial = scratch.url.appendingPathComponent("partial")
+        let legacy = scratch.url.appendingPathComponent(".operation")
+        let owner = CloudOperationSidecar(partial: partial, account: "fixture", legacy: legacy)
+        let operation = try owner.operation()
+        let unrelated = try JSONEncoder().encode(UUID())
+        try unrelated.write(to: legacy)
+        #expect(throws: CloudContentError.changed) { try owner.remove(expected: operation) }
+        #expect(try Data(contentsOf: legacy) == unrelated)
+        try FileManager.default.removeItem(at: legacy)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+        #expect(throws: CloudContentError.changed) { try owner.operation() }
+        #expect(FileManager.default.fileExists(atPath: legacy.path))
+    }
+}

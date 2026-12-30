@@ -74,12 +74,12 @@ struct SessionState: Equatable {
         let kept = windows.compactMap { w -> WindowLayout? in
             var w = w
             let indexed = w.tabs.enumerated().compactMap { i, t -> (index: Int, tab: TabLayout)? in
-                guard shown(t.primary) else { return nil }
-                var t = t
+                if !shown(t.primary) {
+                    guard let s = t.secondary, shown(s) else { return nil }
+                    return (i, TabLayout(primary: s, title: t.title))
+                }
                 if let s = t.secondary, !shown(s) {
-                    t.secondary = nil
-                    t.activeIsSecondary = false
-                    t.linked = false
+                    return (i, TabLayout(primary: t.primary, title: t.title))
                 }
                 return (i, t)
             }

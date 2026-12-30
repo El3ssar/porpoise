@@ -1,7 +1,7 @@
 import Foundation
 import PorpoiseCore
 
-/// Engine-only account lifecycle. UI registration/Connect sheet availability is a separate integration step.
+/// Dropbox account lifecycle and persisted account metadata.
 @MainActor public final class DropboxAccountStore {
     public static let shared = DropboxAccountStore(directory: defaultDirectory)
 
@@ -33,6 +33,7 @@ import PorpoiseCore
     /// OK, offline or waiting to be signed in again, per account.
     public let status = CloudAccountStatus()
     private let signIn = CloudSignIn(provider: "Dropbox")
+    private var changing = Set<UUID>()
     public var connecting: Bool { signIn.inProgress }
     public var onChange: (() -> Void)?
     private let defaults: UserDefaults
@@ -77,14 +78,21 @@ import PorpoiseCore
                 let current = fixed ?? .selected(defaults: defaults)
                 return current.isConfigured && current.appKey == configuration.appKey
             })
-        client.onReachability = { [weak self] error in
-            Task { @MainActor in self?.status.record(account.id, error, signInNeeded: (error as? DropboxError) == .reconnect) }
+        client.onReachability = { [weak self, weak client] error in
+            Task { @MainActor [weak client] in
+                guard let self, let client, self.clients[account.id] === client else { return }
+                self.status.record(account.id, error, signInNeeded: (error as? DropboxError) == .reconnect)
+            }
         }
         clients[account.id] = client
         status.track(account.id)
     }
     public func client(for id: UUID) -> DropboxClient? { clients[id] }
     public func connect(expected: DropboxAccount? = nil, openBrowser: @escaping @MainActor (URL) -> Void) async throws -> DropboxAccount {
+        let initialAccounts = accounts
+        if let expected {
+            guard accounts.contains(expected), !changing.contains(expected.id) else { throw DropboxError.reconnect }
+        }
         let configuration = config(appKey: expected.flatMap { account in saved.first { $0.account.id == account.id }?.clientID })
         guard configuration.isConfigured, configuration.appKey == config().appKey else { throw DropboxError.reconnect }
         return try await signIn.run(listener: { try configuration.makeLoopbackListener() }, email: \.email) { listener in
@@ -92,13 +100,23 @@ import PorpoiseCore
             openBrowser(transaction.authorizationURL)
             let callback = try await listener.callback()
             guard config().appKey == configuration.appKey else { throw DropboxError.reconnect }
-            let token = try await transaction.exchange(callback, http: http)
+            let token = try await transaction.exchange(callback, http: http.withoutRedirects)
             try Task.checkCancellation()
+            guard token.token_type.lowercased() == "bearer", token.expires_in > 0, !token.access_token.isEmpty,
+                token.access_token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                token.refresh_token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
+            else { throw DropboxError.invalidResponse }
+            if let scope = token.scope {
+                let granted = Set(scope.split(separator: " "))
+                guard granted.isSuperset(of: DropboxConfiguration.scopes.split(separator: " ")) else { throw DropboxError.reconnect }
+            }
             // Use the short-lived access token to identify the account before persisting any refresh credential.
             var request = URLRequest(url: configuration.apiURL.appendingPathComponent("users/get_current_account"))
             request.httpMethod = "POST"; request.setValue("Bearer " + token.access_token, forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.httpBody = Data("null".utf8)
-            let (bytes, response) = try await http.response(request); try DropboxClient.check(bytes, response)
+            let (bytes, response) = try await http.withoutRedirects.response(request)
+            try Task.checkCancellation()
+            try DropboxClient.check(bytes, response)
             struct Profile: Decodable {
                 struct Name: Decodable { var display_name: String }
                 struct Root: Decodable { var root_namespace_id: String; var home_namespace_id: String }
@@ -108,6 +126,11 @@ import PorpoiseCore
             guard !profile.account_id.isEmpty, !profile.email.isEmpty, !profile.root_info.root_namespace_id.isEmpty else {
                 throw DropboxError.invalidResponse
             }
+            // A callback started before removal cannot silently reconnect the removed account,
+            // even if sign-in started from “Add account” instead of “Sign in again”.
+            if let prior = initialAccounts.first(where: { $0.accountID == profile.account_id }), !accounts.contains(prior) {
+                throw DropboxError.reconnect
+            }
             try CloudSignIn.check(
                 expected: expected?.id, isExpected: expected?.accountID == profile.account_id,
                 existing: accounts.first { $0.accountID == profile.account_id }?.id)
@@ -116,46 +139,61 @@ import PorpoiseCore
                 displayName: profile.name.display_name, rootNamespaceID: profile.root_info.root_namespace_id,
                 homeNamespaceID: profile.root_info.home_namespace_id)
             guard config().appKey == configuration.appKey else { throw DropboxError.reconnect }
-            guard try token.refresh_token?.isEmpty == false || credentials.read(clientID: configuration.appKey, accountID: account.id) != nil else {
-                throw DropboxError.reconnect
-            }
-            let existingRefresh = try credentials.read(clientID: configuration.appKey, accountID: account.id)
+            guard changing.insert(account.id).inserted else { throw CloudConnectionError.busy }
+            defer { changing.remove(account.id) }
+            let tokens: CloudOAuthSession
             if let old = clients[account.id] {
-                await old.changes.stop(); _ = try await old.tokens.disconnect()
-                if token.refresh_token == nil, let existingRefresh {
-                    try credentials.save(existingRefresh, clientID: configuration.appKey, accountID: account.id)
-                }
+                tokens = try await old.tokens.replacingBrowserGrant(token)
+                await old.changes.stop()
+            } else {
+                guard token.refresh_token != nil else { throw DropboxError.reconnect }
+                tokens = DropboxTokens.session(configuration: configuration, accountID: account.id, credentials: credentials, http: http)
+                try Task.checkCancellation()
+                try await tokens.accept(token)
             }
-            let tokens = DropboxTokens.session(configuration: configuration, accountID: account.id, credentials: credentials, http: http)
-            try await tokens.accept(token)
+            // Read the latest records after all suspension points. Other accounts may have been removed.
+            var updated = saved.filter { $0.account.id != account.id }
+            updated.append(.init(account: account, clientID: configuration.appKey))
+            do {
+                try records.save(updated)
+            } catch {
+                if let expected {
+                    install(expected, configuration: configuration, session: tokens)
+                    onChange?()
+                } else {
+                    _ = try await tokens.disconnect()
+                }
+                throw error
+            }
+            saved = updated; accounts = saved.map(\.account)
             install(account, configuration: configuration, session: tokens)
-            saved.removeAll { $0.account.id == account.id }; saved.append(.init(account: account, clientID: configuration.appKey)); try persist()
+            onChange?()
             return account
         }
     }
     public func disconnect(_ id: UUID) async throws {
         guard let client = clients[id] else { return }
+        guard changing.insert(id).inserted else { throw CloudConnectionError.busy }
+        defer { changing.remove(id) }
         guard await client.edits.pending().isEmpty else { throw CloudConnectionError.unsentEdits }
-        try await RemoteOpenCopyStore.checkUnchangedCopies(in: client.metadataCache.directory.appendingPathComponent("Opened Copies"))
         let owned = directory.appendingPathComponent(id.uuidString)
-        let namespaces = (try? FileManager.default.contentsOfDirectory(at: owned, includingPropertiesForKeys: nil)) ?? []
-        // Namespace clients share the account credential but keep independent edit/journal directories.
-        // Disconnect must protect dirty copies and remove session credentials in every namespace.
-        for namespace in namespaces {
-            let edits = namespace.appendingPathComponent("Edits")
-            for path in (try? FileManager.default.contentsOfDirectory(at: edits, includingPropertiesForKeys: nil)) ?? []
-            where path.pathExtension == "json" {
-                guard let bytes = try? Data(contentsOf: path), let edit = try? JSONDecoder().decode(DropboxEditStore.Session.self, from: bytes),
-                    edit.localURL.standardizedFileURL.path.hasPrefix(owned.standardizedFileURL.path + "/"),
-                    (try? DropboxContentHash.hash(edit.localURL)) == edit.sentHash
-                else { throw CloudConnectionError.unsentEdits }
-            }
+        let key = "dropbox:" + id.uuidString.lowercased()
+        await CloudTransferJournal.stop(account: key)
+        // Drain transfers before reading their journals. A rejected preflight leaves this account usable.
+        let sessions: [UUID]
+        do {
+            sessions = try await CloudDisconnect<DropboxItem, DropboxOperation>.checkNamespaces(
+                in: owned, hash: DropboxContentHash.hash, hasSession: \.hasSession)
+        } catch {
+            CloudTransferJournal.allow(account: key)
+            throw error
         }
-        await CloudTransferJournal.stop(account: "dropbox:" + id.uuidString.lowercased())
         await client.changes.stop()
-        let source = client.contentSource
-        _ = try await client.offlineCopies()
-        try await CloudAccountWipe.offlineCopies(source.accountID)
+        // The entire offline tree lives inside owned. Retire only live stores. Reopening a retired
+        // source would make a failed credential or journal cleanup impossible to retry.
+        for sourceID in CloudOffline.shared.dropboxSourceIDs(account: id) {
+            try await CloudAccountWipe.offlineCopies(sourceID)
+        }
         // An access token for Dropbox's revoke, read before the credentials are forgotten here.
         let access = try? await client.tokens.accessToken()
         _ = try await client.tokens.disconnect()
@@ -165,12 +203,8 @@ import PorpoiseCore
                 await DropboxTokens.revoke(access, configuration: configuration, http: http)
             }
         }
-        for namespace in namespaces {
-            let journal = CloudJournal<DropboxOperation>(folder: namespace.appendingPathComponent("Operations"))
-            for record in try journal.all() where record.hasSession { try await client.tokens.removeSecret(record.operationID) }
-        }
-        // Only this account's private engine data is removed. No provider is registered in the UI yet.
-        try CloudAccountWipe.transfers("dropbox:" + id.uuidString.lowercased())
+        for session in sessions { try await client.tokens.removeSecret(session) }
+        try CloudAccountWipe.transfers(key)
         try CloudAccountWipe.remove(owned)
         clients[id] = nil; status.forget(id); saved.removeAll { $0.account.id == id }; try persist()
     }

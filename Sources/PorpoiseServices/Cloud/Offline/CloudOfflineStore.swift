@@ -6,6 +6,7 @@ import PorpoiseCore
 public actor CloudOfflineStore {
     public nonisolated let directory: URL
     public nonisolated let source: CloudContentSource
+    private let directoryIdentity: (dev_t, ino_t, Int, Int)
     private var index: CloudOfflineIndex
     private var progress: [String: Double] = [:]
     private var errors: [String: String] = [:]
@@ -50,6 +51,8 @@ public actor CloudOfflineStore {
             }
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let identity = try Self.identity(of: directory) else { throw CloudContentError.changed }
+        directoryIdentity = identity
         var root = directory; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try? root.setResourceValues(values)
         let file = directory.appendingPathComponent("index.json")
@@ -145,15 +148,11 @@ public actor CloudOfflineStore {
         index.items[item.ref.item] = item
         if keep { index.pins.insert(item.ref.item) }
         try persist(now: keep)
-        if index.entries[item.ref.item]?.item.export == item.export,
-            let copy = try localCopy(item.ref, revision: item.revision)
-        {
-            return copy
-        }
+        if let copy = try cachedRendition(item) { return copy }
         while let running = inFlight[item.ref.item] {
-            let result = try await running.task.value
-            // An earlier revision's flight must finish before starting the requested revision.
-            if index.entries[item.ref.item]?.item.revision == item.revision { return result }
+            _ = try await running.task.value
+            // A completed flight may represent another revision or export format of this same item.
+            if let copy = try cachedRendition(item) { return copy }
             if inFlight[item.ref.item]?.id == running.id { inFlight[item.ref.item] = nil }
         }
         guard !invalidated, !removing.contains(item.ref.item) else { throw CancellationError() }
@@ -162,6 +161,10 @@ public actor CloudOfflineStore {
         inFlight[item.ref.item] = Flight(id: flightID, task: task)
         defer { if inFlight[item.ref.item]?.id == flightID { inFlight[item.ref.item] = nil } }
         return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+    }
+    private func cachedRendition(_ item: CloudRemoteItem) throws -> URL? {
+        guard index.entries[item.ref.item]?.item.export == item.export else { return nil }
+        return try localCopy(item.ref, revision: item.revision)
     }
     private func acquire() async {
         if active < 2 { active += 1; return }
@@ -182,8 +185,18 @@ public actor CloudOfflineStore {
         guard !source.isOffline else { throw CloudContentError.offline }
         do { try await makeSpace(max(0, item.size ?? 0)) } catch { errors[item.ref.item] = error.localizedDescription; publish(); throw error }
         defer { reserved -= max(0, item.size ?? 0) }
-        let folder = directory.appendingPathComponent("objects").appendingPathComponent(cloudObjectKey(item.ref.item))
-            .appendingPathComponent(cloudObjectKey((item.revision ?? "") + ":" + (item.export ?? "")))
+        let object = directory.appendingPathComponent("objects").appendingPathComponent(cloudObjectKey(item.ref.item))
+        let rendition = cloudObjectKey((item.revision ?? "") + ":" + (item.export ?? ""))
+        var folder = object.appendingPathComponent(rendition)
+        if item.export != nil || item.size == nil || item.checksum == nil {
+            // After a crash between publication and adoption we cannot authenticate these bytes.
+            // Leave them untouched. A deterministic sibling keeps subsequent interrupted retries resumable.
+            var retry = 0
+            while JobJournal.Fingerprint(folder.appendingPathComponent(".partial")) != nil {
+                retry += 1
+                folder = object.appendingPathComponent(rendition + "-retry-" + String(retry))
+            }
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let partial = folder.appendingPathComponent(".partial")
         progress[item.ref.item] = 0; errors[item.ref.item] = nil; publish()
@@ -192,13 +205,15 @@ public actor CloudOfflineStore {
                 report(bytes, total)
                 Task { await self?.setProgress(item.ref.item, flightID: flightID, bytes: bytes, total: total) }
             }
+            // Only a successful handoff transfers ownership. An error may mean an unrelated file occupies this path.
+            guard CloudStagedDownload.isPrivateFile(partial), let fingerprint = JobJournal.Fingerprint(partial) else {
+                throw CloudContentError.changed
+            }
+            defer { try? CloudStagedDownload.removeOwned(partial, fingerprint: fingerprint) }
             try Task.checkCancellation()
             guard generation == epoch else { throw CancellationError() }
             return try await adopt(file: partial, as: item)
         } catch {
-            if (error as? CloudContentError) == .checksum || (error as? CloudContentError) == .changed {
-                try? FileManager.default.removeItem(at: partial)
-            }
             errors[item.ref.item] = error.localizedDescription; publish(); throw error
         }
     }
@@ -213,14 +228,21 @@ public actor CloudOfflineStore {
         guard item.ref.account == source.accountID, !item.isFolder, let name = RemoteParsing.localName(forRemote: item.name) else {
             throw CloudContentError.unsupported
         }
+        // A remote filename can itself be ".partial" or a sidecar name. A fresh payload directory
+        // also keeps the last indexed copy intact until the new index has been committed.
         let relative =
-            "objects/" + cloudObjectKey(item.ref.item) + "/" + cloudObjectKey((item.revision ?? "") + ":" + (item.export ?? "")) + "/" + name
+            "objects/" + cloudObjectKey(item.ref.item) + "/" + cloudObjectKey((item.revision ?? "") + ":" + (item.export ?? ""))
+            + "/" + UUID().uuidString + "/" + name
         let target = directory.appendingPathComponent(relative)
         let fm = FileManager.default
-        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let staged = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let folder = target.deletingLastPathComponent()
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let staged = folder.appendingPathComponent(UUID().uuidString)
+        defer { _ = rmdir(folder.path) }
         try cloudClone(file, to: staged)
-        defer { try? fm.removeItem(at: staged) }
+        let fingerprint = JobJournal.Fingerprint(staged)
+        defer { try? CloudStagedDownload.removeOwned(staged, fingerprint: fingerprint) }
+        guard CloudStagedDownload.isPrivateFile(staged) else { throw CloudContentError.changed }
         let size = (try FileManager.default.attributesOfItem(atPath: staged.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard (item.size == nil || item.export != nil || item.size == size), try item.checksum?.verify(staged) != false else {
             throw CloudContentError.checksum
@@ -228,10 +250,8 @@ public actor CloudOfflineStore {
         try Task.checkCancellation()
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
         let handle = try FileHandle(forWritingTo: staged); try handle.synchronize(); try handle.close()
-        if fm.fileExists(atPath: target.path) {
-            _ = try fm.replaceItemAt(target, withItemAt: staged)
-        } else {
-            try fm.moveItem(at: staged, to: target)
+        guard renamex_np(staged.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         let previous = index.entries[item.ref.item]
         index.items[item.ref.item] = item
@@ -240,9 +260,10 @@ public actor CloudOfflineStore {
         // Bytes the index doesn't name are never removed: write before anything else can happen.
         try persist(now: true)
         if let previous, previous.path != relative {
-            try? fm.removeItem(at: directory.appendingPathComponent(previous.path).deletingLastPathComponent())
+            let previousURL = directory.appendingPathComponent(previous.path)
+            _ = unlink(previousURL.path)
+            _ = rmdir(previousURL.deletingLastPathComponent().path)
         }
-        if file.lastPathComponent == ".partial" { try? fm.removeItem(at: file) }
         try await trim(excluding: item.ref.item)
         return target
     }
@@ -315,14 +336,33 @@ public actor CloudOfflineStore {
             try await remove([entry.item.ref])
         }
     }
+    private static func identity(of directory: URL) throws -> (dev_t, ino_t, Int, Int)? {
+        var info = stat()
+        guard lstat(directory.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR else { throw CloudContentError.changed }
+        return (info.st_dev, info.st_ino, info.st_birthtimespec.tv_sec, info.st_birthtimespec.tv_nsec)
+    }
+
+    private func ownsDirectory() throws -> Bool {
+        guard let current = try Self.identity(of: directory) else { return false }
+        guard current == directoryIdentity else { throw CloudContentError.changed }
+        return true
+    }
+
     public func wipe() async throws {
         invalidated = true; generation += 1
         let flights = Array(inFlight.values)
         for flight in flights { flight.task.cancel() }
         for flight in flights { _ = try? await flight.task.value }
-        for id in Array(index.items.keys) { try await discardPartials(id) }
+        // The cache can be cleared externally. Treat absence as success, but never wipe a replacement.
+        if try ownsDirectory() {
+            for id in Array(index.items.keys) { try await discardPartials(id) }
+            if try ownsDirectory() { try FileManager.default.removeItem(at: directory) }
+        }
         index = CloudOfflineIndex(); progress = [:]; errors = [:]
-        try FileManager.default.removeItem(at: directory)
         (source as? CloudMetadataOwningContentSource)?.setMetadataOwner(metadataOwnerName, owner: nil, complete: true)
         publish()
     }

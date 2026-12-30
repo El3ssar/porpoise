@@ -175,8 +175,14 @@ public final class ContentIndex: @unchecked Sendable {
         c.offsets = try NameIndex.take(UInt32.self, n + 1, d, &at)
         c.postings = try NameIndex.take(UInt8.self, bytes, d, &at)
         guard c.offsets.first == 0, c.offsets.last.map(Int.init) == bytes else { throw NameIndex.Corrupt.snapshot }
-        for i in 0..<n where c.offsets[i] > c.offsets[i + 1] || (i > 0 && c.keys[i] <= c.keys[i - 1]) { throw NameIndex.Corrupt.snapshot }
-        guard bytes == 0 || c.postings.last! & 0x80 == 0 else { throw NameIndex.Corrupt.snapshot }
+        // Each key has at least one posting. A continuation bit at any list boundary
+        // would make decoding that list consume the next key's first file ID.
+        for i in 0..<n {
+            let end = Int(c.offsets[i + 1])
+            guard end > Int(c.offsets[i]), end <= bytes, c.postings[end - 1] & 0x80 == 0,
+                i == 0 || c.keys[i] > c.keys[i - 1]
+            else { throw NameIndex.Corrupt.snapshot }
+        }
         _ = ids
         return c
     }

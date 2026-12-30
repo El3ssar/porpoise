@@ -15,10 +15,11 @@ extension OneDriveProvider: CloudTransferProvider {
     public func transferSnapshot(_ url: URL) throws -> CloudTransferSnapshot {
         let client = try scoped(url), id = try location(url).itemID
         let file = try client.metadataCache.file(id) ?? CloudAwait.run { try await client.metadata(id) }
+        guard !file.isShortcut else { throw OneDriveError.invalidLocation }
         return CloudTransferSnapshot(item: client.contentSource.remoteItem(file))
     }
     public func transferRepresentation(_ source: URL, destinationAccount: String?) throws -> CloudTransferRepresentation {
-        guard let file = metadata(source) else { throw OneDriveError.notFound }
+        guard let file = metadata(source), !file.isShortcut else { throw OneDriveError.notFound }
         return CloudTransferRepresentation(name: file.name)
     }
     private func transferReceipt(_ file: OneDriveItem, client: OneDriveClient) throws -> CloudTransferReceipt {
@@ -30,7 +31,10 @@ extension OneDriveProvider: CloudTransferProvider {
     public func verifyTransfer(_ receipt: CloudTransferReceipt) throws {
         let client = try scoped(receipt.url), id = try location(receipt.url).itemID
         let fresh = try CloudAwait.run { try await client.metadata(id) }
-        guard let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh))) else {
+        guard !fresh.isShortcut, fresh.driveID == client.driveID, fresh.id == id,
+            fresh.isFolder || (fresh.canDownload && fresh.revision?.isEmpty == false && fresh.quickXorHash?.isEmpty == false && fresh.size != nil),
+            let expected = receipt.snapshot, expected.matches(CloudTransferSnapshot(item: client.contentSource.remoteItem(fresh)))
+        else {
             throw OneDriveError.sourceChanged
         }
     }
@@ -69,7 +73,11 @@ extension OneDriveProvider: CloudTransferProvider {
     public func recoverTransfer(_ operation: UUID, in folder: URL) throws -> CloudTransferReceipt? {
         let client = try scoped(folder)
         guard let record = try client.journal.load(operation) else { return nil }
-        if record.phase == "done", let result = record.result {
+        if record.phase == "done" {
+            guard let result = record.result, !result.isShortcut, result.driveID == client.driveID else { throw OneDriveError.uncertain }
+            if record.kind == "upload" || record.kind == "replace" {
+                guard record.verifiedUpload(result, driveID: client.driveID) else { throw OneDriveError.uncertain }
+            }
             var receipt = try transferReceipt(result, client: client); receipt.sourceRemoved = record.kind == "move"; return receipt
         }
         if ["uncertain", "submitted", "committing"].contains(record.phase) { throw OneDriveError.uncertain }

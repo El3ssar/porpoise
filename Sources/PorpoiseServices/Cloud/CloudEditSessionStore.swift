@@ -123,6 +123,15 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
         metadataOwnership?(sessions.values.map(\.file), metadataOwnershipComplete)
     }
     public func session(_ id: UUID) -> Session? { sessions[id] }
+    func holdPending() throws -> [UUID] {
+        let edits = pending()
+        for var edit in edits where edit.explicitSaveReason == nil {
+            edit.explicitSaveReason = .configurationChanged
+            try update(edit)
+        }
+        return edits.map(\.id)
+    }
+
     public func pending() -> [Session] {
         sessions.values.filter { $0.uploadIntent != nil || dirty($0) }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
@@ -189,14 +198,17 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
             guard let result = saved as? Session else { throw engine.unavailable }
             return result
         }
-        guard var session = sessions[id] else { throw engine.unavailable }
+        guard var session = sessions[id], !automatic || session.explicitSaveReason == nil else { throw engine.unavailable }
         guard saving.insert(id).inserted else { throw CloudJournalError.busy }
         defer { saving.remove(id) }
         do {
             try engine.checkConnection()
             if copyPath == nil { try await engine.validate(session.file) }
+            guard sessions[id]?.explicitSaveReason == session.explicitSaveReason else { throw engine.unavailable }
             let hash = try engine.hash(session.localURL)
-            if hash == session.sentHash, copyPath == nil { session.state = .saved; try update(session); return session }
+            if hash == session.sentHash, copyPath == nil {
+                session.explicitSaveReason = nil; session.state = .saved; try update(session); return session
+            }
             session.uploadOperation = copyPath == nil ? session.uploadOperation ?? UUID() : UUID(); session.state = .saving; try update(session)
             // Retain the exact inode across failed uploads: resumable journals fingerprint their source.
             let upload =
@@ -212,6 +224,11 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
             let uploadHash = try engine.hash(upload)
             session.file = try await engine.publish(
                 upload, file: session.file, operation: session.uploadOperation!, copyPath: copyPath, context: context)
+            if sessions[id]?.explicitSaveReason == session.explicitSaveReason {
+                session.explicitSaveReason = nil
+            } else {
+                session.explicitSaveReason = sessions[id]?.explicitSaveReason
+            }
             session.sentHash = uploadHash; session.uploadOperation = nil; session.conflictURL = nil
             session.state = dirty(session) ? .unsent("New changes are waiting to send.") : .saved
             try update(session)
@@ -224,6 +241,7 @@ public actor CloudEditSessionStore<Engine: CloudEditEngine> {
             } else {
                 session.state = .unsent(error.localizedDescription)
             }
+            session.explicitSaveReason = sessions[id]?.explicitSaveReason
             try update(session); throw error
         }
     }

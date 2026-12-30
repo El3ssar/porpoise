@@ -117,21 +117,36 @@ private func boxChangePage(_ client: BoxClient, cursor: String) async throws -> 
         })
 }
 
+extension BoxConfiguration {
+    func eventURL(_ raw: String, cursor: String) -> URL? {
+        guard var parts = URLComponents(string: raw), let host = parts.host?.lowercased(), parts.user == nil,
+            parts.password == nil, parts.fragment == nil
+        else { return nil }
+        let fixture = parts.scheme == "http" && host == "127.0.0.1" && apiURL.host == host && apiURL.port == parts.port && apiURL.scheme == "http"
+        let secure =
+            parts.scheme == "https" && (parts.port == nil || parts.port == 443)
+            && (host.hasSuffix(".box.net") || host.hasSuffix(".box.com"))
+        guard secure || fixture else { return nil }
+        parts.queryItems = (parts.queryItems ?? []).filter { $0.name != "stream_position" } + [.init(name: "stream_position", value: cursor)]
+        return parts.url
+    }
+}
+
 private func boxLongPoll(_ client: BoxClient, cursor: String) async throws -> CloudChangePoll {
     struct Servers: Decodable {
         struct Server: Decodable { var url: String; var retry_timeout: TimeInterval? }
         var entries: [Server]
     }
     let (data, _) = try await client.send(client.request(client.api("events"), method: "OPTIONS"), idempotent: true)
-    guard let server = try JSONDecoder().decode(Servers.self, from: data).entries.first, var c = URLComponents(string: server.url),
-        c.scheme == "https" || c.scheme == "http", c.user == nil, c.password == nil
-    else { throw BoxError.invalidResponse }
-    c.queryItems = (c.queryItems ?? []).filter { $0.name != "stream_position" } + [.init(name: "stream_position", value: cursor)]
-    guard let url = c.url else { throw BoxError.invalidResponse }
+    guard let server = try JSONDecoder().decode(Servers.self, from: data).entries.first else { throw BoxError.invalidResponse }
+    guard let url = client.configuration.eventURL(server.url, cursor: cursor) else {
+        // Box still documents plaintext channels. Check the authenticated events API periodically instead.
+        return CloudChangePoll(changes: true, backoff: 60)
+    }
     // The realtime server is another host: no bearer goes there.
     var request = URLRequest(url: url)
     request.timeoutInterval = min(client.configuration.longPollTimeout, (server.retry_timeout ?? 600) + 10)
-    let (body, response) = try await client.http.response(request)
+    let (body, response) = try await client.http.withoutRedirects.response(request)
     try BoxClient.check(body, response)
     struct Message: Decodable { var message: String }
     let message = try JSONDecoder().decode(Message.self, from: body).message

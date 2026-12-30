@@ -22,7 +22,12 @@ public struct CloudProviderDescriptor: Sendable {
     }
     public var connectionLimit: String? {
         if canConnectInProduction { return nil }
-        return provider == .dropbox ? "Dropbox requires an app key in Settings." : "\(title) is unavailable in this build."
+        switch provider {
+        case .dropbox: return "Dropbox requires an app key in Settings."
+        case .oneDrive: return "OneDrive requires a client ID in Settings."
+        case .box: return "Box requires a client ID and secret in Settings."
+        case .googleDrive: return "\(title) is unavailable in this build."
+        }
     }
     public func ifReleased<T>(_ factory: () -> T) -> T? {
         guard canConnectInProduction else { return nil }
@@ -48,7 +53,8 @@ public struct CloudProviderDescriptor: Sendable {
         switch provider {
         case .googleDrive: return []
         case .dropbox: return [("dropboxAppKey", "Dropbox app key:")]
-        case .oneDrive, .box: return []
+        case .oneDrive: return [("oneDriveClientID", "OneDrive application (client) ID:")]
+        case .box: return []  // Registration is an atomic pair entered in a secure sheet.
         }
     }
     public func root(_ key: CloudRoot) -> Root { roots.first { $0.key == key } ?? Root(key: key, title: key.title, icon: key.icon, counted: false) }
@@ -63,19 +69,20 @@ public struct CloudProviderDescriptor: Sendable {
         let key = CatalogKey(
             store: ObjectIdentifier(Settings.store), dropbox: Settings.store.string(forKey: "dropboxAppKey"),
             oneDrive: Settings.store.string(forKey: "oneDriveClientID"), box: Settings.store.string(forKey: "boxClientID"),
-            testing: Settings.isTesting)
-        return catalogLock.withLock {
-            if let cachedCatalog, cachedCatalog.key == key { return cachedCatalog.catalog }
-            let catalog = catalog(dropbox: .selected(), oneDrive: .selected())
-            cachedCatalog = (key, catalog)
-            return catalog
-        }
+            boxRevision: BoxApplicationSecret.revision, testing: Settings.isTesting)
+        let previous = catalogLock.withLock { cachedCatalog }
+        if let previous, previous.key == key { return previous.catalog }
+        // Never hold the catalog lock during a Keychain call. Only cache availability.
+        let catalog = catalog(dropbox: .selected(), oneDrive: .selected(), box: .selected())
+        catalogLock.withLock { cachedCatalog = (key, catalog) }
+        return catalog
     }
     private struct CatalogKey: Equatable {
         var store: ObjectIdentifier
         var dropbox: String?
         var oneDrive: String?
         var box: String?
+        var boxRevision: UInt64
         var testing: Bool
     }
     private static let catalogLock = NSLock()
@@ -88,7 +95,7 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .googleDrive, title: "Google Drive", brand: "google-drive", scheme: "gdrive", available: true,
                 signInInstructions:
-                    "Sign in to Google and allow Porpoise to see your Drive files. Then come back here. Nothing is typed into Porpoise.",
+                    "Review access to your Google profile, email and all Drive files in the browser. Return here after signing in.",
                 roots: [
                     .init(key: .myDrive, title: "My Drive", icon: "folder-cloud", counted: false),
                     .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),
@@ -100,7 +107,7 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .dropbox, title: "Dropbox", brand: "dropbox", scheme: "dropbox", available: configuration.isConfigured,
                 signInInstructions:
-                    "Sign in to Dropbox and allow Porpoise to access your files. Then come back here. Nothing is typed into Porpoise.",
+                    "Sign in to Dropbox in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files throughout Dropbox.",
                 roots: [
                     .init(key: .myDrive, title: "Files", icon: "folder-cloud", counted: false),
                     .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),
@@ -112,18 +119,15 @@ public struct CloudProviderDescriptor: Sendable {
             .init(
                 provider: .oneDrive, title: "OneDrive", brand: "onedrive", scheme: "onedrive", available: oneDrive.isConfigured,
                 signInInstructions:
-                    "Sign in to Microsoft and allow Porpoise to access your OneDrive files. Then come back here. Nothing is typed into Porpoise.",
-                roots: [
-                    .init(key: .myDrive, title: "My files", icon: "folder-cloud", counted: false),
-                    .init(key: .sharedWithMe, title: "Shared with me", icon: "folder-publicshare", counted: false),
-                ],
+                    "Sign in to Microsoft in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files in your OneDrive.",
+                roots: [.init(key: .myDrive, title: "My files", icon: "folder-cloud", counted: false)],
                 homeURL: URL(string: "https://onedrive.live.com")!, accountQuery: nil, supportsTrashUndo: false,
-                linkHosts: ["1drv.ms", "onedrive.live.com"], storageURL: URL(string: "https://onedrive.live.com/?v=managestorage"),
-                sharedListPath: "/collection:shared"),
+                linkHosts: ["1drv.ms", "onedrive.live.com"], storageURL: URL(string: "https://onedrive.live.com/?v=managestorage")),
             // Items shared with the person are in All Files once accepted: Box has no separate list of them.
             .init(
                 provider: .box, title: "Box", brand: "box", scheme: "box", available: box.isConfigured,
-                signInInstructions: "Sign in to Box and allow Porpoise to access your files. Then come back here. Nothing is typed into Porpoise.",
+                signInInstructions:
+                    "Sign in to Box in your browser. Porpoise uses your profile to identify your account and can read, create, edit and delete files in Box.",
                 roots: [.init(key: .myDrive, title: "All Files", icon: "folder-cloud", counted: false)],
                 homeURL: URL(string: "https://app.box.com/folder/0")!, accountQuery: nil, supportsTrashUndo: true,
                 linkHosts: ["app.box.com", "box.com", "www.box.com"], storageURL: URL(string: "https://app.box.com/account")),
@@ -144,8 +148,7 @@ public struct CloudProviderDescriptor: Sendable {
 extension CloudProvider {
     var qualifiedForProduction: Bool {
         switch self {
-        case .googleDrive, .dropbox: return true
-        case .box, .oneDrive: return false
+        case .googleDrive, .dropbox, .oneDrive, .box: return true
         }
     }
     public var descriptor: CloudProviderDescriptor { CloudProviderDescriptor.catalog.first { $0.provider == self }! }

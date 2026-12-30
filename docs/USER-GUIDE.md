@@ -45,8 +45,8 @@
   with imported SSH hosts, jump hosts and key-file settings. Passwords and S3 secret keys stay in the Keychain.
 - **Cloud accounts:** browse **Google Drive (preview)** and **Dropbox**, copy files in and out, preview and open
   them, keep offline copies, and save edits back with conflict review. Google has not verified Drive access. Sign-in may show a warning or be unavailable; Dropbox's development app has a linked-account limit.
-  **S3-compatible storage** supports bucket/prefix browsing and resumable multipart uploads. OneDrive and Box are
-  implemented but unavailable in public builds until their app registrations are configured.
+  **S3-compatible storage** supports bucket/prefix browsing and resumable multipart uploads. To use your own [OneDrive](onedrive/SETUP.md) or [Box](box/SETUP.md) registration,
+  open **Settings → Accounts & Servers → Show Sign-in Configuration**.
 - **Accessibility:** VoiceOver reads and drives the file view, Places, tabs, the path bar and the app library; toolbar
   buttons are reachable with Tab under Full Keyboard Access; Reduce Motion and Increase Contrast are respected.
 

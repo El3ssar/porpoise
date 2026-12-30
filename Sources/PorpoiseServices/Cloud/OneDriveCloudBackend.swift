@@ -9,6 +9,11 @@ public final class OneDriveCloudBackend: CloudBackend {
     private var fetchingQuota: Set<UUID> = []
     private var quotaRefresh: CloudQuotaRefresh?
     private var providers: [UUID: OneDriveProvider] = [:]
+    private var foreground = false
+    private var removing: Set<UUID> = []
+    private var paused: Set<UUID> = []
+    private var holding: Set<UUID> = []
+    private var monitor: Task<Void, Never>?
     /// Folders above a location being read once (by account, drive and item), so drawing doesn't ask again.
     private var ancestorFetches: Set<String> = []
     @MainActor public init(store: OneDriveAccountStore) {
@@ -16,23 +21,78 @@ public final class OneDriveCloudBackend: CloudBackend {
         quotaRefresh = CloudQuotaRefresh { [weak self] in self?.refreshQuotas() }
         store.onChange = { [weak self] in self?.install() }
         install()
+        // Reconcile changes made outside Settings as well. Each client also checks eligibility at request time.
+        monitor = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+                self?.reconcileSettings()
+            }
+        }
     }
+    deinit { monitor?.cancel() }
+
+    @MainActor private func reconcileSettings() {
+        for account in store.accounts where !holding.contains(account.id) && !removing.contains(account.id) {
+            guard let client = store.client(for: account.id) else { continue }
+            if store.needsHold(account.id) || paused.contains(account.id) == client.eligible() {
+                install()
+                return
+            }
+        }
+    }
+
+    @MainActor private func pause(_ client: OneDriveClient) {
+        let id = client.accountID
+        guard !paused.contains(id), holding.insert(id).inserted else { return }
+        store.setHold(id, true)
+        let provider = providers.removeValue(forKey: id)
+        provider?.setActive(false)
+        if provider != nil { RemoteFS.registerCloud(nil, for: OneDriveLocation(accountID: id).url) }
+        quotas[id] = nil
+        let owner = provider ?? OneDriveProvider(client: client)
+        CloudEditing.shared.hold(client.edits, additional: { try await owner.sharedEditClients().map(\.edits) }) { [weak self] success in
+            guard let self else { return }
+            self.holding.remove(id)
+            guard success, self.store.client(for: id) === client else { return }
+            self.store.setHold(id, false)
+            self.paused.insert(id)
+            if client.eligible() { self.install() }
+        }
+    }
+
     private func install() {
         MainActor.assumeIsolated {
+            let live = Set(store.accounts.map(\.id))
+            paused.formIntersection(live)
+            let registered = store.accounts.filter { account in
+                if removing.contains(account.id) { return true }
+                guard let client = store.client(for: account.id), !holding.contains(account.id) else { return false }
+                guard client.eligible(), !store.needsHold(account.id) else { pause(client); return false }
+                paused.remove(account.id)
+                return true
+            }
             reconcileCloudProviders(
-                store.accounts, id: \.id, installedIDs: Array(providers.keys),
+                registered, id: \.id, installedIDs: Array(providers.keys),
                 client: store.client(for:), currentClient: { providers[$0]?.client },
                 remove: { id in
                     RemoteFS.registerCloud(nil, for: OneDriveLocation(accountID: id).url); providers[id] = nil; quotas[id] = nil
                 },
                 install: { account, client in
+                    providers[account.id]?.setActive(false)
                     let provider = OneDriveProvider(client: client); providers[account.id] = provider
                     RemoteFS.registerCloud(provider, for: OneDriveLocation(accountID: account.id).url)
                     CloudEditing.shared.restore(client)
+                    Task { @MainActor [weak self] in
+                        guard let shared = try? await provider.sharedEditClients(),
+                            self?.providers[account.id] === provider, client.eligible()
+                        else { return }
+                        for drive in shared { CloudEditing.shared.restore(drive) }
+                    }
                     fetchQuota(account.id)
-                    client.onFreshness = { [weak self] in
-                        Task { @MainActor in
-                            guard let self else { return }
+                    if foreground { provider.setActive(true) }
+                    client.onFreshness = { [weak self, weak client] in
+                        Task { @MainActor [weak client] in
+                            guard let self, let client, self.providers[account.id]?.client === client else { return }
                             NotificationCenter.default.post(name: CloudAccounts.remoteChanged, object: self.key(account))
                         }
                     }
@@ -44,7 +104,10 @@ public final class OneDriveCloudBackend: CloudBackend {
     private func key(_ account: OneDriveAccount) -> String { "onedrive:" + account.id.uuidString.lowercased() + ":" + account.driveID }
     private func account(_ key: String) -> OneDriveAccount? { MainActor.assumeIsolated { store.accounts.first { self.key($0) == key } } }
     private func provider(_ url: URL) -> OneDriveProvider? {
-        guard let location = OneDriveLocation(url: url) else { return nil }; return providers[location.accountID]
+        guard let location = OneDriveLocation(url: url), !location.itemID.hasPrefix("collection:"),
+            !removing.contains(location.accountID), let provider = providers[location.accountID], provider.client.eligible()
+        else { return nil }
+        return provider
     }
     public var accounts: [CloudAccount] {
         MainActor.assumeIsolated {
@@ -52,7 +115,7 @@ public final class OneDriveCloudBackend: CloudBackend {
                 CloudAccount(
                     id: key(account), provider: .oneDrive, email: account.email, displayName: account.displayName,
                     quotaUsed: quotas[account.id]?.used, quotaTotal: quotas[account.id]?.total, sharedDriveCount: 0,
-                    status: store.status[account.id] ?? .ok)
+                    status: providers[account.id] == nil ? .signInNeeded : (store.status[account.id] ?? .ok))
             }
         }
     }
@@ -68,7 +131,8 @@ public final class OneDriveCloudBackend: CloudBackend {
             guard let self else { return }
             do {
                 let account = try await store.connect(expected: expected, openBrowser: { openBrowser($0) }); install()
-                setActive(true); done(.success(accounts.first { $0.id == self.key(account) }!))
+                guard let connected = accounts.first(where: { $0.id == self.key(account) }) else { throw OneDriveError.reconnect }
+                setActive(true); done(.success(connected))
             } catch {
                 done(.failure(.from(error) { id in self.accountKey(id).flatMap { key in self.accounts.first { $0.id == key } } }))
             }
@@ -84,16 +148,21 @@ public final class OneDriveCloudBackend: CloudBackend {
     public func remove(_ id: String, done: @escaping (Error?) -> Void) {
         guard let account = account(id) else { done(nil); return }
         Task { @MainActor in
+            guard !holding.contains(account.id), removing.insert(account.id).inserted else { done(CloudJournalError.busy); return }
+            defer { removing.remove(account.id) }
+            let current = providers[account.id]
             do {
-                // Nothing may still write into the account's folder while it is removed.
-                await providers[account.id]?.stopFeeds()
+                await current?.stopFeeds()
                 try await store.disconnect(account.id); install(); done(nil)
-            } catch { done(error) }
+            } catch {
+                if foreground, let current, providers[account.id] === current, current.client.eligible() { current.setActive(true) }
+                done(error)
+            }
         }
     }
     public func url(_ id: String, root: CloudRoot) -> URL {
-        guard let account = account(id) else { return URL(string: "cloud-disconnected:///")! }
-        return OneDriveLocation(accountID: account.id, itemID: root == .sharedWithMe ? "collection:shared" : "", driveID: account.driveID).url
+        guard root == .myDrive, let account = account(id) else { return URL(string: "cloud-disconnected:///")! }
+        return OneDriveLocation(accountID: account.id, driveID: account.driveID).url
     }
     public func accountID(for url: URL) -> String? {
         guard let location = OneDriveLocation(url: url) else { return nil }
@@ -105,8 +174,8 @@ public final class OneDriveCloudBackend: CloudBackend {
     }
     public func permissions(for url: URL) -> CloudPermissions? {
         guard let location = OneDriveLocation(url: url), provider(url) != nil else { return nil }
-        if location.itemID.hasPrefix("collection:") { return CloudPermissions(collection: .sharedWithMe) }
         let file = provider(url)?.metadata(url)
+        if let file, file.isShortcut { return CloudPermissions(canCopy: false, name: file.name) }
         return CloudPermissions(
             canAddChildren: location.itemID.isEmpty || file?.isFolder == true, canRename: file != nil && file?.isRoot == false,
             canTrash: file != nil && file?.isRoot == false, canMove: file != nil && file?.isRoot == false, canCopy: true, name: file?.name)
@@ -155,10 +224,12 @@ public final class OneDriveCloudBackend: CloudBackend {
     public func resolveLink(_ text: String, done: @escaping (CloudLinkResult) -> Void) {
         guard CloudProviderDescriptor.linkProvider(text)?.provider == .oneDrive, let link = URL(string: text.trimmingCharacters(in: .whitespaces))
         else { done(.notALink); return }
-        let clients = MainActor.assumeIsolated { store.accounts.compactMap { store.client(for: $0.id) } }
+        let clients = MainActor.assumeIsolated { store.accounts.compactMap { providers[$0.id]?.client } }
         Task { @MainActor [weak self] in
             for client in clients {
-                guard let item = try? await client.sharedLink(link), let provider = self?.providers[client.accountID] else { continue }
+                guard client.eligible(), let item = try? await client.sharedLink(link), !item.isShortcut,
+                    let provider = self?.providers[client.accountID], provider.client === client, client.eligible()
+                else { continue }
                 provider.drive(item.driveID).metadataCache.remember([item])
                 let url = provider.item(item, client: client).url
                 done(item.isFolder ? .folder(url) : .file(url))
@@ -196,8 +267,11 @@ public final class OneDriveCloudBackend: CloudBackend {
         wanted.forEach { ancestorFetches.insert(key + $0) }
         Task { @MainActor [weak self] in
             for id in wanted { _ = try? await client.metadata(id) }
-            guard let self, let onedrive = store.accounts.first(where: { $0.id == account }) else { return }
+            guard let self else { return }
             wanted.forEach { self.ancestorFetches.remove(key + $0) }
+            guard let onedrive = store.accounts.first(where: { $0.id == account }), providers[account]?.drive(client.driveID) === client else {
+                return
+            }
             NotificationCenter.default.post(name: CloudAccounts.remoteChanged, object: self.key(onedrive))
         }
     }
@@ -219,10 +293,10 @@ public final class OneDriveCloudBackend: CloudBackend {
     }
     @MainActor private func refreshQuotas() { for account in store.accounts { fetchQuota(account.id) } }
     @MainActor private func fetchQuota(_ id: UUID) {
-        guard let client = store.client(for: id), fetchingQuota.insert(id).inserted else { return }
+        guard !removing.contains(id), let client = providers[id]?.client, client.eligible(), fetchingQuota.insert(id).inserted else { return }
         Task { @MainActor [weak self] in
             defer { self?.fetchingQuota.remove(id) }
-            guard let value = try? await client.quota(), self?.store.client(for: id) === client else { return }
+            guard let value = try? await client.quota(), self?.providers[id]?.client === client, client.eligible() else { return }
             self?.quotas[id] = value; self?.onChange?()
         }
     }
@@ -230,13 +304,14 @@ public final class OneDriveCloudBackend: CloudBackend {
         MainActor.assumeIsolated {
             for account in store.accounts where id == nil || key(account) == id { fetchQuota(account.id) }
         }
-        for (uuid, provider) in providers where id == nil || account(id!)?.id == uuid {
+        for (uuid, provider) in providers where !removing.contains(uuid) && (id == nil || account(id!)?.id == uuid) {
             Task { try? await provider.checkForChanges() }
         }
     }
     public func setActive(_ active: Bool) {
-        MainActor.assumeIsolated { quotaRefresh?.setActive(active) }
-        providers.values.forEach { $0.setActive(active) }
+        foreground = active
+        MainActor.assumeIsolated { quotaRefresh?.setActive(active && !providers.isEmpty) }
+        for (id, provider) in providers where !removing.contains(id) { provider.setActive(active) }
     }
     private func changed(_ url: URL) { NotificationCenter.default.post(name: CloudAccounts.remoteChanged, object: accountID(for: url)) }
     /// OneDrive's error as the message bar says it after "Couldn’t rename “Q3”.", as Drive's and Dropbox's are.

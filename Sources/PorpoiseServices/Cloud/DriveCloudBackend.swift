@@ -132,11 +132,15 @@ public final class DriveCloudBackend: CloudBackend {
 
     public func remove(_ id: String, done: @escaping (Error?) -> Void) {
         guard let a = account(id) else { done(nil); return }
-        try? FileManager.default.removeItem(at: avatarFile(id))
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
             var failure: Error?
-            do { try await self?.store.disconnect(a) } catch { failure = error }
-            self?.details[a.id] = nil
+            do { try await store.disconnect(a) } catch { failure = error }
+            if store.client(for: a.id) == nil {
+                details[a.id] = nil
+                do { try FileManager.default.removeItem(at: avatarFile(Self.key(a.id))) } catch let error as CocoaError
+                    where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+                {} catch { failure = error }
+            }
             done(failure)
         }
     }
@@ -282,17 +286,19 @@ public final class DriveCloudBackend: CloudBackend {
 
     /// The cached picture, else downloaded once (https only) and kept.
     public func avatar(_ id: String, done: @escaping (Data?) -> Void) {
-        if let d = try? Data(contentsOf: avatarFile(id)) { done(d); return }
-        guard let photo = account(id)?.photoURL, photo.scheme == "https" else { done(nil); return }
-        let file = avatarFile(id), folder = avatarFolder
-        URLSession.shared.dataTask(with: photo) { data, response, _ in
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            let picture = ok ? data : nil
-            if let picture {
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try? picture.write(to: file)
-            }
-            DispatchQueue.main.async { done(picture) }
-        }.resume()
+        guard let a = account(id), let client = MainActor.assumeIsolated({ store.client(for: a.id) }) else { done(nil); return }
+        let file = avatarFile(Self.key(a.id))
+        if let d = try? Data(contentsOf: file) { done(d); return }
+        guard let photo = a.photoURL, photo.scheme == "https" else { done(nil); return }
+        Task { @MainActor [weak self] in
+            // Use the ephemeral cloud transport. Serialize publication with removal so a
+            // response from a disconnected or replaced client cannot restore its cache.
+            guard let (picture, response) = try? await client.http.transport.withoutRedirects.response(URLRequest(url: photo)),
+                response.statusCode == 200, let self, self.store.client(for: a.id) === client
+            else { done(nil); return }
+            try? FileManager.default.createDirectory(at: self.avatarFolder, withIntermediateDirectories: true)
+            try? picture.write(to: file, options: .atomic)
+            done(picture)
+        }
     }
 }

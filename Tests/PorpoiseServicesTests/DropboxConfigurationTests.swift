@@ -6,6 +6,20 @@ import Testing
 @testable import PorpoiseServices
 
 struct DropboxConfigurationTests {
+    @Test func authorizationRequestsOnlyScopesUsedByTheFileManager() throws {
+        let transaction = try DropboxOAuthTransaction(
+            configuration: DropboxConfiguration(appKey: "test-key"),
+            redirectURL: #require(URL(string: "http://127.0.0.1:61843/oauth/callback")))
+        let parameters = try #require(URLComponents(url: transaction.authorizationURL, resolvingAgainstBaseURL: false)?.queryItems)
+        let scopes = parameters.filter { $0.name == "scope" }
+        #expect(scopes.count == 1)
+        let value = try #require(scopes.first?.value)
+        #expect(
+            Set(value.split(separator: " ")) == [
+                "account_info.read", "files.metadata.read", "files.content.read", "files.content.write", "sharing.read",
+            ])
+    }
+
     @Test func keyPrecedenceEmptyValuesAndDescriptorAvailability() throws {
         let scratch = try Scratch()
         let directory = scratch.url.appendingPathComponent("Configuration.bundle")

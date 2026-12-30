@@ -13,8 +13,9 @@ public struct SearchSpec: @unchecked Sendable {
 
     public func nameMatches(_ name: String) -> Bool {
         let folded = IndexQuery.fold(name)
+        // Literal terms ignore accents. Regexes, like the name index, see the original spelling.
         return query.terms.allSatisfy { folded.contains($0) }
-            && (query.regex.map { $0.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)) != nil } ?? true)
+            && (query.regex.map { $0.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil } ?? true)
     }
 
     public func metadataMatches(path: String, isDirectory: Bool, size: Int64, modified: Date?) -> Bool {

@@ -3,7 +3,7 @@ import Foundation
 public enum DriveError: LocalizedError, Equatable {
     case configuration, reconnect, permissionDenied, notFound, quota, invalidResponse, invalidLocation
     case oauthCancelled, oauthState, oauthTimeout, shortcutCycle, readOnly, unsupportedExport
-    case needsWriteAccess, rateLimited, offline, exportTooLarge
+    case needsWriteAccess, rateLimited, offline, exportTooLarge, removalIncomplete
     case http(Int), keychain(Int32)
 
     public var errorDescription: String? {
@@ -13,6 +13,7 @@ public enum DriveError: LocalizedError, Equatable {
         case .offline: return "Google Drive is offline. Your originals have been kept."
         case .exportTooLarge: return "This Google document is too large to export. Open it in your browser."
         case .configuration: return "Google Drive sign-in isn’t configured in this build of Porpoise."
+        case .removalIncomplete: return "Google Drive account removal didn’t finish. Retry removing this account before connecting it again."
         case .reconnect: return "Your Google Drive session expired or was revoked. Reconnect this account."
         case .permissionDenied: return "Google Drive denied access. Check the item's sharing and download permissions."
         case .notFound: return "This Drive item is unavailable or you no longer have access."

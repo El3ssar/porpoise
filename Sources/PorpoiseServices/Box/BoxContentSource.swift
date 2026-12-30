@@ -66,26 +66,46 @@ public final class BoxContentSource: CloudContentSource, @unchecked Sendable {
         _ item: CloudRemoteItem, to partial: URL, checkpoint: @escaping @Sendable () async throws -> Void,
         progress: @escaping @Sendable (Int64, Int64?) -> Void
     ) async throws {
-        guard let client, item.ref.account == accountID else { throw CloudContentError.unsupported }
+        guard let client, item.ref.account == accountID, !item.isFolder, item.canDownload, !item.ref.item.isEmpty else {
+            throw CloudContentError.unsupported
+        }
+        try client.requireRegistration()
         let fresh = try await client.metadata(item.ref.item, kind: .file)
-        guard fresh.revision == item.revision else { throw CloudContentError.changed }
+        guard fresh.canDownload, fresh.revision == item.revision, fresh.size == item.size,
+            fresh.sha1.map(CloudChecksum.sha1) == item.checksum
+        else { throw CloudContentError.changed }
         let sidecar = CloudOperationSidecar(
             partial: partial, account: accountID, legacy: partial.appendingPathExtension("box-operation"), item: item)
-        if try await CloudStagedDownload.reuseVerified(item, partial: partial, refresh: { self.remoteItem(try await client.metadata(fresh.id)) }) {
-            try sidecar.remove(); progress(item.size ?? 0, item.size); return
+        if try await CloudStagedDownload.reuseVerified(
+            item, sidecar: sidecar, changed: BoxError.sourceChanged, refresh: { self.remoteItem(try await client.metadata(fresh.id, kind: .file)) })
+        {
+            progress(item.size ?? 0, item.size); return
         }
         let operation = try sidecar.operation()
-        let staging = try await client.download(fresh, operationID: operation, context: .init(checkpoint: checkpoint, progress: { progress($0, $1) }))
-        try await checkpoint()
-        let fm = FileManager.default
-        if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }
-        // Moved, not copied: a verified .part left in the journal's Downloads kept every offline copy's bytes twice.
-        do { try fm.moveItem(at: staging, to: partial) } catch { try cloudClone(staging, to: partial); try fm.removeItem(at: staging) }
-        try sidecar.remove()
+        let staging: URL
+        do {
+            staging = try await client.download(fresh, operationID: operation, context: .init(checkpoint: checkpoint, progress: { progress($0, $1) }))
+            try await checkpoint()
+        } catch {
+            // A completed but unverified response must not be replayed as a resumed transfer.
+            if !(error is CancellationError), !CloudStagedDownload.canResume(operation, journal: client.journal, total: item.size, after: error) {
+                try? discard(sidecar, client: client, expected: operation)
+            }
+            throw error
+        }
+        try client.requireRegistration()
+        try CloudStagedDownload.publish(
+            staging, operation: operation, sidecar: sidecar, journal: client.journal, changed: BoxError.sourceChanged
+        ) { $0.kind == "download" && $0.path == item.ref.item }
     }
     public func discardPartial(at partial: URL) async throws {
         let sidecar = CloudOperationSidecar(partial: partial, account: accountID, legacy: partial.appendingPathExtension("box-operation"))
-        guard let id = try sidecar.existing(), let client else { return }
+        guard let client else { return }
+        try discard(sidecar, client: client, expected: nil)
+    }
+
+    private func discard(_ sidecar: CloudOperationSidecar, client: BoxClient, expected: UUID?) throws {
+        guard let id = try sidecar.existing(), expected == nil || id == expected else { return }
         try client.journal.claim(id); defer { client.journal.release(id) }
         if var record = try client.journal.load(id) {
             let owned = client.journal.partial(id)
@@ -95,7 +115,7 @@ public final class BoxContentSource: CloudContentSource, @unchecked Sendable {
             }
             record.phase = "cancelled"; try client.journal.save(record)
         }
-        try sidecar.remove()
+        try sidecar.remove(expected: id)
     }
 }
 

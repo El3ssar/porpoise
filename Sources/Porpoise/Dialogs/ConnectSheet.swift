@@ -48,9 +48,18 @@ final class ConnectSheet: SecondaryWindowController {
     private(set) var page: Page = .pick
     private weak var parentWindow: NSWindow?
     private let open: (URL) -> Void
-    private var cancelSignIn: (() -> Void)?
-    /// The browser address of the sign-in in progress ("Open Again").
-    private var signInURL: URL?
+    typealias Connect =
+        @MainActor (
+            CloudProvider, @escaping (URL) -> Void, @escaping (Result<CloudAccount, CloudConnectError>) -> Void
+        ) -> () -> Void
+    private let connect: Connect
+    private let launchBrowser: @MainActor (URL) -> Void
+    private final class SignIn {
+        var cancel: (() -> Void)?
+        var url: URL?
+    }
+    private var signIn: SignIn?
+    private weak var againButton: NSButton?
 
     /// Shows the sheet on `window`; `open` navigates the window (to My Drive, or a server).
     @discardableResult
@@ -68,8 +77,10 @@ final class ConnectSheet: SecondaryWindowController {
         return s
     }
 
-    init(open: @escaping (URL) -> Void) {
+    init(open: @escaping (URL) -> Void, connect: Connect? = nil, launchBrowser: (@MainActor (URL) -> Void)? = nil) {
         self.open = open
+        self.connect = connect ?? CloudAccounts.shared.connect
+        self.launchBrowser = launchBrowser ?? Self.openBrowser
         let w =
             DesignStyle.current != nil
             ? EntryPanel(title: "Connect")
@@ -84,6 +95,7 @@ final class ConnectSheet: SecondaryWindowController {
     // MARK: Pages
 
     func show(_ p: Page) {
+        cancelCurrentSignIn()
         page = p
         let content: NSView
         switch p {
@@ -135,19 +147,21 @@ final class ConnectSheet: SecondaryWindowController {
         let sub = Self.secondary("Add a cloud account or a server. It appears in the sidebar.")
         if designed { sub.font = Tokens.font(.body) }
         // Only what can be added now gets a tile; the rest are named on one quiet line under them.
+        let catalog = CloudProviderDescriptor.catalog
         let cloud = NSStackView(
-            views: CloudProvider.allCases.filter { $0.descriptor.canConnectInProduction }.map { p in
+            views: catalog.filter(\.canConnectInProduction).map { descriptor in
+                let provider = descriptor.provider
                 let t = ConnectTile(
-                    title: p.title, image: BrandMarks.image(p.brand, size: 30), available: p.descriptor.canConnectInProduction, horizontal: designed)
-                t.identifier = NSUserInterfaceItemIdentifier("tile-" + p.rawValue)
-                t.onClick = { [weak self] in self?.startCloud(p) }
+                    title: descriptor.title, image: BrandMarks.image(descriptor.brand, size: 30), available: true, horizontal: designed)
+                t.identifier = NSUserInterfaceItemIdentifier("tile-" + provider.rawValue)
+                t.onClick = { [weak self] in self?.startCloud(provider) }
                 return t
             })
         cloud.spacing = ConnectTile.spacing
-        var limits = ["Box is unavailable in this build.", "OneDrive is unavailable in this build."]
-        if !CloudProvider.dropbox.descriptor.canConnectInProduction {
-            limits.append("Dropbox requires an app key in Settings.")
-        }
+        let limits =
+            [
+                "Google Drive uses your email and profile to identify your account. Connecting lets Porpoise read, create, edit and delete files across your Drive."
+            ] + catalog.compactMap(\.connectionLimit)
         let cloudLimits = limits.map(Self.secondary)
         let serverLimits = [
             "macOS mounts SMB, NFS and WebDAV shares. Reconnect a missing share before copying.",
@@ -171,7 +185,10 @@ final class ConnectSheet: SecondaryWindowController {
         cancel.keyEquivalent = "\u{1b}"
         let stack = NSStackView()
         stack.orientation = .vertical
-        for v in [title, sub, Self.caption("CLOUD ACCOUNTS"), cloud] as [NSView] { stack.addArrangedSubview(v) }
+        let accountHeading = Self.row([Self.caption("CLOUD ACCOUNTS"), Self.linkButton("Privacy Policy", self, #selector(openPrivacyPolicy))])
+        // The caption and borderless link draw beyond their AppKit alignment rectangles.
+        accountHeading.edgeInsets = NSEdgeInsets(top: 0, left: Tokens.Space.xxs, bottom: 0, right: Tokens.Space.xs)
+        for v in [title, sub, accountHeading, cloud] as [NSView] { stack.addArrangedSubview(v) }
         for label in cloudLimits { stack.addArrangedSubview(label) }
         stack.addArrangedSubview(Self.caption("SERVERS"))
         stack.addArrangedSubview(servers)
@@ -242,6 +259,8 @@ final class ConnectSheet: SecondaryWindowController {
         info.alignment = .top
         info.spacing = Tokens.Space.m
         let again = Self.linkButton("Browser didn’t open? Open Again", self, #selector(openAgain(_:)))
+        again.isEnabled = false
+        againButton = again
         let cancel = Self.button("Cancel", self, #selector(cancelWaiting(_:)))
         cancel.keyEquivalent = "\u{1b}"
         let stack = NSStackView(views: [title, info, Self.row([again, NSView(), cancel])])
@@ -386,18 +405,26 @@ final class ConnectSheet: SecondaryWindowController {
 
     // MARK: Cloud sign-in
 
+    @objc private func openPrivacyPolicy() {
+        NSWorkspace.shared.open(URL(string: "https://porpoise.dev/privacy/")!)
+    }
+
     private func startCloud(_ provider: CloudProvider) {
         guard provider.descriptor.canConnectInProduction else { show(.pick); return }
         show(.waiting(provider))
-        cancelSignIn = CloudAccounts.shared.connect(
+        let attempt = SignIn()
+        signIn = attempt
+        attempt.cancel = connect(
             provider,
-            openBrowser: { [weak self] url in
-                self?.signInURL = url
-                Self.openBrowser(url)
+            { [weak self, weak attempt] url in
+                guard let self, let attempt, self.signIn === attempt else { return }
+                attempt.url = url
+                self.againButton?.isEnabled = true
+                self.launchBrowser(url)
             },
-            done: { [weak self] result in
-                guard let self, case .waiting = self.page else { return }
-                self.cancelSignIn = nil
+            { [weak self, weak attempt] result in
+                guard let self, let attempt, self.signIn === attempt else { return }
+                self.signIn = nil
                 // Signed in in the browser: back to Porpoise, where the sheet shows the account.
                 if case .success = result { NSApp.activate() }
                 if case .failure(.alreadyConnected) = result { NSApp.activate() }
@@ -412,14 +439,17 @@ final class ConnectSheet: SecondaryWindowController {
     }
 
     @objc private func openAgain(_ sender: Any?) {
-        if let u = signInURL { Self.openBrowser(u) }
+        if let url = signIn?.url { launchBrowser(url) }
     }
 
-    @objc private func cancelWaiting(_ sender: Any?) {
-        cancelSignIn?()
-        cancelSignIn = nil
-        show(.pick)
+    private func cancelCurrentSignIn() {
+        // A provider can call back during cancellation or after another attempt has started.
+        let current = signIn
+        signIn = nil
+        current?.cancel?()
     }
+
+    @objc private func cancelWaiting(_ sender: Any?) { show(.pick) }
 
     @objc private func retry(_ sender: Any?) {
         if case .failed(let p, _) = page { startCloud(p) }
@@ -452,13 +482,10 @@ final class ConnectSheet: SecondaryWindowController {
         }
     }
 
-    @objc func close(_ sender: Any?) {
-        cancelSignIn?()
-        cancelSignIn = nil
-        finish()
-    }
+    @objc func close(_ sender: Any?) { finish() }
 
     private func finish() {
+        cancelCurrentSignIn()
         guard let sheet = window else { return }
         if let parent = sheet.sheetParent { parent.endSheet(sheet) } else { sheet.orderOut(nil) }
         if Self.current === self { Self.current = nil }
@@ -553,6 +580,7 @@ final class ConnectTile: NSControl {
         heightAnchor.constraint(equalToConstant: Self.size.height).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         toolTip = available ? nil : "\(title) is coming in a later version."
+        setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(available ? title : "\(title), coming soon")
         setAccessibilityEnabled(available)

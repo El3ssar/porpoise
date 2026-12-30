@@ -138,10 +138,23 @@ public final class S3Client: @unchecked Sendable {
                 guard let decoded = key.replacingOccurrences(of: "+", with: " ").removingPercentEncoding else { throw S3Error.invalidResponse }
                 return decoded
             }
-            result += try xml.objects.map { object in
-                var object = object; object.key = try decoded(object.key); return object
-            }.filter { $0.key != prefix }
-            result += try xml.prefixes.map { S3Object(key: try decoded($0)) }
+            // S3 prefixes are byte-exact. Swift String equality can conflate distinct Unicode keys.
+            let prefixLength = prefix.utf8.count
+            for var object in xml.objects {
+                object.key = try decoded(object.key)
+                guard object.key.utf8.starts(with: prefix.utf8) else { throw S3Error.invalidResponse }
+                let tail = object.key.utf8.dropFirst(prefixLength)
+                if tail.isEmpty { continue }  // The folder's own marker.
+                guard recursive || !tail.contains(0x2F) else { throw S3Error.invalidResponse }
+                result.append(object)
+            }
+            for raw in xml.prefixes {
+                let key = try decoded(raw)
+                let tail = key.utf8.dropFirst(prefixLength)
+                guard !recursive, key.utf8.starts(with: prefix.utf8), tail.last == 0x2F, !tail.dropLast().contains(0x2F)
+                else { throw S3Error.invalidResponse }
+                result.append(S3Object(key: key))
+            }
             if truncated == "true" {
                 guard let next = xml.first("NextContinuationToken"), !next.isEmpty else { throw S3Error.invalidResponse }; return next
             }
@@ -159,6 +172,14 @@ public final class S3Client: @unchecked Sendable {
     func exists(_ key: String) async throws -> Bool {
         do { _ = try await head(key); return true } catch S3Error.service(404, _) { return false }
     }
+    /// One visible name may be backed by a file, an explicit marker, or only descendants.
+    func targetOccupied(_ key: String, allowingFile: Bool = false, allowingChildren: Bool = false) async throws -> Bool {
+        let marker = key.hasSuffix("/") ? key : key + "/"
+        if !allowingFile, try await exists(String(marker.dropLast())) { return true }
+        if try await exists(marker) { return true }
+        if allowingChildren { return false }
+        return try await !list(prefix: marker).isEmpty
+    }
     func copy(_ object: S3Object, to key: String, replacing revision: String? = nil, context: CloudTransferContext = .init()) async throws {
         try await context.checkpoint()
         guard object.size >= 0, object.size <= 10000 * (5 * 1024 * 1024 * 1024) else { throw S3Error.invalidLocation }
@@ -166,8 +187,8 @@ public final class S3Client: @unchecked Sendable {
         if r2 && object.size > multipartCopyThreshold {
             throw RemoteError.unsupported("R2 does not support source revision conditions on multipart copies. The source was kept.")
         }
-        let occupied = try await exists(key)
-        guard (revision != nil || !occupied), try await list(prefix: key + "/", recursive: true).isEmpty else {
+        // A folder marker can be copied after its descendants in a previously checked subtree.
+        if try await targetOccupied(key, allowingFile: revision != nil, allowingChildren: object.isFolder && key.hasSuffix("/")) {
             throw RemoteError.exists(key)
         }
         let condition =

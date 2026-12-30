@@ -12,10 +12,14 @@ public final class BoxProvider: CloudFileProvider, @unchecked Sendable {
         return location
     }
     public func setActive(_ active: Bool) {
-        Task { if active { await client.changes.start() } else { await client.changes.stop() } }
+        let generation = client.nextPollingGeneration()
+        Task { await client.changes.setPolling(active && client.eligible(), generation: generation) }
     }
-    public func stopFeeds() async { await client.changes.stop() }
-    public func checkForChanges() async throws { try await client.changes.check() }
+    public func stopFeeds() async { await client.changes.setPolling(false, generation: client.nextPollingGeneration()) }
+    public func checkForChanges() async throws {
+        guard client.eligible() else { throw BoxError.reconnect }
+        try await client.changes.check()
+    }
     public func item(_ file: BoxItem) -> FileItem {
         FileItem(
             url: BoxLocation(accountID: client.accountID, itemID: file.location.itemID, kind: file.kind).url, name: file.name,

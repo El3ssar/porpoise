@@ -15,6 +15,7 @@ public final class DropboxCloudBackend: CloudBackend {
     private var monitor: Task<Void, Never>?
     private var settingsObserver: NSObjectProtocol?
     private var foreground = false
+    private var removing = Set<UUID>()
     private var suspended = Set<UUID>()
     private var pausing = Set<UUID>()
     private let automaticQuota: Bool
@@ -62,7 +63,7 @@ public final class DropboxCloudBackend: CloudBackend {
         store.setHold(id, true)
         let provider = providers.removeValue(forKey: id)
         if providers.isEmpty { quotaRefresh?.setActive(false) }
-        editing.hold(client) { [weak self] success in
+        editing.hold(client.edits) { [weak self] success in
             guard let self else { return }
             if success {
                 self.store.setHold(id, false)
@@ -155,11 +156,19 @@ public final class DropboxCloudBackend: CloudBackend {
     public func remove(_ id: String, done: @escaping (Error?) -> Void) {
         guard let account = account(id) else { done(nil); return }
         Task { @MainActor in
+            guard removing.insert(account.id).inserted else { done(CloudJournalError.busy); return }
+            defer { removing.remove(account.id) }
+            let current = providers[account.id]
             do {
                 // Nothing may still write into the account's folder while it is removed.
-                await providers[account.id]?.stopFeeds()
+                await current?.stopFeeds()
                 try await store.disconnect(account.id); install(); done(nil)
-            } catch { done(error) }
+            } catch {
+                if foreground, let current, providers[account.id] === current, current.client.eligible() {
+                    current.setActive(true)
+                }
+                done(error)
+            }
         }
     }
     public func url(_ id: String, root: CloudRoot) -> URL {
@@ -310,7 +319,7 @@ public final class DropboxCloudBackend: CloudBackend {
     public func setActive(_ active: Bool) {
         foreground = active
         MainActor.assumeIsolated { quotaRefresh?.setActive(active && !providers.isEmpty) }
-        providers.values.forEach { $0.setActive(active) }
+        for (id, provider) in providers where !removing.contains(id) { provider.setActive(active) }
     }
     private func changed(_ url: URL) { NotificationCenter.default.post(name: CloudAccounts.remoteChanged, object: accountID(for: url)) }
     /// Dropbox's error as the message bar says it after "Couldn’t rename “Q3”.", as Drive's are.

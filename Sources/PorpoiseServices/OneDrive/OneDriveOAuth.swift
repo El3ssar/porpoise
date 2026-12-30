@@ -48,8 +48,13 @@ public struct OneDriveConfiguration: Sendable {
                 ?? nonempty(defaults.string(forKey: "oneDriveClientID"))
                 ?? nonempty(bundle.object(forInfoDictionaryKey: "OneDriveClientID") as? String) ?? "")
     }
-    /// offline_access gives the refresh token; Files.ReadWrite.All also reaches what others shared.
-    public static let scopes = "offline_access User.Read Files.ReadWrite.All"
+    /// Offline access supports refresh. File operations, including resolving share links, use delegated Files.ReadWrite.
+    public static let scopes = "offline_access User.Read Files.ReadWrite"
+    /// Pre-authorized download, upload and status URLs may use other HTTPS hosts. Only local fixtures use HTTP.
+    func permitsCapability(_ url: URL) -> Bool {
+        guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil else { return false }
+        return url.scheme == "https" || (host == "127.0.0.1" && isGraph(url))
+    }
     /// True when `url` is on the Graph host itself: only there does a bearer token go (paging and delta links included).
     func isGraph(_ url: URL) -> Bool {
         url.scheme == graphURL.scheme && url.host?.lowercased() == graphURL.host?.lowercased() && url.port == graphURL.port
@@ -108,10 +113,23 @@ public enum OneDriveTokens {
     static func request(_ values: [String: String], configuration: OneDriveConfiguration, http: CloudHTTPTransport) async throws
         -> CloudOAuthToken
     {
-        let (data, response) = try await http.postForm(configuration.tokenURL, values)
+        let (data, response) = try await http.withoutRedirects.postForm(configuration.tokenURL, values)
         // invalid_grant (revoked, expired, password changed) and an unknown client are both "sign in again".
         guard response.statusCode != 400, response.statusCode != 401 else { throw CloudOAuthSession.refreshRejection(data) }
         try OneDriveClient.check(data, response)
-        return try JSONDecoder().decode(CloudOAuthToken.self, from: data)
+        let token = try JSONDecoder().decode(CloudOAuthToken.self, from: data)
+        guard token.token_type.lowercased() == "bearer", token.expires_in > 0, !token.access_token.isEmpty,
+            token.access_token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+            token.refresh_token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true
+        else { throw OneDriveError.invalidResponse }
+        if let scope = token.scope {
+            // Graph may return resource-qualified scope names and omits offline_access from access tokens.
+            let prefix = "https://graph.microsoft.com/"
+            let granted = Set(scope.lowercased().split(separator: " ").map { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : String($0) })
+            guard granted.contains("user.read"), granted.contains("files.readwrite") || granted.contains("files.readwrite.all") else {
+                throw OneDriveError.reconnect
+            }
+        }
+        return token
     }
 }

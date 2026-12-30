@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 import PorpoiseCore
 
@@ -23,6 +24,9 @@ public final class DriveAccountStore: ObservableObject {
     private var clients: [UUID: DriveClient] = [:]
     @Published public private(set) var writeAccess: [UUID: Bool] = [:]
     private var managers: [UUID: DriveTokenManager] = [:]
+    private enum Removal { case revoking, retiring(CloudOfflineStore), offlineWiped }
+    private var removals: [UUID: Removal] = [:]
+    private var changing: Set<UUID> = []
 
     public init(
         defaults: UserDefaults = Settings.store, credentials: any DriveCredentialStore = CredentialStores.drive(),
@@ -76,7 +80,8 @@ public final class DriveAccountStore: ObservableObject {
         let manager = authenticated ?? DriveTokenManager(configuration: config, accountID: account.id, credentials: credentials, http: http)
         (RemoteFS.provider(for: DriveLocation(accountID: account.id).url) as? DriveProvider)?.invalidate()
         let client = DriveClient(accountID: account.id, tokens: manager, http: http, baseURL: baseURL) { [weak self] error in
-            Task { @MainActor [weak self] in
+            Task { @MainActor [weak self, weak manager] in
+                guard let manager, self?.managers[account.id] === manager else { return }
                 self?.status.record(
                     account.id, error, signInNeeded: (error as? DriveError) == .reconnect, skipped: (error as? DriveError) == .offline)
             }
@@ -115,6 +120,11 @@ public final class DriveAccountStore: ObservableObject {
     }
 
     private func authenticate(expected: DriveAccount?, openBrowser: @escaping @MainActor (URL) -> Void) async throws -> DriveAccount {
+        let initial = saved
+        if let expected {
+            guard removals[expected.id] == nil else { throw DriveError.removalIncomplete }
+            guard accounts.contains(expected), !changing.contains(expected.id) else { throw DriveError.reconnect }
+        }
         let config = config(clientID: expected.flatMap { account in saved.first { $0.account.id == account.id }?.clientID })
         return try await signIn.run(
             listener: { () throws -> DriveLoopback in
@@ -127,24 +137,42 @@ public final class DriveAccountStore: ObservableObject {
             let callback = try await listener.callback()
             let token = try await transaction.exchange(callback, http: http)
             try Task.checkCancellation()
+            // Google can return identity alone when the user declines Drive in granular consent.
+            // Do not install that grant or overwrite a working account during reauthorization.
+            guard token.token_type.lowercased() == "bearer", token.expires_in > 0, !token.access_token.isEmpty,
+                token.access_token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+            else { throw DriveError.invalidResponse }
+            if let refresh = token.refresh_token, refresh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw DriveError.reconnect
+            }
+            if let scope = token.scope, !DriveOAuthTransaction.grantsDrive(scope) { throw DriveError.needsWriteAccess }
             var request = URLRequest(url: config.profileURL)
             request.setValue("Bearer \(token.access_token)", forHTTPHeaderField: "Authorization")
             let data = try await http.data(request)
+            try Task.checkCancellation()
             guard let profile = try? JSONDecoder().decode(Profile.self, from: data), !profile.sub.isEmpty, !profile.email.isEmpty else {
                 throw DriveError.invalidResponse
             }
+            // The browser may have stayed open while the user removed this account.
+            let prior = initial.first { $0.account.subject == profile.sub && $0.clientID == config.clientID }
             let existing = saved.first { $0.account.subject == profile.sub && $0.clientID == config.clientID }
+            guard prior?.account.id == existing?.account.id else { throw DriveError.reconnect }
+            if let existing, removals[existing.account.id] != nil { throw DriveError.removalIncomplete }
             try CloudSignIn.check(expected: expected?.id, isExpected: expected?.subject == profile.sub, existing: existing?.account.id)
             let account = DriveAccount(
                 id: existing?.account.id ?? UUID(), subject: profile.sub, email: profile.email,
                 displayName: profile.name ?? profile.email, photoURL: profile.picture?.scheme == "https" ? profile.picture : nil)
-            // Consent is requested so the first connection must provide a refresh credential.
-            guard try token.refresh_token?.isEmpty == false || credentials.read(clientID: config.clientID, accountID: account.id) != nil else {
-                throw DriveError.reconnect
+            guard changing.insert(account.id).inserted else { throw CloudConnectionError.busy }
+            defer { changing.remove(account.id) }
+            let manager: DriveTokenManager
+            if let old = managers[account.id] {
+                manager = try await old.replacingBrowserGrant(token)
+                await clients[account.id]?.clearCaches()
+            } else {
+                guard token.refresh_token != nil else { throw DriveError.reconnect }
+                manager = DriveTokenManager(configuration: config, accountID: account.id, credentials: credentials, http: http)
+                try await manager.accept(token)
             }
-            let manager = DriveTokenManager(configuration: config, accountID: account.id, credentials: credentials, http: http)
-            try await manager.accept(token)
-            await clients[account.id]?.clearCaches()
             install(account, config: config, authenticated: manager)
             saved.removeAll { $0.account.id == account.id }
             saved.append(.init(account: account, clientID: config.clientID))
@@ -155,11 +183,17 @@ public final class DriveAccountStore: ObservableObject {
 
     public func disconnect(_ account: DriveAccount) async throws {
         guard let manager = managers[account.id] else { return }
-        if let client = clients[account.id], !(await client.edits.pending()).isEmpty { throw CloudConnectionError.unsentEdits }
+        guard changing.insert(account.id).inserted else { throw CloudConnectionError.busy }
+        defer { changing.remove(account.id) }
         if let client = clients[account.id] {
-            try await RemoteOpenCopyStore.checkUnchangedCopies(in: client.metadataCache.directory.appendingPathComponent("Opened Copies"))
+            guard await client.edits.pending().isEmpty else { throw CloudConnectionError.unsentEdits }
+            let folder = client.metadataCache.directory
+            try await CloudDisconnect<DriveFile, DriveMutationRecord>.checkDriveEdits(in: folder.appendingPathComponent("Edits"))
+            try await RemoteOpenCopyStore.checkUnchangedCopies(in: folder.appendingPathComponent("Opened Copies"))
         }
         await CloudTransferJournal.stop(account: account.id.uuidString.lowercased())
+        // From here the manager can no longer accept a browser grant, even if cleanup has to be retried.
+        if removals[account.id] == nil { removals[account.id] = .revoking }
         var failure: Error?
         do { try await manager.revoke() } catch let error as DriveError {
             if case .keychain = error { throw error }
@@ -167,13 +201,27 @@ public final class DriveAccountStore: ObservableObject {
         } catch { failure = error }
         (RemoteFS.provider(for: DriveLocation(accountID: account.id).url) as? DriveProvider)?.invalidate()
         let key = account.id.uuidString.lowercased()
-        if let client = clients[account.id] { _ = try await client.offlineCopies() }
-        try await CloudAccountWipe.offlineCopies(key)
+        // Wiping retires the source before filesystem cleanup. Retry the original store, including
+        // its resolved default cache path, without opening a new store or dropping a failed wipe.
+        switch removals[account.id] {
+        case .revoking:
+            guard let client = clients[account.id] else { throw DriveError.removalIncomplete }
+            removals[account.id] = .retiring(try await client.offlineCopies())
+            try await CloudAccountWipe.offlineCopies(key)
+            removals[account.id] = .offlineWiped
+        case .retiring(let store):
+            try await store.wipe()
+            removals[account.id] = .offlineWiped
+        case .offlineWiped: break
+        case nil: throw DriveError.removalIncomplete
+        }
         if let client = clients[account.id] {
             await client.clearCaches()
             try await forgetLocalData(client, manager: manager)
         }
         managers[account.id] = nil; clients[account.id] = nil; status.forget(account.id)
+        removals[account.id] = nil
+        writeAccess[account.id] = nil
         RemoteFS.unregisterDrive(accountID: account.id)
         saved.removeAll { $0.account.id == account.id }
         try persist()
@@ -186,14 +234,54 @@ extension DriveAccountStore {
     /// conflict copies), its transfer records with their partial downloads, and their upload sessions in the Keychain.
     func forgetLocalData(_ client: DriveClient, manager: DriveTokenManager) async throws {
         let journal = client.mutationJournal
-        for record in try journal.all(accountID: client.accountID) {
-            if record.hasSession { try await manager.removeSession(record.operationID) }
-            for id in [record.operationID, record.downloadOperationID].compactMap({ $0 }) {
-                try? FileManager.default.removeItem(at: journal.partial(id))
+        let records = try journal.all()
+        let operations = Set(records.map(\.operationID))
+        let foreignDownloads = Set(records.filter { $0.accountID != client.accountID }.compactMap(\.downloadOperationID))
+        for record in records where record.accountID == client.accountID {
+            try journal.claim(record.operationID)
+            defer { journal.release(record.operationID) }
+            guard try journal.load(record.operationID) == record else { throw DriveMutationError.sourceChanged }
+            if record.kind == "download" {
+                try journal.removePartial(record.operationID, owner: record)
             }
+            // Legacy transfers can own a staged download without a separate download record.
+            // A child with its own record is cleaned up only under that record's account and fingerprint.
+            if let child = record.downloadOperationID, !operations.contains(child), !foreignDownloads.contains(child) {
+                try journal.claim(child)
+                defer { journal.release(child) }
+                guard try journal.load(child) == nil else { throw DriveMutationError.sourceChanged }
+                try journal.removePartial(child, owner: nil)
+            }
+            if record.hasSession { try await manager.removeSession(record.operationID) }
             try journal.remove(record.operationID)
         }
         try CloudAccountWipe.transfers(client.accountID.uuidString.lowercased())
         for folder in [client.metadataCache.directory, client.offlineDirectory].compactMap({ $0 }) { try CloudAccountWipe.remove(folder) }
+    }
+}
+
+extension DriveMutationJournal {
+    /// Never traverse a replacement directory or let a failed unlink erase the recovery record.
+    fileprivate func removePartial(_ id: UUID, owner: DriveMutationRecord?) throws {
+        let partial = partial(id)
+        let directory = open(partial.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else {
+            if errno == ENOENT { return }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(directory) }
+        var info = stat()
+        let name = partial.lastPathComponent
+        guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            if errno == ENOENT { return }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { throw DriveMutationError.sourceChanged }
+        if let owner {
+            guard owner.destinationURL == nil || owner.destinationURL == partial,
+                let expected = owner.fingerprint, expected.inode == info.st_ino, JobJournal.Fingerprint(partial) == expected
+            else { throw DriveMutationError.sourceChanged }
+        }
+        guard unlinkat(directory, name, 0) == 0, fsync(directory) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }

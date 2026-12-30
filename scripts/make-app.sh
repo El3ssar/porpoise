@@ -124,12 +124,38 @@ VERSION=${VERSION:-0.1.0}
 BUILD=$VERSION
 # Google Drive sign-in: the Desktop OAuth client from $PORPOISE_GOOGLE_CLIENT_ID/_SECRET, or the git-ignored
 # .google-oauth.json downloaded from the Google Cloud console. Without one, Connect explains Drive isn't set up.
-GOOGLE_ID=${PORPOISE_GOOGLE_CLIENT_ID:-}
-GOOGLE_SECRET=${PORPOISE_GOOGLE_CLIENT_SECRET:-}
-if [ -z "$GOOGLE_ID" ] && [ -f .google-oauth.json ]; then
-  GOOGLE_ID=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(next(iter(d.values()))["client_id"])' .google-oauth.json)
-  GOOGLE_SECRET=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(next(iter(d.values())).get("client_secret",""))' .google-oauth.json)
-fi
+GOOGLE_KEYS=$(python3 -I - <<'PYTHON'
+import html
+import json
+import os
+from pathlib import Path
+
+# A web OAuth secret must never be copied into an app distributed to users.
+client = os.environ.get('PORPOISE_GOOGLE_CLIENT_ID', '')
+secret = os.environ.get('PORPOISE_GOOGLE_CLIENT_SECRET', '')
+if not client:
+    config = Path('.google-oauth.json')
+    if not config.is_file():
+        if secret:
+            raise SystemExit('Google desktop client ID missing')
+        raise SystemExit(0)
+    try:
+        data = json.loads(config.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        raise SystemExit('Cannot read Google desktop client JSON')
+    if not isinstance(data, dict) or set(data) != {'installed'} or not isinstance(data['installed'], dict):
+        raise SystemExit('Expected only a Google Desktop app OAuth client in .google-oauth.json')
+    client = data['installed'].get('client_id')
+    secret = data['installed'].get('client_secret', '')
+
+if not client or any(not isinstance(value, str) or not value.isprintable() or
+                     any(char.isspace() for char in value) for value in (client, secret)):
+    raise SystemExit('Invalid Google desktop client configuration')
+for key, value in [('GoogleDriveClientID', client), ('GoogleDriveClientSecret', secret)]:
+    if value:
+        print(f'<key>{key}</key><string>{html.escape(value)}</string>')
+PYTHON
+)
 # Public Dropbox app key only. Refresh credentials never enter the bundle.
 DROPBOX_KEYS=""
 # Local builds: the key can live in the git-ignored .dropbox-app-key (CI passes PORPOISE_DROPBOX_APP_KEY).
@@ -149,22 +175,6 @@ fi
 if [ -n "${PORPOISE_ONEDRIVE_CLIENT_ID:-}" ]; then
   ONEDRIVE_ESCAPED=$(python3 -I -c 'import os,html;print(html.escape(os.environ["PORPOISE_ONEDRIVE_CLIENT_ID"]))')
   ONEDRIVE_KEYS="<key>OneDriveClientID</key><string>${ONEDRIVE_ESCAPED}</string>"
-fi
-# Box OAuth 2.0 application: Box's token endpoint requires its client secret even for a desktop app, so (like
-# Google's desktop client) it ships in the bundle and identifies the application only. From PORPOISE_BOX_CLIENT_ID and
-# PORPOISE_BOX_CLIENT_SECRET, or the git-ignored .box-oauth (client ID on the first line, secret on the second).
-BOX_KEYS=""
-if [ -z "${PORPOISE_BOX_CLIENT_ID:-}" ] && [ -f .box-oauth ]; then
-  PORPOISE_BOX_CLIENT_ID=$(sed -n 1p .box-oauth | tr -d '[:space:]'); export PORPOISE_BOX_CLIENT_ID
-  PORPOISE_BOX_CLIENT_SECRET=$(sed -n 2p .box-oauth | tr -d '[:space:]'); export PORPOISE_BOX_CLIENT_SECRET
-fi
-if [ -n "${PORPOISE_BOX_CLIENT_ID:-}" ] && [ -n "${PORPOISE_BOX_CLIENT_SECRET:-}" ]; then
-  BOX_KEYS=$(python3 -I -c 'import os,html;e=os.environ;print("<key>BoxClientID</key><string>%s</string><key>BoxClientSecret</key><string>%s</string>" % (html.escape(e["PORPOISE_BOX_CLIENT_ID"]), html.escape(e["PORPOISE_BOX_CLIENT_SECRET"])))')
-fi
-GOOGLE_KEYS=""
-if [ -n "$GOOGLE_ID" ]; then
-  GOOGLE_KEYS="<key>GoogleDriveClientID</key><string>${GOOGLE_ID}</string>"
-  [ -n "$GOOGLE_SECRET" ] && GOOGLE_KEYS="$GOOGLE_KEYS<key>GoogleDriveClientSecret</key><string>${GOOGLE_SECRET}</string>"
 fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -189,7 +199,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   ${GOOGLE_KEYS}
   ${DROPBOX_KEYS}
   ${ONEDRIVE_KEYS}
-  ${BOX_KEYS}
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHumanReadableCopyright</key><string>Porpoise — a file manager for macOS inspired by KDE Dolphin. GPL-3.0-or-later.</string>

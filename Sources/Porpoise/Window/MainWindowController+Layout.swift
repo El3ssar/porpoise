@@ -19,7 +19,8 @@ extension MainWindowController {
             sidebarTab: sidebarTab.rawValue,
             sidebarWidth: PanelSize.sidebarWidth.stored.map(Double.init), informationWidth: PanelSize.informationWidth.stored.map(Double.init),
             terminalHeight: PanelSize.terminalHeight.stored.map(Double.init))
-        let frame = window.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height].map(Double.init) }
+        // Restore a maximized request even when the previous display reserved a Stage Manager strip.
+        let frame = (requestedMaximizedFrame ?? window?.frame).map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }
         let maximized = window.map { AppDelegate.browserIsMaximized($0) }
         return WindowLayout(tabs: tabLayouts, activeTab: current, panels: panels, frame: frame, maximized: maximized)
     }

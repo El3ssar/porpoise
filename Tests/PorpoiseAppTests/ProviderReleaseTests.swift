@@ -1,4 +1,4 @@
-#if DEBUG && M10_CONNECTED
+#if DEBUG
 import Foundation
 import PorpoiseCore
 import PorpoiseTestSupport
@@ -15,19 +15,19 @@ struct ProviderReleaseTests {
             let backend = AppDelegate.productionCloudBackend(catalog: {
                 CloudProviderDescriptor.catalog(
                     dropbox: .init(appKey: key), oneDrive: .init(clientID: "fixture"),
-                    box: .init(clientID: "fixture", clientSecret: "fixture"))
+                    box: .init(clientID: "fixture", clientSecret: key))
             }) { provider in
                 created.append(provider)
                 return DemoCloudBackend()
             }
-            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive] : [.googleDrive, .dropbox]
+            let expected: Set<CloudProvider> = key.isEmpty ? [.googleDrive, .oneDrive] : [.googleDrive, .dropbox, .oneDrive, .box]
             #expect(Set(backend.backends.keys) == expected)
             #expect(Set(created) == expected && created.count == expected.count)
         }
-        try await checkMetadata()
     }
 
-    private func checkMetadata() async throws {
+    #if M10_CONNECTED
+    @Test func checkMetadata() async throws {
         Settings.store.set("fixture", forKey: "dropboxAppKey")
         let scratch = try Scratch(), id = UUID()
         defer { RemoteFS.use(nil, for: DropboxLocation(accountID: id).url) }
@@ -64,7 +64,11 @@ struct ProviderReleaseTests {
         #expect(try await client.metadata(folder.id) == folder)
     }
 
+    #endif
+
     @Test func blockedReconnectDoesNotDispatch() {
+        Settings.store.removeObject(forKey: "oneDriveClientID")
+        Settings.store.removeObject(forKey: "boxClientID")
         for provider in [CloudProvider.box, .oneDrive, .googleDrive] {
             let item = CloudAccount(id: UUID().uuidString, provider: provider, email: "", displayName: "Fixture", canWrite: false)
             let fake = DemoCloudBackend(accounts: [item])

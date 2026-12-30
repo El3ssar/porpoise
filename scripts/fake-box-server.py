@@ -236,9 +236,11 @@ class Handler(BaseHTTPRequestHandler):
         item = s.items.get(link['id']) if link else None
         if s.config.pop('expireDownloadOnce', False) or not item or item['status'] != 'active':
             return self.fail(403, 'expired')
+        if redirect := s.config.pop('redirectDownloadOnce', None):
+            return None, 302, {'Location': redirect}, False
         data = s.contents[item['id']]
         matched = re.fullmatch(r'bytes=(\d+)-(\d+)', self.headers.get('Range', ''))
-        if not matched:
+        if s.config.get('ignoreRange') or not matched:
             return data, 200, {}, True
         start, end = map(int, matched.groups())
         if end >= len(data) or start > end:
@@ -344,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
             if s.child(parent['id'], body['name']):
                 return self.fail(409, 'item_name_in_use')
             made = s.add({'parent': parent['id'], 'name': body['name'], 'type': 'folder'})
+            if s.config.pop('failAfterCreate', False):
+                return self.fail(503, 'unavailable')
             if s.config.pop('loseMutation', False):
                 return 'drop'
             return ok(s.json(made), 201)
@@ -377,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None, 202, {'Retry-After': '0'}, False
             token = 'dl-' + uuid.uuid4().hex
             s.links[token] = {'id': item['id']}
-            return None, 302, {'Location': f'{self.base}/download/{token}'}, False
+            return None, 302, {'Location': s.config.pop('downloadLocationOnce', f'{self.base}/download/{token}')}, False
         if rest == '/thumbnail.jpg' and method == 'GET':
             if s.config.get('noThumbnail'):
                 return None, 302, {'Location': f'{self.base}/placeholder.png'}, False
@@ -398,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                 return 'drop'
             return ok(s.json(moved))
         if rest == '/copy' and method == 'POST':
+            if item['type'] == 'file' and body.get('version') != item['version']:
+                return self.fail(412, 'precondition_failed')
             parent = s.items.get(body['parent']['id'])
             if not parent or parent['status'] != 'active':
                 return self.fail(404, 'not_found')
@@ -407,7 +413,10 @@ class Handler(BaseHTTPRequestHandler):
             made = s.copy_tree(item, parent['id'], name)
             if s.config.pop('loseMutation', False):
                 return 'drop'
-            return ok(s.json(made), 201)
+            result = s.json(made)
+            if s.config.pop('wrongCopyParent', False):
+                result['parent']['id'] = 'another-parent'
+            return ok(result, 201)
         if rest == '' and method == 'DELETE':
             if_match = self.headers.get('If-Match')
             if if_match and if_match != item['etag']:
@@ -428,13 +437,13 @@ class Handler(BaseHTTPRequestHandler):
         matched = re.fullmatch(r'files/(?:([^/]+)/)?content', route)
         if matched and method == 'POST':
             attributes, data = self.multipart(raw)
-            if attributes is None:
+            if not isinstance(attributes, dict) or not attributes.get('name'):
                 return self.fail(400, 'bad_request')
             if self.headers.get('Content-MD5') != sha1(data):
                 return self.fail(400, 'bad_digest')
             replace = matched.group(1)
             if replace:
-                result = self.commit({'replace': replace, 'ifMatch': self.headers.get('If-Match')}, data)
+                result = self.commit({'replace': replace, 'ifMatch': self.headers.get('If-Match'), 'name': attributes['name']}, data)
             else:
                 result = self.commit({'parent': attributes['parent']['id'], 'name': attributes['name']}, data)
             if result[1] in (200, 201) and s.config.pop('loseFinish', False):
@@ -488,12 +497,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(412, 'bad_digest')
             part = {'part_id': uuid.uuid4().hex[:8].upper(), 'offset': start, 'size': len(raw), 'sha1': sha1(raw)}
             session['parts'][start] = (part, raw)
-            if s.config.pop('loseAppend', False):
+            if s.config.pop('loseAppend', False) or s.config.get('losePartAt') == start:
+                s.config.pop('losePartAt', None)
                 return 'drop'
+            if s.config.pop('badPartHash', False):
+                part = dict(part, sha1='0' * 40)
             return ok({'part': part})
         if rest == '/parts' and method == 'GET':
             parts = [p for p, _ in sorted(session['parts'].values(), key=lambda p: p[0]['offset'])]
-            return ok({'entries': parts, 'total_count': len(parts), 'limit': 1000, 'offset': 0})
+            offset = int(query.get('offset', [0])[0])
+            limit = int(query.get('limit', [1000])[0])
+            page = parts[offset:offset + limit]
+            if page and s.config.pop('badListedHash', False):
+                page[0] = dict(page[0], sha1='0' * 40)
+            return ok({'entries': page, 'total_count': len(parts), 'limit': limit, 'offset': offset})
         if rest == '/commit' and method == 'POST':
             named = body.get('parts', [])
             stored = [p for p, _ in sorted(session['parts'].values(), key=lambda p: p[0]['offset'])]
@@ -537,13 +554,20 @@ class Handler(BaseHTTPRequestHandler):
             item = s.items.get(session['replace'])
             if not item or item['status'] != 'active':
                 return self.fail(404, 'not_found')
-            if session.get('ifMatch') and session['ifMatch'] != item['etag']:
+            if session.get('ifMatch') != item['etag']:
                 return self.fail(412, 'precondition_failed')
+            if 'name' in session and session['name'] != item['name']:
+                return self.fail(400, 'unexpected_rename')
             return {'total_count': 1, 'entries': [s.json(s.add({'id': item['id'], 'data': data}))]}, 201, {}, False
         if s.child(session['parent'], session['name']):
             return self.fail(409, 'item_name_in_use')
         made = s.add({'parent': session['parent'], 'name': session['name'], 'data': data})
-        return {'total_count': 1, 'entries': [s.json(made)]}, 201, {}, False
+        result = s.json(made)
+        if s.config.pop('omitCommitHash', False):
+            result.pop('sha1', None)
+        if s.config.pop('wrongCommitName', False):
+            result['name'] = 'another-name'
+        return {'total_count': 1, 'entries': [result]}, 201, {}, False
 
 
 class Server(ThreadingHTTPServer):
@@ -561,6 +585,9 @@ class Server(ThreadingHTTPServer):
         if item['type'] == 'file':
             data = self.contents[item['id']]
             value.update({'size': len(data), 'sha1': sha1(data), 'file_version': {'type': 'file_version', 'id': item['version'], 'sha1': sha1(data)}})
+            if self.config.get('omitHashes'):
+                value.pop('sha1', None)
+                value['file_version'].pop('sha1', None)
         elif item['type'] == 'folder':
             value['size'] = 0
         return value

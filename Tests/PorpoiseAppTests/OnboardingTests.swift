@@ -289,6 +289,114 @@ import Testing
         #expect(checks == 1 && explained == 1)
     }
 
+    @Test func boxRegistrationEnablesConnectWithoutDisplayingOrPersistingTheSecretInSettings() throws {
+        _ = NSApplication.shared
+        try #require(CredentialStores.isIsolated)
+        Settings.store.removeObject(forKey: "boxClientID")
+        let currentID = UUID().uuidString
+        defer { try? BoxApplicationSecret.remove(clientID: currentID) }
+        let old = CloudAccounts.shared.backend
+        defer { CloudAccounts.shared.backend = old }
+        let box = DemoCloudBackend()
+        var installations = 0
+        CloudAccounts.shared.backend = AppDelegate.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) { provider in
+            if provider == .box { installations += 1; return box }
+            return DemoCloudBackend()
+        }
+        let picker = ConnectSheet(open: { _ in Issue.record("Unexpected navigation") })
+        defer { picker.close(nil) }
+        func tiles(_ view: NSView) -> [ConnectTile] { ((view as? ConnectTile).map { [$0] } ?? []) + view.subviews.flatMap(tiles) }
+        func boxTile() throws -> ConnectTile? {
+            picker.show(.pick)
+            return tiles(try #require(picker.window?.contentView)).first { $0.identifier?.rawValue == "tile-box" }
+        }
+        #expect(try boxTile() == nil)
+        let editor = BoxRegistrationEditor()
+        editor.client.stringValue = currentID
+        #expect(throws: CloudOAuthError.self) { try editor.apply(.alertFirstButtonReturn) { false } }
+        #expect(!CloudProvider.box.descriptor.canConnectInProduction && installations == 0)
+        editor.secret.stringValue = "synthetic"
+        try editor.apply(.alertFirstButtonReturn) { false }
+        #expect(editor.secret.stringValue.isEmpty)
+        #expect(Settings.store.object(forKey: "boxClientSecret") == nil)
+        #expect(Settings.store.string(forKey: "boxClientID") == currentID)
+        let again = BoxRegistrationEditor()
+        #expect(!again.client.isEditable && again.secret.stringValue.isEmpty)
+        again.secret.stringValue = "discard"
+        try again.apply(.alertSecondButtonReturn) { false }
+        #expect(again.secret.stringValue.isEmpty && BoxConfiguration.selected().clientSecret == "synthetic")
+        let tile = try #require(try boxTile())
+        #expect(tile.accessibilityLabel() == "Box" && tile.isAccessibilityElement())
+        try #require(tile.accessibilityPerformPress())
+        #expect(picker.page == .waiting(.box) && installations == 1 && box.isSigningIn)
+        #expect(throws: CloudConnectionError.busy) { try again.apply(.alertThirdButtonReturn) { true } }
+        #expect(CloudProvider.box.descriptor.canConnectInProduction)
+        picker.close(nil)
+        try again.apply(.alertThirdButtonReturn) { false }
+        #expect(try boxTile() == nil)
+        #expect(!CloudProvider.box.descriptor.canConnectInProduction && box.browserRequests.count == 1)
+    }
+
+    @Test func oneDriveRegistrationChangesThePickerAndRoutingWithoutRestart() throws {
+        _ = NSApplication.shared
+        Settings.store.removeObject(forKey: "oneDriveClientID")
+        Settings.store.set("fixture", forKey: "dropboxAppKey")
+        let old = CloudAccounts.shared.backend
+        defer { CloudAccounts.shared.backend = old }
+        let oneDrive = DemoCloudBackend()
+        var created = [CloudProvider]()
+        let backend = AppDelegate.productionCloudBackend(catalog: { CloudProviderDescriptor.catalog }) { provider in
+            created.append(provider)
+            return provider == .oneDrive ? oneDrive : DemoCloudBackend()
+        }
+        CloudAccounts.shared.backend = backend
+        let sheet = ConnectSheet(open: { _ in Issue.record("Unexpected navigation") })
+        defer { sheet.close(nil) }
+        let limit = "OneDrive requires a client ID in Settings."
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        func picker() throws -> NSView {
+            sheet.show(.pick)
+            return try #require(sheet.window?.contentView)
+        }
+        let unavailable = try picker()
+        #expect(texts(in: unavailable).contains(limit))
+        #expect(!views(unavailable).contains { $0.identifier?.rawValue == "tile-oneDrive" })
+        #expect(created == [.googleDrive, .dropbox])
+        let form = FormBuilder()
+        AccountsSettingsPage.build(form)
+        let show = try #require(views(form.stack).compactMap { $0 as? NSButton }.first { $0.title == "Show Sign-in Configuration" })
+        click(show)
+        let row = try #require(form.stack.arrangedSubviews.first { texts(in: $0).contains("OneDrive application (client) ID:") })
+        let field = try #require(views(row).compactMap { $0 as? ClosureTextField }.first)
+        #expect(field.isEditable && field.isEnabled && !field.isHiddenOrHasHiddenAncestor)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 640), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = form.view
+        form.view.layoutSubtreeIfNeeded()
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText(" fixture-client ", replacementRange: NSRange(location: 0, length: 0))
+        try #require(field.sendAction(field.action, to: field.target))
+        #expect(Settings.store.string(forKey: "oneDriveClientID") == "fixture-client")
+        let ready = try picker()
+        #expect(!texts(in: ready).contains(limit))
+        let tile = try #require(views(ready).compactMap { $0 as? ConnectTile }.first { $0.identifier?.rawValue == "tile-oneDrive" })
+        #expect(tile.accessibilityLabel() == "OneDrive" && tile.isAccessibilityElement())
+        try #require(tile.accessibilityPerformPress())
+        #expect(sheet.page == .waiting(.oneDrive))
+        #expect(oneDrive.isSigningIn && oneDrive.browserRequests.count == 1)
+        #expect(created == [.googleDrive, .dropbox, .oneDrive])
+        let account = CloudAccount(id: "fixture", provider: .oneDrive, email: "sample@example.test", displayName: "Sample")
+        oneDrive.finishSignIn(account)
+        #expect(sheet.page == .connected(account.id))
+        #expect(CloudAccounts.shared.availableRows(account.id) == [.myDrive])
+        Settings.store.removeObject(forKey: "oneDriveClientID")
+        #expect(backend.backends[.oneDrive] == nil)
+        #expect(texts(in: try picker()).contains(limit))
+        #expect(oneDrive.browserRequests.count == 1)
+    }
+
     /// Connect (DS-9): tiles fit every name, six across, and each missing service has one explanation.
     @Test func connectTilesFitTheirNamesAndExplainMissingServices() throws {
         let titles = ConnectSheet.ServerKind.allCases.map(\.title) + CloudProvider.allCases.map(\.title)
@@ -307,13 +415,16 @@ import Testing
         }
         let content = try #require(sheet.window?.contentView)
         func tiles(_ v: NSView) -> [ConnectTile] { ((v as? ConnectTile).map { [$0] } ?? []) + v.subviews.flatMap(tiles) }
+        #expect(tiles(content).allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
         let ids = Set(tiles(content).compactMap { $0.identifier?.rawValue })
         let labels = texts(in: content)
+        #expect(labels.contains { $0.contains("read, create, edit and delete files across your Drive") })
         for provider in CloudProvider.allCases {
             let enabled = provider.descriptor.canConnectInProduction
             #expect(ids.contains("tile-" + provider.rawValue) == enabled)
-            let reason = provider == .dropbox ? "Dropbox requires an app key in Settings." : "\(provider.title) is unavailable in this build."
-            #expect(labels.filter { $0 == reason }.count == (enabled ? 0 : 1))
+            if let reason = provider.descriptor.connectionLimit {
+                #expect(labels.filter { $0 == reason }.count == 1)
+            }
         }
         #expect(content.frame.width >= ConnectTile.rowWidth(ConnectSheet.ServerKind.allCases.count) + 2 * Tokens.Space.xl)
         // UI-5: the page sits on the sheet's 20-pt margins.

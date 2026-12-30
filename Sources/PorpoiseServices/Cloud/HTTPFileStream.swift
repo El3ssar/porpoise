@@ -5,7 +5,11 @@ import Foundation
 final class HTTPFileStream: Sendable {
     enum Event: Sendable { case response(HTTPURLResponse), data(Data) }
     fileprivate let continuation: AsyncThrowingStream<Event, Error>.Continuation
-    private init(_ continuation: AsyncThrowingStream<Event, Error>.Continuation) { self.continuation = continuation }
+    private let permitsRedirect: (@Sendable (URL) -> Bool)?
+    private init(_ continuation: AsyncThrowingStream<Event, Error>.Continuation, permitsRedirect: (@Sendable (URL) -> Bool)?) {
+        self.continuation = continuation
+        self.permitsRedirect = permitsRedirect
+    }
 
     /// One session for every stream: its connections are reused (a ranged download makes many requests to one host),
     /// where a session per request opened a connection, TLS included, each time. Like the ephemeral session per
@@ -26,9 +30,11 @@ final class HTTPFileStream: Sendable {
         return URLSession(configuration: configuration, delegate: streams, delegateQueue: queue)
     }()
 
-    static func receive(_ request: URLRequest, consume: (Data, HTTPURLResponse) async throws -> Void) async throws -> HTTPURLResponse {
+    static func receive(
+        _ request: URLRequest, permitsRedirect: (@Sendable (URL) -> Bool)? = nil, consume: (Data, HTTPURLResponse) async throws -> Void
+    ) async throws -> HTTPURLResponse {
         let (events, continuation) = AsyncThrowingStream<Event, Error>.makeStream()
-        let stream = HTTPFileStream(continuation)
+        let stream = HTTPFileStream(continuation, permitsRedirect: permitsRedirect)
         let task = session.dataTask(with: request)
         streams.add(stream, for: task)
         defer {
@@ -63,6 +69,16 @@ final class HTTPFileStream: Sendable {
         func add(_ stream: HTTPFileStream, for task: URLSessionTask) { lock.withLock { streams[task.taskIdentifier] = stream } }
         func remove(_ task: URLSessionTask) { _ = lock.withLock { streams.removeValue(forKey: task.taskIdentifier) } }
         private func stream(_ task: URLSessionTask) -> HTTPFileStream? { lock.withLock { streams[task.taskIdentifier] } }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let stream = stream(task), let url = request.url, stream.permitsRedirect?(url) != false else {
+                completionHandler(nil); return
+            }
+            completionHandler(request)
+        }
 
         func urlSession(
             _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,

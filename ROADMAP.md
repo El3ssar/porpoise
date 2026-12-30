@@ -1,48 +1,20 @@
-# Roadmap
+# Porpoise roadmap
 
-Make Porpoise the file manager people want to use every day: fast, polished and dependable.
+See the [changelog](CHANGELOG.md) for released features and the [user guide](docs/USER-GUIDE.md) for instructions.
 
-## Next
+## Cloud accounts
 
-- [x] Remove the UI freeze when opening Compact view in folders with many short filenames.
-- [x] Measure and fix remaining delays in navigation, Back, sorting and view changes in large folders.
-- [x] Keep browsing and searching responsive while previews load and transfers run.
-- [x] Polish keyboard navigation, hover feedback, accessibility and loading/conflict messages.
+- **Google Drive** is in preview. Google is reviewing the updated consent branding and demonstration. Until verification is complete, sign-in can show a warning or be limited.
+- **Dropbox** is configured to allow additional users within its development limits. The production request is pending eligibility. Confirm sign-in with a second account and follow up on the [production review](docs/dropbox/SETUP.md#development-and-production-status).
+- **[OneDrive](docs/onedrive/SETUP.md)** supports a user-supplied application ID on the current development branch. Register a shared public client for distributed builds and test personal and organizational accounts.
+- **[Box](docs/box/SETUP.md)** uses a registration you provide on the current development branch. Check authorization, token renewal and account removal with a live account.
 
-## Then
+Before describing either new integration as tested on the live service, verify browsing, transfers, interrupted edits and reconnection with sample files. Local tests use simulated services.
 
-- [x] Improve memory use and responsiveness during long sessions with many tabs.
-- [x] Check copy, move, rename and Undo using local files, mounted disk images and
-  controlled server/cloud fixtures, including disconnections and permission errors.
-- [x] Validate the published app on macOS 15, 26 and 27; check bundled tools on Apple M5.
+## Open questions
 
-Automated coverage and remaining hardware/account checks: [validation notes](docs/validation/DAILY-USE-RELIABILITY.md).
+- Which “Open in Finder” actions can macOS route to Porpoise?
+- Which parts of the macOS Open and Save dialogs can a file manager extend?
+- Could Porpoise browse partitions inside a disk image without starting a virtual machine?
 
-## Later
-
-- [ ] Enable OneDrive after app registration and live sign-in checks are available.
-- [ ] Enable Box after app registration and live sign-in checks are available.
-- [ ] Test physical USB drives and Android devices when hardware is available.
-
-## Research
-
-- [ ] Find out which “Open in Finder” actions can reliably open Porpoise instead.
-- [ ] Work out how Porpoise could fit into macOS Open/Save dialogs.
-- [ ] Explore reading ext4 drives and disk images inside Porpoise.
-- [ ] Investigate NTFS writing and system-wide filesystem mounting: what is practical,
-  safe to distribute and maintain?
-
-## Ideas to discuss
-
-These need brainstorming before deciding whether to build them.
-
-- Browse disk images and VM partitions without booting a virtual machine.
-- Search screenshots and scanned documents by the text inside them.
-- Write and verify OS images on USB drives and SD cards.
-- Share files with nearby phones, Windows PCs and Linux computers.
-- Find other substantial features that would make Porpoise worth installing on their own.
-
-## Updating this file
-
-Add new ideas here. Move selected ideas into Next or Then, and check items off as they
-are completed. Keep entries short; put implementation details and research in linked docs.
+These are research questions with no scheduled release.
